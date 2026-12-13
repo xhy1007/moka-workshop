@@ -402,10 +402,9 @@ function scheduleSilentUpdateCheck() {
   if (disposed || typeof MKW_Updater === 'undefined') return;
   try {
     const tw = getTopWin();
-    const proto = String(tw?.location?.protocol || '');
-    if (!/^https?:$/i.test(proto)) return;
-    const host = String(tw?.location?.hostname || '');
-    if (host === '127.0.0.1' && tw?.__MKW_TEST_MODE__) return;
+    if (tw?.__MKW_TEST_MODE__) return;
+    const fetchFn = tw?.fetch || globalThis.fetch;
+    if (typeof fetchFn !== 'function') return;
   } catch { return; }
   if (updateCheckTimer) clearTimeout(updateCheckTimer);
   updateCheckTimer = setTimeout(() => {

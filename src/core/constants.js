@@ -9,8 +9,8 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_NAME = '幕后工坊1.9.11';
-const EXT_VERSION = '1.9.11';
+const EXT_NAME = '幕后工坊1.9.13';
+const EXT_VERSION = '1.9.13';
 const STORAGE_KEY = 'st_tongren_taopi_cfg_v1';
 const SNAPSHOT_DB_NAME = 'ST_Tongren_Taopi_DB_v1';
 const SNAPSHOT_DB_VER = 3;

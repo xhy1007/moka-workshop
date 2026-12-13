@@ -12,6 +12,8 @@ const MKW_REPO_OWNER = 'xhy1007';
 const MKW_REPO_NAME = 'moka-workshop';
 const MKW_REPO_URL = `https://github.com/${MKW_REPO_OWNER}/${MKW_REPO_NAME}`;
 const MKW_RELEASES_URL = `${MKW_REPO_URL}/releases/latest`;
+const MKW_RELEASE_API_URL = `https://api.github.com/repos/${MKW_REPO_OWNER}/${MKW_REPO_NAME}/releases/latest`;
+const MKW_JSDELIVR_TAGS_API_URL = `https://data.jsdelivr.com/v1/package/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}`;
 const MKW_UPDATER_DB_NAME = 'ST_Moka_Updater_DB_v1';
 const MKW_UPDATER_DB_VER = 1;
 const MKW_UPDATER_STORE = 'bundles';
@@ -229,38 +231,156 @@ const MKW_Updater = (() => {
     return Array.from(new Set(urls));
   }
 
-  async function checkForUpdate({ force = false, timeoutMs = 4500 } = {}) {
+  async function fetchTagVersionManifest(ver, timeoutMs = 5500) {
+    const cleanVer = String(ver || '').trim().replace(/^v/i, '');
+    if (!cleanVer) return null;
+    const tagUrls = [
+      `https://fastly.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@v${cleanVer}/dist/version.json`,
+      `https://testingcf.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@v${cleanVer}/dist/version.json`,
+      `https://cdn.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@v${cleanVer}/dist/version.json`,
+      `https://raw.githubusercontent.com/${MKW_REPO_OWNER}/${MKW_REPO_NAME}/v${cleanVer}/dist/version.json`,
+    ];
+    for (const u of tagUrls) {
+      try {
+        const raw = await fetchTextWithTimeout(u, timeoutMs);
+        const data = JSON.parse(raw);
+        if (data && data.version) return { data, sourceMirror: u };
+      } catch {}
+    }
+    return null;
+  }
+
+  function parseReleaseApiPayload(raw) {
+    const rel = JSON.parse(raw);
+    const remoteVersion = String(rel?.tag_name || rel?.name || '').trim().replace(/^v/i, '');
+    if (!remoteVersion) throw new Error('GitHub Release 缺少 tag_name');
+    const bodyLines = String(rel?.body || '')
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^[-*•\s]+/, '').trim())
+      .filter((l) => l && !/^#{1,6}\s/.test(l) && !/^full changelog/i.test(l))
+      .slice(0, 6);
+    return {
+      remoteVersion,
+      changelog: bodyLines,
+      releaseUrl: (typeof rel?.html_url === 'string' && /^https:\/\//i.test(rel.html_url))
+        ? rel.html_url
+        : MKW_RELEASES_URL,
+      jsUrls: [],
+      jsonUrl: '',
+      sha256: '',
+      size: 0,
+      fromReleaseApi: true,
+      sourceMirror: MKW_RELEASE_API_URL,
+    };
+  }
+
+  async function checkForUpdate({ force = false, timeoutMs = 5500 } = {}) {
     if (checkingPromise && !force) return checkingPromise;
     const run = (async () => {
       const bust = `?t=${Date.now()}`;
-      let lastErr = '';
-      for (const base of MKW_VERSION_MIRRORS) {
-        try {
+      const tasks = [
+        // 1) VPN / 海外 0 延迟实时源：GitHub Releases API
+        (async () => {
+          const raw = await fetchTextWithTimeout(MKW_RELEASE_API_URL, timeoutMs);
+          return parseReleaseApiPayload(raw);
+        })(),
+        // 2) 国内直连免 VPN 实时标签源：jsDelivr Package Tags API（不受 @main 12h 缓存影响）
+        (async () => {
+          const raw = await fetchTextWithTimeout(MKW_JSDELIVR_TAGS_API_URL, timeoutMs);
+          const data = JSON.parse(raw);
+          const vers = Array.isArray(data?.versions)
+            ? data.versions.map((v) => String(typeof v === 'string' ? v : (v?.version || '')).trim().replace(/^v/i, '')).filter(Boolean)
+            : [];
+          if (!vers.length) throw new Error('jsDelivr 标签列表为空');
+          vers.sort((a, b) => compareSemver(b, a));
+          return {
+            remoteVersion: vers[0],
+            changelog: [],
+            releaseUrl: MKW_RELEASES_URL,
+            jsUrls: [],
+            jsonUrl: '',
+            sha256: '',
+            size: 0,
+            fromReleaseApi: true,
+            sourceMirror: MKW_JSDELIVR_TAGS_API_URL,
+          };
+        })(),
+        // 2) 各 version.json 镜像（raw + jsDelivr 并发竞速，最终取最高版本号）
+        ...MKW_VERSION_MIRRORS.map(async (base) => {
           const raw = await fetchTextWithTimeout(base + bust, timeoutMs);
           const data = JSON.parse(raw);
           const remoteVersion = String(data?.version || '').trim().replace(/^v/i, '');
           if (!remoteVersion) throw new Error('version.json 缺少 version 字段');
-          const hasUpdate = compareSemver(remoteVersion, EXT_VERSION) > 0;
-          latestCheck = {
-            ok: true,
-            hasUpdate,
-            currentVersion: EXT_VERSION,
+          return {
             remoteVersion,
             changelog: Array.isArray(data.changelog) ? data.changelog.slice(0, 6) : [],
             releaseUrl: (typeof data.releaseUrl === 'string' && /^https:\/\//i.test(data.releaseUrl))
               ? data.releaseUrl
               : MKW_RELEASES_URL,
             jsUrls: Array.isArray(data.jsUrls) ? data.jsUrls : [],
+            jsonUrl: (typeof data.jsonUrl === 'string' && /^https:\/\//i.test(data.jsonUrl)) ? data.jsonUrl : '',
             sha256: String(data.sha256 || '').trim().toLowerCase(),
             size: Number(data.size || 0),
+            fromReleaseApi: false,
             sourceMirror: base,
-            checkedAt: Date.now(),
           };
-          return latestCheck;
-        } catch (e) {
-          lastErr = e?.message || String(e);
+        }),
+      ];
+
+      const settled = await Promise.allSettled(tasks);
+      const okCandidates = [];
+      let lastErr = '';
+      for (const r of settled) {
+        if (r.status === 'fulfilled' && r.value && r.value.remoteVersion) {
+          okCandidates.push(r.value);
+        } else if (r.status === 'rejected') {
+          lastErr = r.reason?.message || String(r.reason || '');
         }
       }
+
+      if (okCandidates.length) {
+        // 严格按语义化版本号取最高者；同版本优先带 sha256 的 version.json
+        okCandidates.sort((a, b) => {
+          const cmp = compareSemver(b.remoteVersion, a.remoteVersion);
+          if (cmp !== 0) return cmp;
+          return (b.sha256 ? 1 : 0) - (a.sha256 ? 1 : 0);
+        });
+        let best = okCandidates[0];
+        // 若最高版本来自 GitHub Releases API，则再按精确 tag (@vX.X.X) 拉取 version.json 补全 sha256 与中文日志（精确 tag 无旧缓存）
+        if (best.fromReleaseApi || !best.sha256) {
+          const exact = await fetchTagVersionManifest(best.remoteVersion, timeoutMs);
+          if (exact && exact.data) {
+            const d = exact.data;
+            best = {
+              remoteVersion: best.remoteVersion,
+              changelog: Array.isArray(d.changelog) && d.changelog.length ? d.changelog.slice(0, 6) : best.changelog,
+              releaseUrl: (typeof d.releaseUrl === 'string' && /^https:\/\//i.test(d.releaseUrl)) ? d.releaseUrl : best.releaseUrl,
+              jsUrls: Array.isArray(d.jsUrls) ? d.jsUrls : [],
+              jsonUrl: (typeof d.jsonUrl === 'string' && /^https:\/\//i.test(d.jsonUrl)) ? d.jsonUrl : '',
+              sha256: String(d.sha256 || '').trim().toLowerCase(),
+              size: Number(d.size || 0),
+              sourceMirror: exact.sourceMirror,
+            };
+          }
+        }
+        const hasUpdate = compareSemver(best.remoteVersion, EXT_VERSION) > 0;
+        latestCheck = {
+          ok: true,
+          hasUpdate,
+          currentVersion: EXT_VERSION,
+          remoteVersion: best.remoteVersion,
+          changelog: best.changelog || [],
+          releaseUrl: best.releaseUrl || MKW_RELEASES_URL,
+          jsUrls: best.jsUrls || [],
+          jsonUrl: best.jsonUrl || '',
+          sha256: best.sha256 || '',
+          size: Number(best.size || 0),
+          sourceMirror: best.sourceMirror || '',
+          checkedAt: Date.now(),
+        };
+        return latestCheck;
+      }
+
       latestCheck = {
         ok: false,
         hasUpdate: false,
@@ -312,13 +432,16 @@ const MKW_Updater = (() => {
       if (!info || !info.remoteVersion) {
         throw new Error('缺少远端版本信息，请先检查更新');
       }
+      if (compareSemver(info.remoteVersion, EXT_VERSION) <= 0) {
+        throw new Error(`远端版本 v${info.remoteVersion} 未高于当前 v${EXT_VERSION}（镜像缓存尚未刷新），已取消替换`);
+      }
       onProgress?.(20, '1/3 正在后台下载新版到暂存区...');
       const urls = buildJsDownloadUrls(info);
       let downloaded = '';
       let lastErr = '';
       for (const u of urls) {
         try {
-          const candidate = await fetchTextWithTimeout(u, 15000);
+          const candidate = await fetchTextWithTimeout(u, 30000);
           onProgress?.(65, '2/3 正在核对 SHA-256 完整性与语法预检...');
           await validateDownloadedBundle(candidate, info);
           downloaded = candidate;
@@ -393,7 +516,8 @@ const MKW_Updater = (() => {
         `https://fastly.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@v${ver}/dist/moka-workshop.json`,
         `https://testingcf.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@v${ver}/dist/moka-workshop.json`,
         `https://cdn.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@v${ver}/dist/moka-workshop.json`,
-        `https://raw.githubusercontent.com/${MKW_REPO_OWNER}/${MKW_REPO_NAME}/v${ver}/dist/moka-workshop.json`
+        `https://raw.githubusercontent.com/${MKW_REPO_OWNER}/${MKW_REPO_NAME}/v${ver}/dist/moka-workshop.json`,
+        `https://github.com/${MKW_REPO_OWNER}/${MKW_REPO_NAME}/releases/download/v${ver}/moka-workshop.json`
       );
     }
     urls.push(
@@ -406,19 +530,26 @@ const MKW_Updater = (() => {
 
   async function downloadLatestJsonPackage(remoteInfo) {
     let info = remoteInfo || latestCheck;
-    if (!info || !info.remoteVersion) {
+    if (!info || !info.remoteVersion || compareSemver(info.remoteVersion, EXT_VERSION) < 0) {
       try {
-        const checked = await checkForUpdate({ force: true, timeoutMs: 5000 });
+        const checked = await checkForUpdate({ force: true, timeoutMs: 6000 });
         if (checked && checked.ok) info = checked;
       } catch {}
     }
-    const ver = String(info?.remoteVersion || EXT_VERSION).trim().replace(/^v/i, '');
-    const urls = buildJsonDownloadUrls(info);
+    const remoteVer = String(info?.remoteVersion || '').trim().replace(/^v/i, '');
+    if (remoteVer && compareSemver(remoteVer, EXT_VERSION) < 0) {
+      try { (typeof getTopWin === 'function' ? getTopWin() : window).open(MKW_RELEASES_URL, '_blank', 'noopener'); } catch { window.open(MKW_RELEASES_URL, '_blank', 'noopener'); }
+      return { ok: false, fallbackOpened: true, error: `镜像缓存仍为旧版 v${remoteVer}，已打开 GitHub 最新发布页` };
+    }
+    const ver = remoteVer || EXT_VERSION;
+    const urls = buildJsonDownloadUrls({ ...info, remoteVersion: ver });
     let rawJson = '';
     for (const u of urls) {
       try {
-        const txt = await fetchTextWithTimeout(u, 15000);
+        const txt = await fetchTextWithTimeout(u, 30000);
         const parsed = JSON.parse(txt);
+        const pkgVerMatch = String(parsed?.name || '').match(/(\d+\.\d+\.\d+)/);
+        if (pkgVerMatch && compareSemver(pkgVerMatch[1], EXT_VERSION) < 0) continue;
         if (parsed && parsed.type === 'script' && typeof parsed.content === 'string' && parsed.content.length > 50000) {
           rawJson = txt;
           break;

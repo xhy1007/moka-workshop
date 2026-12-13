@@ -1,19 +1,17 @@
 {
-  "version": "1.9.11",
-  "releasedAt": "2026-12-13T17:03:16.061Z",
-  "size": 2008718,
-  "sha256": "420c6fbe071adbd3302480432b2e80fb46a146d515a1bdb48cb559ca3c39d08d",
+  "version": "1.9.13",
+  "releasedAt": "2026-12-13T17:39:57.740Z",
+  "size": 2014323,
+  "sha256": "462af698718c48ae5de9205711a523dbe8cae48c37af9be51b11b94f810f9860",
   "changelog": [
-    "稳定性与 P0 缺陷清零：修复预设草稿 applyOpsToDraftEntries 新版 patches/insertMode 兼容、拦截日志字段透出、HTTP 400 回退重试自动剥离不兼容 tools（保留内置破限 100% 不变）、ReDoS 思考标签线性扫描、以及 .tr-body 裁切 fixed 弹窗问题",
-    "存储与交互体验加固：修复 SSE 无 index/id 续传拼接、IndexedDB 写入顺序与回填 localStorage、彻底清理 10 人个人记忆内存缓存、质检楼层写回持久化与并发防重入锁、悬浮胶囊拖拽防卡死、图库最近阅读定位、以及全模块安全 localStorage 容错",
-    "开源仓库 CI 兼容修复：修复测试沙盒在 Node 20+ V8 vm 下的 delete 兼容问题，GitHub Actions 升级至 Node 22 LTS 并补全仓库根目录 AGPL-3.0 LICENSE"
+    "版本更新浮层极简通栏排版（方案A）：移除「下载更新」按钮，底部收束为单颗全宽主按钮（检查更新 / 确认更新 / 二次点击确认 / 校验中 / 立即刷新生效），视觉更干净、单手点击更顺手"
   ],
-  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v1.9.11",
-  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v1.9.11/moka-workshop.json",
+  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v1.9.13",
+  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v1.9.13/moka-workshop.json",
   "jsUrls": [
-    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.11/dist/moka-workshop.js",
-    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.11/dist/moka-workshop.js",
-    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.11/dist/moka-workshop.js",
-    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v1.9.11/dist/moka-workshop.js"
+    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.13/dist/moka-workshop.js",
+    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.13/dist/moka-workshop.js",
+    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.13/dist/moka-workshop.js",
+    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v1.9.13/dist/moka-workshop.js"
   ]
 }

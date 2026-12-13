@@ -1,5 +1,12 @@
 # 更新日志（CHANGELOG）
 
+## v1.9.13 (2026-12-14)
+- **版本更新弹窗极简通栏改版（方案 A）**：移除「下载更新」按钮，底部改为单颗全宽主按钮（`检查更新` → `确认更新` → `再点一次开始更新` → `校验中...` → `立即刷新生效`），交互聚焦于直连/VPN 双通道自动校验更新。
+
+## v1.9.12 (2026-12-14)
+- **在线更新直连 + VPN 双通道根治**：`checkForUpdate` 改为并发竞速 GitHub Releases API（VPN 实时源）+ `data.jsdelivr.com` 标签列表 API（国内直连实时源）+ 各 `version.json` 镜像，汇总取语义化版本号最高者，并按精确 tag（`@vX.X.X`）拉取清单与安装包，彻底摆脱 jsDelivr `@main` 12 小时旧缓存。
+- **防降级保护与手机端确认修复**：`performAtomicUpdate` 与 `downloadLatestJsonPackage` 新增严格版本下限拦截（绝不误下旧版）；将「确认更新」的原生 `window.confirm` 替换为弹窗内二次点击确认，杜绝酒馆隐藏 iframe / 手机 WebView 静默吞掉弹窗导致「点了没反应」；下载超时放宽至 30 秒并放开 Tauri 客户端协议的开机静默检测。
+
 ## v1.9.11 (2026-12-14)
 - **P0 核心修复**：修复统筹草稿 `applyOpsToDraftEntries` 对 `patches`/`insertMode` 的新格式支持及 `dry_run_preset_patch` 拦截详情字段透出；HTTP 400 不兼容回退重试时剥离 `tools`/`tool_choice`（正常请求与内置破限 100% 保持原样）；将思考标签未闭合检测替换为线性时间扫描杜绝 ReDoS；移除 `.tr-body` 的 `contain: layout` 避免困住 `position: fixed` 子弹窗。
 - **P1/P2 稳定性与体验加固**：兼容 SSE 省略 `index`/`id` 的工具调用续传分片；修复预设正则/脚本 `oai_settings` 与 `TavernHelper_scripts` 兜底及 `#mkw_ps_viewer` 的 Escape 关闭栈；修复 IDB 回填 `localStorage`、外挂库写盘顺序、删除 API 端点同步闲聊草稿、个人记忆彻底清理内存缓存、世界书变更刷新全局套皮缓存、数组导入图鉴保留 `traits`/`isSkin`；质检写回楼层补全持久参数并加 `isBusy` 并发锁与请求令牌；悬浮胶囊补充宿主级拖拽兜底监听；图库 `albumLastRead` 移至灯箱渲染处；补全 13 处裸 `localStorage` 异常捕获与卸载清理；修复 `auth(?!or(?!iz))` 脱敏误伤 `author` 与正则替换模板高危代码校验。

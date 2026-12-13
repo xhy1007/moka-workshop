@@ -2207,6 +2207,8 @@ function bindModalEvents(modal) {
   let verProgPct = 0;
   let verProgMsg = '';
   let verDoneNeedsReload = false;
+  let verConfirmArmed = false;
+  let verConfirmTimer = null;
 
   function renderVerPopoverBody() {
     if (!verPopBody) return;
@@ -2234,7 +2236,7 @@ function bindModalEvents(modal) {
         : (hasNew
           ? '· 检测到新版本，点击「确认更新」后经 SHA-256 与语法校验通过才替换，失败自动回退旧版。'
           : (info && !info.ok && info.error
-            ? `上次检测未连上镜像（${esc(info.error)}），可点「检查更新」重试或点「下载更新」手动导入。`
+            ? `上次检测未连上更新源（${esc(info.error)}），请稍后点击下方「检查更新」重试。`
             : '启动时仅静默比对版本号，绝不私自覆盖本地脚本，必须手动确认才会更新。'));
       const progHtml = (updating || verDoneNeedsReload) ? `
         <div class="tr-ver-prog">
@@ -2244,16 +2246,13 @@ function bindModalEvents(modal) {
       const btnsHtml = verDoneNeedsReload
         ? `<div class="tr-ver-btn-grid">
              <button id="tr_ver_reload_btn" class="tr-btn xs pri" type="button">立即刷新生效</button>
-             <button id="tr_ver_dl_btn" class="tr-btn xs sec" type="button">下载更新</button>
            </div>`
         : (hasNew
           ? `<div class="tr-ver-btn-grid">
-               <button id="tr_ver_do_upd_btn" class="tr-btn xs pri" type="button" ${updating ? 'disabled' : ''}>${updating ? '校验中...' : '确认更新'}</button>
-               <button id="tr_ver_dl_btn" class="tr-btn xs sec" type="button">下载更新</button>
+               <button id="tr_ver_do_upd_btn" class="tr-btn xs pri" type="button" ${updating ? 'disabled' : ''}>${updating ? '校验中...' : (verConfirmArmed ? '再点一次开始更新' : '确认更新')}</button>
              </div>`
           : `<div class="tr-ver-btn-grid">
                <button id="tr_ver_chk_btn" class="tr-btn xs sec" type="button">检查更新</button>
-               <button id="tr_ver_dl_btn" class="tr-btn xs sec" type="button">下载更新</button>
              </div>`);
 
       verPopBody.innerHTML = `
@@ -2267,11 +2266,21 @@ function bindModalEvents(modal) {
 
       verPopBody.querySelector('#tr_ver_do_upd_btn')?.addEventListener('click', async () => {
         if (typeof MKW_Updater === 'undefined' || MKW_Updater.isUpdating()) return;
-        const okConfirm = typeof window.confirm === 'function'
-          ? window.confirm(`确认将幕后工坊从 v${EXT_VERSION} 更新至 v${info.remoteVersion}？
-（下载后经 SHA-256 与语法校验通过才替换，失败自动保留旧版）`)
-          : true;
-        if (!okConfirm) return;
+        // 采用弹窗内二次点击确认，避免酒馆隐藏 iframe / 手机 WebView 静默拦截 window.confirm
+        if (!verConfirmArmed) {
+          verConfirmArmed = true;
+          if (verConfirmTimer) clearTimeout(verConfirmTimer);
+          verConfirmTimer = setTimeout(() => {
+            verConfirmArmed = false;
+            verConfirmTimer = null;
+            renderVerPopoverBody();
+          }, 6000);
+          renderVerPopoverBody();
+          showToast(`再点一次即开始更新至 v${info.remoteVersion}（校验失败自动保留旧版）`);
+          return;
+        }
+        verConfirmArmed = false;
+        if (verConfirmTimer) { clearTimeout(verConfirmTimer); verConfirmTimer = null; }
         verDoneNeedsReload = false;
         verProgPct = 15;
         verProgMsg = '准备下载新版到暂存区...';
@@ -2299,26 +2308,6 @@ function bindModalEvents(modal) {
         try { getTopWin().location.reload(); } catch { location.reload(); }
       });
 
-      verPopBody.querySelector('#tr_ver_dl_btn')?.addEventListener('click', async (ev) => {
-        const btn = ev.currentTarget;
-        if (btn) { btn.disabled = true; btn.textContent = '下载中...'; }
-        try {
-          if (typeof MKW_Updater !== 'undefined' && typeof MKW_Updater.downloadLatestJsonPackage === 'function') {
-            const res = await MKW_Updater.downloadLatestJsonPackage(info);
-            if (res.ok) {
-              showToast(`已下载 ${res.filename}，可在酒馆助手手动导入`);
-            } else {
-              showToast(res.error || '下载失败，请稍后重试', true);
-            }
-          } else {
-            const url = (info && info.releaseUrl) || 'https://github.com/xhy1007/moka-workshop/releases/latest';
-            try { getTopWin().open(url, '_blank', 'noopener'); } catch { window.open(url, '_blank', 'noopener'); }
-          }
-        } finally {
-          if (btn) { btn.disabled = false; btn.textContent = '下载更新'; }
-        }
-      });
-
       verPopBody.querySelector('#tr_ver_chk_btn')?.addEventListener('click', async (ev) => {
         const btn = ev.currentTarget;
         if (btn) { btn.disabled = true; btn.textContent = '检测中...'; }
@@ -2327,7 +2316,7 @@ function bindModalEvents(modal) {
           if (r.ok) {
             showToast(r.hasUpdate ? `发现新版本 v${r.remoteVersion}，请点击「确认更新」` : `当前 v${EXT_VERSION} 已是最新版本`);
           } else {
-            showToast('暂时无法连上更新源，可点「下载更新」手动获取', true);
+            showToast('暂时无法连上更新源，请检查网络后稍后重试', true);
           }
         }
         renderVerPopoverBody();
