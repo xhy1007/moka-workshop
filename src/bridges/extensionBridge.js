@@ -38,11 +38,37 @@ const MKW_ExtensionBridge = (function () {
     return { key, kind: 'object', fields };
   }
 
+  function safeDeepClone(val, seen = new WeakMap()) {
+    if (val === null || val === undefined || typeof val !== 'object') return val;
+    if (typeof structuredClone === 'function') {
+      try { return structuredClone(val); } catch {}
+    }
+    try { return JSON.parse(JSON.stringify(val)); } catch {}
+    if (seen.has(val)) return seen.get(val);
+    if (Array.isArray(val)) {
+      const arr = [];
+      seen.set(val, arr);
+      for (let i = 0; i < val.length; i++) {
+        const item = val[i];
+        arr[i] = typeof item === 'function' ? undefined : safeDeepClone(item, seen);
+      }
+      return arr;
+    }
+    const out = {};
+    seen.set(val, out);
+    for (const k of Object.keys(val)) {
+      const v = val[k];
+      if (typeof v === 'function' || typeof v === 'symbol') continue;
+      out[k] = safeDeepClone(v, seen);
+    }
+    return out;
+  }
+
   function saveSnapshot(key, label = '插件配置改动前快照') {
     const es = getSettingsMap();
     if (!es || !(key in es)) return null;
     const id = `esnap_${key}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    snapshots.set(id, { id, key, label, timestamp: Date.now(), data: structuredClone(es[key]) });
+    snapshots.set(id, { id, key, label, timestamp: Date.now(), data: safeDeepClone(es[key]) });
     return id;
   }
 
@@ -50,7 +76,7 @@ const MKW_ExtensionBridge = (function () {
     const snap = snapshots.get(snapshotId);
     const es = getSettingsMap();
     if (!snap || !es) return false;
-    es[snap.key] = structuredClone(snap.data);
+    es[snap.key] = safeDeepClone(snap.data);
     try { (typeof getSTContext === 'function' ? getSTContext() : null)?.saveSettingsDebounced?.(); } catch {}
     return true;
   }
@@ -68,9 +94,9 @@ const MKW_ExtensionBridge = (function () {
     const snapshotId = createSnapshot ? saveSnapshot(key, `修改插件 ${key} 前`) : null;
     const cur = es[key];
     if (cur && typeof cur === 'object' && !Array.isArray(cur)) {
-      es[key] = { ...cur, ...structuredClone(patchObj) };
+      es[key] = { ...cur, ...safeDeepClone(patchObj) };
     } else {
-      es[key] = structuredClone(patchObj);
+      es[key] = safeDeepClone(patchObj);
     }
     try { (typeof getSTContext === 'function' ? getSTContext() : null)?.saveSettingsDebounced?.(); } catch {}
     return {

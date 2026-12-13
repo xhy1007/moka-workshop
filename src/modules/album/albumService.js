@@ -100,6 +100,17 @@ function idbReq(req) {
   });
 }
 
+function waitAlbumTx(tx, invalidate = true) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => {
+      if (invalidate) invalidateAlbumCache();
+      resolve();
+    };
+    tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction error'));
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+  });
+}
+
 function getAlbumCurrentCardKey() {
   const { name, char, boundBook } = getCurrentCharInfo();
   const key = String(char?.avatar || name || boundBook || '').trim();
@@ -193,7 +204,7 @@ async function albumCreate(cardKey, cardName, albumName) {
   try {
     const tx = db.transaction('albums', 'readwrite');
     tx.objectStore('albums').put(rec);
-    await new Promise((res, rej) => { tx.oncomplete = () => { invalidateAlbumCache(); res(); }; tx.onerror = () => rej(tx.error); });
+    await waitAlbumTx(tx);
     return rec;
   } finally {
   }
@@ -208,7 +219,7 @@ async function albumSetCover(albumId, photoId) {
       rec.coverPhotoId = photoId || '';
       tx.objectStore('albums').put(rec);
     }
-    await new Promise((res, rej) => { tx.oncomplete = () => { invalidateAlbumCache(); res(); }; tx.onerror = () => rej(tx.error); });
+    await waitAlbumTx(tx);
   } finally {
   }
 }
@@ -228,7 +239,7 @@ async function albumDelete(albumId) {
         if (hasThumbs) tx.objectStore('photo_thumbs').delete(p.id);
       }
     }
-    await new Promise((res, rej) => { tx.oncomplete = () => { invalidateAlbumCache(); res(); }; tx.onerror = () => rej(tx.error); });
+    await waitAlbumTx(tx);
   } finally {
   }
 }
@@ -288,7 +299,7 @@ async function albumUpdatePhotos(photoIds, mutatorFn) {
         store.put(rec);
       }
     }
-    await new Promise((res, rej) => { tx.oncomplete = () => { invalidateAlbumCache(); res(); }; tx.onerror = () => rej(tx.error); });
+    await waitAlbumTx(tx);
   } finally {
   }
 }
@@ -306,7 +317,7 @@ async function albumDeletePhotos(photoIds) {
       tx.objectStore('photo_blobs').delete(id);
       if (hasThumbs) tx.objectStore('photo_thumbs').delete(id);
     }
-    await new Promise((res, rej) => { tx.oncomplete = () => { invalidateAlbumCache(); res(); }; tx.onerror = () => rej(tx.error); });
+    await waitAlbumTx(tx);
   } finally {
   }
 }
@@ -421,6 +432,24 @@ async function albumMakeThumbBlob(file, maxSide = 360) {
   }
 }
 
+async function computeAlbumBlobFingerprint(blob) {
+  try {
+    const buf = await blob.arrayBuffer();
+    const subCrypto = getTopWin()?.crypto?.subtle || globalThis.crypto?.subtle;
+    if (subCrypto && typeof subCrypto.digest === 'function') {
+      const digest = await subCrypto.digest('SHA-256', buf);
+      return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    const u8 = new Uint8Array(buf);
+    const step = Math.max(1, Math.floor(u8.length / 64));
+    let acc = `${u8.length}:`;
+    for (let k = 0; k < u8.length; k += step) acc += u8[k].toString(16);
+    return acc;
+  } catch {
+    return `sz_${blob?.size || 0}`;
+  }
+}
+
 async function albumAddLocalFiles(files, opts = {}, onProgress = null) {
   const { cardKey, albumId, ratingId = 'sfw', characterName = '', presetTags = [] } = opts;
   const finalRating = ratingId === 'nsfw' ? 'nsfw' : 'sfw';
@@ -443,10 +472,48 @@ async function albumAddLocalFiles(files, opts = {}, onProgress = null) {
   }
   if (list.length === 0) return 0;
 
+  const existingPhotos = albumId
+    ? (await albumListAllPhotos().catch(() => [])).filter((p) => p.albumId === albumId)
+    : [];
+  const existingHashSet = new Set(existingPhotos.map((p) => String(p.contentHash || '')).filter(Boolean));
+  const existingBySize = new Map();
+  for (const p of existingPhotos) {
+    const sz = Number(p.sizeBytes || p.size || 0);
+    if (sz > 0) {
+      if (!existingBySize.has(sz)) existingBySize.set(sz, []);
+      existingBySize.get(sz).push(p);
+    }
+  }
+
   let added = 0;
   for (let i = 0; i < list.length; i++) {
     const file = list[i];
     if (typeof onProgress === 'function') onProgress(i + 1, list.length, file.name);
+
+    const contentHash = (list.length === 1 && opts.contentHash)
+      ? String(opts.contentHash)
+      : await computeAlbumBlobFingerprint(file);
+    if (contentHash && existingHashSet.has(contentHash)) {
+      continue;
+    }
+    const fileSize = Number(file.size) || 0;
+    if (contentHash && fileSize > 0 && existingBySize.has(fileSize)) {
+      let matchedLegacyDup = false;
+      for (const oldP of existingBySize.get(fileSize)) {
+        if (!oldP.contentHash) {
+          const oldBlob = await albumGetPhotoFullBlob(oldP.id).catch(() => null);
+          if (oldBlob) {
+            oldP.contentHash = await computeAlbumBlobFingerprint(oldBlob);
+            existingHashSet.add(oldP.contentHash);
+          }
+        }
+        if (oldP.contentHash && oldP.contentHash === contentHash) {
+          matchedLegacyDup = true;
+          break;
+        }
+      }
+      if (matchedLegacyDup) continue;
+    }
 
     const thumbBlob = await albumMakeThumbBlob(file, 360);
     const id = `ph_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}_${i}`;
@@ -463,12 +530,12 @@ async function albumAddLocalFiles(files, opts = {}, onProgress = null) {
       url: String(opts.sourceUrl || ''),
       sourceUrl: String(opts.sourceUrl || ''),
       origName: String(opts.origName || ''),
-      contentHash: String(opts.contentHash || ''),
+      contentHash: String(contentHash || ''),
       floorIndex: Number.isFinite(opts.floorIndex) ? opts.floorIndex : null,
       seqIndex: Number.isFinite(opts.seqIndex) ? opts.seqIndex : null,
       fileName: file.name || `image_${i + 1}.png`,
       prompt: String(opts.prompt || ''),
-      sizeBytes: Number(file.size) || 0,
+      sizeBytes: fileSize,
       thumbBlob: null,
       hasSplitThumb: Boolean(thumbBlob),
       createdAt: Number.isFinite(opts.createdAt) ? opts.createdAt : (Date.now() + i),
@@ -483,10 +550,11 @@ async function albumAddLocalFiles(files, opts = {}, onProgress = null) {
       tx.objectStore('photos').put(photoMeta);
       tx.objectStore('photo_blobs').put({ id, blob: file });
       if (hasThumbs && thumbBlob) tx.objectStore('photo_thumbs').put({ id, blob: thumbBlob });
-      await new Promise((res, rej) => { tx.oncomplete = () => { invalidateAlbumCache(); res(); }; tx.onerror = () => rej(tx.error); });
+      await waitAlbumTx(tx);
+      if (contentHash) existingHashSet.add(contentHash);
       added++;
     } finally {
-      }
+    }
   }
   return added;
 }
@@ -535,7 +603,7 @@ async function albumAddUrls(rawLinesText, opts = {}) {
         createdAt: Date.now() + i,
       });
     });
-    await new Promise((res, rej) => { tx.oncomplete = () => { invalidateAlbumCache(); res(); }; tx.onerror = () => rej(tx.error); });
+    await waitAlbumTx(tx);
     return urls.length;
   } finally {
   }
@@ -701,7 +769,11 @@ async function albumBuildZipBlob(fileItems) {
       const dot = fname.lastIndexOf('.');
       const stem = dot > 0 ? fname.slice(0, dot) : fname;
       const ext = dot > 0 ? fname.slice(dot) : '.png';
-      fname = `${stem}_${i + 1}${ext}`;
+      let seq = 2;
+      while (usedNames.has(fname)) {
+        fname = `${stem}_${seq}${ext}`;
+        seq++;
+      }
     }
     usedNames.add(fname);
     const nameU8 = enc.encode(fname);
@@ -1030,23 +1102,7 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
     targetAlb = await albumCreate(cardKey, rawCardName, rawCardName);
   }
 
-  const computeBlobFingerprint = async (blob) => {
-    try {
-      const buf = await blob.arrayBuffer();
-      const subCrypto = getTopWin()?.crypto?.subtle || globalThis.crypto?.subtle;
-      if (subCrypto && typeof subCrypto.digest === 'function') {
-        const digest = await subCrypto.digest('SHA-256', buf);
-        return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
-      }
-      const u8 = new Uint8Array(buf);
-      const step = Math.max(1, Math.floor(u8.length / 64));
-      let acc = `${u8.length}:`;
-      for (let k = 0; k < u8.length; k += step) acc += u8[k].toString(16);
-      return acc;
-    } catch {
-      return `sz_${blob?.size || 0}`;
-    }
-  };
+  const computeBlobFingerprint = computeAlbumBlobFingerprint;
 
   const existingPhotos = (await albumListAllPhotos()).filter((p) => p.albumId === targetAlb.id);
   const existingSrcSet = new Set(existingPhotos.map((p) => String(p.sourceUrl || p.url || '')).filter(Boolean));

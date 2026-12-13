@@ -807,13 +807,13 @@ await runCheck('T08 (B08): 图库 #tr_alb_collect_run 元素存在且旧错误 I
   assert.equal(modal.querySelector('#tr_alb_collect_go'), null, 'Old #tr_alb_collect_go still present');
 });
 
-await runCheck('T09 (B02 + B05): 质检页签挂载与历史加载 (renderChat) / 强制补发 (targetFloor) 修复验证', async () => {
+await runCheck('T09 (B02 + B05): 质检页签挂载与历史加载 (renderChatStream) / 强制补发 (targetFloor) 修复验证', async () => {
   const modal = doc.querySelector('#trtp_wn_modal');
   modal.querySelector('.tr-tab[data-tab="diag"]').click();
   await tick(60);
   const diagPane = modal.querySelector('.tr-pane[data-pane="diag"]');
   assert.ok(diagPane && diagPane.classList.contains('active'), 'Diag pane not active');
-  assert.ok(SCRIPT_CODE.includes('renderChat(false);'), 'B02 renderChat(false) missing');
+  assert.ok(SCRIPT_CODE.includes('renderChatStream();'), 'B02 renderChatStream() missing');
   assert.ok(SCRIPT_CODE.includes('targetFloor: item.targetFloor >= 0 ? item.targetFloor : -1'), 'B05 targetFloor missing');
 });
 
@@ -1002,11 +1002,12 @@ await runCheck('T18: v1.9.6 顶栏版本号浮层 + 开源仓库原子校验拦�
   verBtn.click();
   assert.equal(verPop.classList.contains('open'), true, '点击版本号应展开顶栏浮层');
 
-  // 三入口防失联校验 + 悬浮球挂载
+  // 双入口防失联校验 + 无冗余输入框黄魔法棒 + 松烟竖耳悬浮签挂载
+  assert.equal(typeof api.MKW_Updater.downloadLatestJsonPackage, 'function', '应导出 downloadLatestJsonPackage');
   const defEntries = api.getEntryPrefs();
   assert.equal(defEntries.wand, true);
-  assert.equal(defEntries.input, false);
   assert.equal(defEntries.orb, false);
+  assert.equal(doc.getElementById('trtp_wn_input_btn'), null, '不应挂载冗余的左下角黄色魔法棒');
   const denyLast = api.setEntryPref('wand', false);
   assert.equal(denyLast.ok, false, '关闭最后一个入口必须被拦截');
   const enableOrb = api.setEntryPref('orb', true);

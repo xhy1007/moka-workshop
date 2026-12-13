@@ -44,6 +44,7 @@ const MKW_PresetStudioUi = (function () {
     let abortCtrl = null;
     // 持久化「📎 文件篮」：上传的文件自动入篮并默认勾选，休眠后仍在篮中随时勾选启用
     let basketFiles = []; // [{ id, name, content, tokens, enabled, addedAt }]
+    let pendingImages = []; // [{ id, name, dataUrl, kbStr }]
     // v1.8.21 统筹「📖 携带聊天正文」开关（默认关闭 0 Token；支持最近 1/3/5 楼或自定义楼层如 935、931-935、930,933,935）
     let chatFloorCfg = { enabled: false, mode: 'recent', recentCount: 1, customSpec: '' };
 
@@ -1699,8 +1700,14 @@ const MKW_PresetStudioUi = (function () {
       }
 
       const sentAtts = isUser && Array.isArray(msg.sentAttachments) ? msg.sentAttachments : [];
-      const sentAttHtml = sentAtts.length > 0
+      const sentImgs = isUser && Array.isArray(msg.sentImages) ? msg.sentImages : [];
+      const sentAttHtml = (sentAtts.length > 0 || sentImgs.length > 0)
         ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px;">
+            ${sentImgs.map((im) => `
+                <span class="mkw-ps-msg-att" style="display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:10.5px;background:rgba(255,255,255,0.65);border:1px solid rgba(0,0,0,0.1);color:var(--tr-tx);">
+                  🖼️ ${esc(im.name || '图片')}${im.kbStr ? ` (${esc(im.kbStr)})` : ''}
+                </span>
+              `).join('')}
             ${sentAtts.map((a) => {
               const bMatch = basketFiles.find((bf) => (a.id && bf.id === a.id) || bf.name === a.name);
               const isHibernated = bMatch ? !bMatch.enabled : false;
@@ -1816,6 +1823,7 @@ const MKW_PresetStudioUi = (function () {
       const reuseIdx = Number.isInteger(opts?.reuseUserIdx) ? opts.reuseUserIdx : -1;
       let text = '';
       let sentAttachments = [];
+      let sentImages = [];
       let historyForApi = [];
 
       // 从「📎 文件篮」按 80万 Token 安全预算拉取已启用文件（最新优先）
@@ -1857,15 +1865,22 @@ const MKW_PresetStudioUi = (function () {
       } else {
         const inp = container.querySelector('#mkw_ps_input');
         text = String(inp?.value || '').trim();
-        if (!text) return;
+        if (!text && pendingImages.length === 0) return;
+        if (!text && pendingImages.length > 0) text = '请查看附带的图片。';
 
         sentAttachments = pickActiveBasketFiles();
+        sentImages = pendingImages.slice();
+        pendingImages = [];
         const sentAttMeta = sentAttachments.map((a) => ({
           id: a.id,
           name: a.name,
           tokens: a.tokens || estTok(a.content || ''),
         }));
-        history.push({ id: `ps_${Date.now()}_u`, role: 'user', timestamp: Date.now(), content: text, sentAttachments: sentAttMeta });
+        const sentImgMeta = sentImages.map((im) => ({
+          name: im.name || '图片',
+          kbStr: im.kbStr || '',
+        }));
+        history.push({ id: `ps_${Date.now()}_u`, role: 'user', timestamp: Date.now(), content: text, sentAttachments: sentAttMeta, sentImages: sentImgMeta });
         historyForApi = history.slice(0, -1);
         if (inp) {
           inp.value = '';
@@ -1897,6 +1912,7 @@ const MKW_PresetStudioUi = (function () {
           wbItems: getCheckedWbItems(),
           hostAssets: getCheckedHostAssets(),
           attachments: sentAttachments,
+          images: sentImages,
           chatFloors: chatFloorCfg.enabled ? { ...chatFloorCfg } : null,
           history: historyForApi,
           summary,
@@ -1912,6 +1928,9 @@ const MKW_PresetStudioUi = (function () {
         });
         const opsWithSelect = (res.validOps || []).map((op) => ({ ...op, _selected: true }));
         const wbOpsWithSelect = (res.validWbOps || []).map((op) => ({ ...op, _selected: true }));
+        if (res.routeKind === 'casual' && history.length > 0 && history[history.length - 1]?.role === 'user') {
+          history[history.length - 1].sentAttachments = [];
+        }
         history.push({
           id: `ps_${Date.now()}_a`,
           role: 'assistant',
@@ -2071,9 +2090,13 @@ const MKW_PresetStudioUi = (function () {
               if (wbSelCnt === 0) unseen.push('世界书');
               if (hostSelCnt === 0) unseen.push('正则/插件');
               const ptOn = Boolean(pt?.enabled);
-              const unseenHtml = unseen.length === 0 ? '' : (ptOn
-                ? `<div id="mkw_ps_unseen_tip" class="tr-muted" style="font-size:10.5px;line-height:1.35;padding:3px 7px;border-radius:7px;background:var(--tr-soft);border:1px solid var(--tr-bd-soft,var(--tr-bd));flex-shrink:0;">🔧 已开启只读工具：未勾选的 <strong>${unseen.join(' / ')}</strong> 也可由统筹按需自动检索并读取全文（无需手动勾选）</div>`
-                : `<div id="mkw_ps_unseen_tip" class="tr-muted" style="font-size:10.5px;line-height:1.35;padding:3px 7px;border-radius:7px;background:var(--tr-soft);border:1px solid var(--tr-bd-soft,var(--tr-bd));flex-shrink:0;">👁️ 未勾选内容统筹看不到：当前未勾 <strong>${unseen.join(' / ')}</strong>（需要查看或修改时点上方对应按钮勾选）</div>`);
+              const ptSelectedCount = Array.isArray(pt?.selected) ? pt.selected.length : 0;
+              const ptActive = ptOn && ptSelectedCount > 0;
+              const unseenHtml = (ptOn && !ptActive)
+                ? `<div id="mkw_ps_unseen_tip" class="tr-muted" style="font-size:10.5px;line-height:1.35;padding:3px 7px;border-radius:7px;background:var(--tr-soft);border:1px solid var(--tr-bd-soft,var(--tr-bd));flex-shrink:0;">⚠️ 统筹工具已开启但未勾选任何工具${unseen.length > 0 ? `：未勾选的 <strong>${unseen.join(' / ')}</strong> 统筹当前看不到` : ''}（请点上方「🔧 工具」勾选所需工具）</div>`
+                : (unseen.length === 0 ? '' : (ptActive
+                  ? `<div id="mkw_ps_unseen_tip" class="tr-muted" style="font-size:10.5px;line-height:1.35;padding:3px 7px;border-radius:7px;background:var(--tr-soft);border:1px solid var(--tr-bd-soft,var(--tr-bd));flex-shrink:0;">🔧 已开启只读工具：未勾选的 <strong>${unseen.join(' / ')}</strong> 也可由统筹按需自动检索并读取全文（无需手动勾选）</div>`
+                  : `<div id="mkw_ps_unseen_tip" class="tr-muted" style="font-size:10.5px;line-height:1.35;padding:3px 7px;border-radius:7px;background:var(--tr-soft);border:1px solid var(--tr-bd-soft,var(--tr-bd));flex-shrink:0;">👁️ 未勾选内容统筹看不到：当前未勾 <strong>${unseen.join(' / ')}</strong>（需要查看或修改时点上方对应按钮勾选）</div>`));
               const psCfgNow = typeof loadConfig === 'function' ? loadConfig() : {};
               const psModRt = typeof resolveModuleRoute === 'function' ? resolveModuleRoute(psCfgNow, 'preset') : { memMode: 'disabled', keepRounds: 25 };
               const psWorkMsgs = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.extractWorkMessagesForCompression === 'function'
@@ -2096,7 +2119,7 @@ const MKW_PresetStudioUi = (function () {
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 2px;flex-shrink:0;">
                   <span id="mkw_ps_tok_bar" class="tr-muted" style="font-size:10.5px;line-height:1.35;min-width:0;flex:1;">${tokText}</span>
                   <button type="button" id="mkw_ps_top_toggle" class="tr-btn xs ${isTopOpen ? '' : 'sec'}" title="展开或收起顶部预设/参考/世界书/工具与人设切换面板" style="height:24px;min-height:0;padding:0 9px;font-size:11px;border-radius:999px;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;flex-shrink:0;">
-                    ${ptOn ? '<span style="width:6px;height:6px;border-radius:50%;background:#10b981;display:inline-block;flex-shrink:0;"></span>' : ''}
+                    ${ptActive ? '<span style="width:6px;height:6px;border-radius:50%;background:#10b981;display:inline-block;flex-shrink:0;"></span>' : (ptOn ? '<span style="width:6px;height:6px;border-radius:50%;background:#f59e0b;display:inline-block;flex-shrink:0;" title="已开启但未勾选任何工具"></span>' : '')}
                     <span>${isTopOpen ? '▴ 收起' : '▾ 面板'} · ${esc(personaShort)}</span>
                   </button>
                 </div>
@@ -2229,13 +2252,31 @@ const MKW_PresetStudioUi = (function () {
 
             <!-- 附件统一由顶部「📎 文件篮」管理 -->
 
-            <!-- 底部输入区（带 📎 上传任意插件预设/配置文件按钮） -->
+            ${pendingImages.length > 0 ? `
+            <div id="mkw_ps_img_bar" style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;flex-shrink:0;padding:2px 0;">
+              ${pendingImages.map((im, idx) => `
+                <span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:8px;font-size:11px;background:var(--tr-bg);border:1px solid var(--tr-bd);max-width:170px;">
+                  <img src="${im.dataUrl}" alt="" style="width:18px;height:18px;object-fit:cover;border-radius:4px;flex-shrink:0;" />
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(im.name)}</span>
+                  <span class="tr-muted" style="font-size:10px;flex-shrink:0;">${esc(im.kbStr)}</span>
+                  <button type="button" class="mkw-ps-img-del" data-iidx="${idx}" style="border:none;background:transparent;color:var(--tr-muted);cursor:pointer;font-size:12px;padding:0 2px;line-height:1;">×</button>
+                </span>
+              `).join('')}
+            </div>` : ''}
+
+            <!-- 底部输入区（紧凑版 🖼️ 相册图片 + 📎 文件上传双按钮） -->
             <div style="display:flex;gap:5px;align-items:flex-end;flex-shrink:0;">
-              <label class="tr-btn sec" title="上传插件预设 JSON 或配置文件让 AI 修改并导出" style="height:46px;padding:0 11px;margin:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;font-size:15px;">
-                📎
-                <input type="file" id="mkw_ps_att_file" multiple accept=".json,.txt,.md,.yaml,.yml,.js,.ts,.css,.html,.htm,.xml,.csv,.py,.jsonl,text/*,application/json" style="display:none;" />
-              </label>
-              <textarea id="mkw_ps_input" class="tr-textarea" rows="2" placeholder="${esc((typeof MKW_Personas !== 'undefined' ? MKW_Personas.getWelcomeGreeting('preset', '').placeholder : '') || '输入预设修改想法，或点左侧 📎 上传文件篮附件…')}" style="flex:1;min-height:46px;max-height:110px;resize:none;font-size:12.5px;padding:8px 10px;">${esc(savedDraft)}</textarea>
+              <div style="display:flex;flex-direction:column;gap:2px;flex-shrink:0;">
+                <label class="tr-btn sec" title="从相册选择图片发给统筹看图" style="width:30px;height:22px;padding:0;margin:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:12px;border-radius:6px;">
+                  🖼️
+                  <input type="file" id="mkw_ps_img_file" multiple accept="image/*" style="display:none;" />
+                </label>
+                <label class="tr-btn sec" title="上传插件预设 JSON 或配置文件到文件篮" style="width:30px;height:22px;padding:0;margin:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:12px;border-radius:6px;">
+                  📎
+                  <input type="file" id="mkw_ps_att_file" multiple accept=".json,.txt,.md,.yaml,.yml,.js,.ts,.css,.html,.htm,.xml,.csv,.py,.jsonl,text/*,application/json" style="display:none;" />
+                </label>
+              </div>
+              <textarea id="mkw_ps_input" class="tr-textarea" rows="2" placeholder="${esc((typeof MKW_Personas !== 'undefined' ? MKW_Personas.getWelcomeGreeting('preset', '').placeholder : '') || '输入预设修改想法，或点左侧传图 / 传文件…')}" style="flex:1;min-height:46px;max-height:110px;resize:none;font-size:12.5px;padding:8px 10px;">${esc(savedDraft)}</textarea>
               <button type="button" class="tr-btn ${isRunning ? 'warn' : ''}" id="mkw_ps_send" style="height:46px;padding:0 14px;flex-shrink:0;">${isRunning ? '停止' : '发送'}</button>
             </div>
           </div>
@@ -3453,7 +3494,7 @@ const MKW_PresetStudioUi = (function () {
         if (files.length === 0) return;
         let added = 0;
         const warnCap = typeof ATT_WARN_TOKENS === 'number' ? ATT_WARN_TOKENS : 350000;
-        const hardCap = typeof ATT_HARD_MAX_TOKENS === 'number' ? ATT_HARD_MAX_TOKENS : 850000;
+        const hardCap = typeof ATT_HARD_MAX_TOKENS === 'number' ? ATT_HARD_MAX_TOKENS : 800000;
         for (const f of files) {
           if (f.size > 10 * 1024 * 1024) {
             notify(`文件「${f.name}」超过 10MB 读取保护上限，已跳过`, 'error');
@@ -3463,7 +3504,7 @@ const MKW_PresetStudioUi = (function () {
             const text = await f.text();
             const toks = estTok(text);
             if (toks > hardCap) {
-              notify(`文件「${f.name}」预估约 ${fmtTok(toks)} tokens，超过 85万 安全上限（会撑爆 1M 窗口），已跳过`, 'error');
+              notify(`文件「${f.name}」预估约 ${fmtTok(toks)} tokens，超过 80万 安全上限（会撑爆上下文窗口），已跳过`, 'error');
               continue;
             }
             if (toks > warnCap) {
@@ -3480,6 +3521,56 @@ const MKW_PresetStudioUi = (function () {
       };
       container.querySelector('#mkw_ps_att_file')?.addEventListener('change', handleUploadFilesToBasket);
       container.querySelector('#mkw_ps_basket_file')?.addEventListener('change', handleUploadFilesToBasket);
+      container.querySelector('#mkw_ps_img_file')?.addEventListener('change', async (e) => {
+        const files = Array.from(e.target.files || []);
+        e.target.value = '';
+        if (files.length === 0) return;
+        let added = 0;
+        for (const file of files) {
+          if (pendingImages.length >= 4) {
+            notify('单次最多附带 4 张图片', 'warning');
+            break;
+          }
+          const name = file.name || 'image.jpg';
+          const isImg = (file.type && file.type.startsWith('image/')) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(name);
+          if (!isImg) {
+            notify(`「${name}」不是图片，请点下方 📎 按钮上传文件`, 'warning');
+            continue;
+          }
+          try {
+            const dataUrl = typeof compressImageToDataUrl === 'function'
+              ? await compressImageToDataUrl(file, 1536)
+              : await new Promise((resolve, reject) => {
+                  const fr = new FileReader();
+                  fr.onload = () => resolve(String(fr.result || ''));
+                  fr.onerror = () => reject(new Error('读取图片失败'));
+                  fr.readAsDataURL(file);
+                });
+            if (!dataUrl || !dataUrl.startsWith('data:image/')) continue;
+            const kb = Math.max(1, Math.round((dataUrl.length * 0.75) / 1024));
+            pendingImages.push({
+              id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+              name,
+              dataUrl,
+              kbStr: `${kb}KB`,
+            });
+            added++;
+          } catch {
+            notify(`读取图片「${name}」失败`, 'error');
+          }
+        }
+        if (added > 0) notify(`已添加 ${added} 张图片，发送后将连同指令发给统筹看图`, 'success');
+        render();
+      });
+      container.querySelectorAll('.mkw-ps-img-del').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const iidx = Number(btn.dataset.iidx);
+          if (Number.isInteger(iidx) && iidx >= 0 && iidx < pendingImages.length) {
+            pendingImages.splice(iidx, 1);
+            render();
+          }
+        });
+      });
       container.querySelectorAll('.mkw-ps-dl-file').forEach((btn) => {
         btn.addEventListener('click', () => {
           const gf = history[Number(btn.dataset.midx)]?.generatedFiles?.[Number(btn.dataset.fidx)];

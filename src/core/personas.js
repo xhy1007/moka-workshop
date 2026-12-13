@@ -346,7 +346,11 @@ const MKW_Personas = (() => {
     return '__default_card__';
   }
 
-  function getCurrentShiftSlotKey(nowMs = Date.now()) {
+  function getCurrentShiftSlotKey(nowMs = Date.now(), dept = '') {
+    if (dept) {
+      const info = getDeptElasticShiftInfo(dept, nowMs);
+      if (info) return `${info.dateStr}::${info.activeSlotKey}`;
+    }
     const sched = getShiftSchedule(nowMs);
     return `${sched.dateStr}::${sched.activeSlotKey}`;
   }
@@ -354,8 +358,8 @@ const MKW_Personas = (() => {
   function getOnDutyId(dept, nowMs = Date.now()) {
     const list = getDeptList(dept);
     if (list.length === 0) return '';
-    const sched = getShiftSchedule(nowMs);
-    const id = sched?.depts?.[dept]?.[sched.activeSlotKey] || '';
+    const info = getDeptElasticShiftInfo(dept, nowMs);
+    const id = info?.onDutyId || getShiftSchedule(nowMs)?.depts?.[dept]?.[getShiftSchedule(nowMs).activeSlotKey] || '';
     return ALL_BY_ID[id]?.dept === dept ? id : list[0].id;
   }
 
@@ -363,7 +367,7 @@ const MKW_Personas = (() => {
     const st = loadState();
     const list = getDeptList(dept);
     if (list.length === 0) return '';
-    const slotKey = getCurrentShiftSlotKey(nowMs);
+    const slotKey = getCurrentShiftSlotKey(nowMs, dept);
     const ovKey = dept === 'preset' ? 'preset' : `${resolveCardKey(cardKey)}::${dept}`;
     if (st.shiftOverrides && st.shiftOverrides.slotKey === slotKey) {
       const manualId = st.shiftOverrides.map?.[ovKey];
@@ -383,7 +387,7 @@ const MKW_Personas = (() => {
     const p = ALL_BY_ID[String(personaId || '')];
     if (!p || p.dept !== dept) return null;
     const st = loadState();
-    const slotKey = getCurrentShiftSlotKey(nowMs);
+    const slotKey = getCurrentShiftSlotKey(nowMs, dept);
     if (!st.shiftOverrides || st.shiftOverrides.slotKey !== slotKey) {
       st.shiftOverrides = { slotKey, map: {} };
     }
@@ -417,8 +421,8 @@ const MKW_Personas = (() => {
     }
   }
 
-  function buildSpeakerMeta(dept, cardKey = '') {
-    const p = getActivePersona(dept, cardKey);
+  function buildSpeakerMeta(dept, cardKey = '', nowMs = Date.now()) {
+    const p = getActivePersona(dept, cardKey, nowMs);
     if (!p) return { mode: 'tool', id: 'tool', name: '冷静工具人', badge: '🛠️ 冷静工具人' };
     const deptShort = p.dept === 'preset' ? '统筹' : (p.dept === 'diag' ? '质检' : '策划');
     return {
@@ -462,10 +466,17 @@ const MKW_Personas = (() => {
     return Math.min(maxVal, Math.max(minVal, Math.trunc(n)));
   }
 
+  function safeBondStr(val) {
+    if (val === null || val === undefined) return '';
+    if (typeof val === 'string') return val;
+    if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+    return '';
+  }
+
   function normalizeBondRecord(raw) {
     const r = raw && typeof raw === 'object' ? raw : {};
     const counted = Array.isArray(r.countedDates)
-      ? Array.from(new Set(r.countedDates.map((d) => String(d || '').trim()).filter(Boolean))).sort().slice(-400)
+      ? Array.from(new Set(r.countedDates.map((d) => safeBondStr(d).trim()).filter(Boolean))).sort().slice(-400)
       : [];
     const daily = r.dailyCounts && typeof r.dailyCounts === 'object' ? { ...r.dailyCounts } : {};
     const rawActiveDays = clampFiniteInt(r.activeDays, 0, 3650);
@@ -479,7 +490,7 @@ const MKW_Personas = (() => {
       countedDates: counted,
       confessed: Boolean(r.confessed),
       confessedTs: clampFiniteInt(r.confessedTs, 0, 4102444800000),
-      knownPlayerName: String(r.knownPlayerName || '').trim().slice(0, 16),
+      knownPlayerName: safeBondStr(r.knownPlayerName).trim().slice(0, 16),
     };
   }
 
@@ -545,7 +556,8 @@ const MKW_Personas = (() => {
     } catch {}
     return loadBondsMap();
   }
-  try { setTimeout(() => { hydrateBondsFromIDB().catch(() => {}); }, 30); } catch {}
+  let _bondsHydrateTimer = null;
+  try { _bondsHydrateTimer = setTimeout(() => { _bondsHydrateTimer = null; hydrateBondsFromIDB().catch(() => {}); }, 30); } catch {}
 
   function todayDateKey(ts = Date.now()) {
     try {
@@ -653,8 +665,27 @@ const MKW_Personas = (() => {
     const text = String(userText || '').trim();
     const pid = String(sourcePid || '').trim();
     if (!text || !pid || text.length < 3 || text.length > 400) return null;
-    // 硬隐私黑名单：任何亲密/情感倾诉/保密/背后吐槽同事/个人敏感信息(手机号/证件/银行卡/密钥/医疗/财务/住址)绝不写入茶水间
-    const hardPrivacyRe = /(?:喜欢你|爱你|在一起|亲亲|抱抱|想你了|分手|失恋|抑郁|焦虑症|双相|抗抑郁|精神科|心理科|舍曲林|氟西汀|住院|手术|确诊|病历|体检报告|难过死了|撑不住|别告诉别人|保密|别外传|偷偷|私下说|别跟.{0,4}说|吐槽.{0,6}同事|讨厌.{0,4}(?:微姐|清霜|小橘|苏编|阿辞|雾眠|绯绯|绵绵|阿野|晚晴|沈知微|陆清霜|林小橘|苏砚|温辞|白雾眠|夏绯|许绵绵|程野|林晚晴)|(?:^|\D)1[3-9]\d{9}(?:\D|$)|\d{17}[\dXx]|\d{16,19}|sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|wxid_[A-Za-z0-9_-]+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|微信号|QQ号|手机号|身份证|银行卡|验证码|密码|口令|秘钥|密钥|API\s*Key|Token|家住|住址|门牌号|实名|真名叫|工资|月薪|年薪|欠债|负债|贷款|花呗|借呗|信用卡|房贷|存款|银行余额)/i;
+    // 归一化副本：去除 +86 与空格/横杠/下划线/点号分隔符，拦截所有变形手机号、身份证号、银行卡号
+    const compactNumText = text
+      .replace(/\+86/g, '')
+      .replace(/[\s\-_.·•—–]+/g, '');
+    const compactIdRe = /(?:^|\D)(?:86)?1[3-9]\d{9}(?:\D|$)|(?:^|\D)\d{17}[\dXx](?:\D|$)|(?:^|\D)\d{16,19}(?:\D|$)/;
+    if (compactIdRe.test(compactNumText)) {
+      return null;
+    }
+    // 主流密钥与令牌前缀 + JWT 拦截
+    const secretTokenRe = /(?:sk-[A-Za-z0-9_-]{6,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|gho_[A-Za-z0-9]{10,}|ghu_[A-Za-z0-9]{10,}|ghs_[A-Za-z0-9]{10,}|glpat-[A-Za-z0-9_-]{10,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,})/;
+    if (secretTokenRe.test(text)) {
+      return null;
+    }
+    // 背后吐槽同事语义（任意语序含同事名 + 吐槽/烦死/受不了/讨厌）
+    const colleagueNameRe = /(?:微姐|清霜|小橘|苏编|阿辞|雾眠|绯绯|绵绵|阿野|晚晴|沈知微|陆清霜|林小橘|苏砚|温辞|白雾眠|夏绯|许绵绵|程野|林晚晴|同事)/;
+    const complainVerbRe = /(?:吐槽|烦死|受不了|讨厌)/;
+    if (colleagueNameRe.test(text) && complainVerbRe.test(text)) {
+      return null;
+    }
+    // 硬隐私黑名单：任何亲密/情感倾诉/保密/社交账号别名/医疗/财务/住址绝不写入茶水间（优先于显式转告拦截）
+    const hardPrivacyRe = /(?:喜欢你|爱你|在一起|亲亲|抱抱|想你了|分手|失恋|抑郁|焦虑症|双相|抗抑郁|精神科|心理科|舍曲林|氟西汀|住院|手术|确诊|病历|体检报告|化疗|胃镜|肠镜|癌症|肿瘤|难过死了|撑不住|别告诉别人|保密|别外传|偷偷|私下说|别跟.{0,4}说|(?:^|[^A-Za-z])(?:vx|qq|tg)(?:[^A-Za-z]|$)|v信|威信|扣扣|telegram|t\.me\/|wxid_[A-Za-z0-9_-]+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|微信号|QQ号|手机号|身份证|银行卡|验证码|密码|口令|秘钥|密钥|API\s*Key|Token|家住|住址|门牌号|实名|真名叫|工资|月薪|年薪|欠债|负债|贷款|网贷|花呗|借呗|信用卡|房贷|存款|银行余额|裁员|被骗|破产)/i;
     if (hardPrivacyRe.test(text)) {
       return null;
     }
@@ -943,6 +974,7 @@ const MKW_Personas = (() => {
     const map = loadBondsMap();
     const cur = normalizeBondRecord(map[pid]);
     const nowTs = Number(ts) || Date.now();
+    const isClockRollback = cur.lastSeenTs > 0 && nowTs < cur.lastSeenTs;
     const normUserTxt = String(userText || '').trim();
     const prevSig = _lastTurnSig[pid];
     const deltaMs = prevSig ? Math.abs(nowTs - prevSig.ts) : -1;
@@ -958,19 +990,22 @@ const MKW_Personas = (() => {
     else cur.chatTurns += 1;
 
     // 每日有效陪伴日硬锁：同一天至少真实互动满 2 轮才计 +1 天，刷 500 轮也只计 1 天
-    const dk = todayDateKey(nowTs);
-    if (dk) {
-      cur.dailyCounts[dk] = (Number(cur.dailyCounts[dk]) || 0) + 1;
-      if (cur.dailyCounts[dk] >= 2 && !cur.countedDates.includes(dk)) {
-        cur.countedDates.push(dk);
-        cur.countedDates.sort();
-        if (cur.countedDates.length > 400) cur.countedDates = cur.countedDates.slice(-400);
-        cur.activeDays = Math.max(cur.activeDays, cur.countedDates.length);
-      }
-      // 仅保留最近 14 天的日计数键防膨胀
-      const dKeys = Object.keys(cur.dailyCounts).sort();
-      while (dKeys.length > 14) {
-        delete cur.dailyCounts[dKeys.shift()];
+    // 时钟回拨防护：若检测到 nowTs < cur.lastSeenTs，禁止新增 activeDays / countedDates
+    if (!isClockRollback) {
+      const dk = todayDateKey(nowTs);
+      if (dk) {
+        cur.dailyCounts[dk] = (Number(cur.dailyCounts[dk]) || 0) + 1;
+        if (cur.dailyCounts[dk] >= 2 && !cur.countedDates.includes(dk)) {
+          cur.countedDates.push(dk);
+          cur.countedDates.sort();
+          if (cur.countedDates.length > 400) cur.countedDates = cur.countedDates.slice(-400);
+          cur.activeDays = Math.max(cur.activeDays, cur.countedDates.length);
+        }
+        // 仅保留最近 14 天的日计数键防膨胀
+        const dKeys = Object.keys(cur.dailyCounts).sort();
+        while (dKeys.length > 14) {
+          delete cur.dailyCounts[dKeys.shift()];
+        }
       }
     }
 
@@ -1483,10 +1518,118 @@ const MKW_Personas = (() => {
     };
   }
 
+  // v1.9.10 弹性交接班：按接班人性格在 [-12, +12] 分钟内生成确定性偏移，同一次换班全工坊 10 人完全一致
+  const SHIFT_OFFSET_RANGE_BY_ID = {
+    P1: [-11, -4], // 沈知微：习惯提前到岗放上一班早点撤
+    P2: [-12, -5], // 陆清霜：严谨守时，常提前 5~12 分钟到位
+    P3: [-5, 6],   // 林小橘：随性小幅浮动
+    W1: [-5, 5],   // 苏砚：基本踩点上下微调
+    W2: [-10, -4], // 温辞：体贴早到型
+    W3: [-1, 11],  // 白雾眠：慢半拍/爱拖尾巴
+    W4: [-2, 10],  // 夏绯：偶尔路上买杯东西晚几分钟
+    D1: [-4, 7],   // 许绵绵：轻微浮动
+    D2: [0, 12],   // 程野：踩点或晚几分钟慢悠悠晃进来
+    D3: [-10, -4], // 林晚晴：克制早到型
+  };
+
+  function hashElasticShiftSeed(str) {
+    let h = 2166136261;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i += 1) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function getElasticBoundaryInfo(dept, nominalStartMs) {
+    const bd = new Date(nominalStartMs);
+    const schedAt = getShiftSchedule(nominalStartMs);
+    const prevSched = getShiftSchedule(nominalStartMs - 60000);
+    const incomingSlotKey = schedAt.activeSlotKey;
+    const incomingId = schedAt.depts?.[dept]?.[incomingSlotKey] || '';
+    const prevId = prevSched.depts?.[dept]?.[prevSched.activeSlotKey] || '';
+    const range = SHIFT_OFFSET_RANGE_BY_ID[incomingId] || [-5, 5];
+    const span = Math.max(1, (range[1] - range[0]) + 1);
+    const seed = `${schedAt.dateStr}::${dept}::${bd.getHours()}::${incomingId}`;
+    const offsetMin = range[0] + (hashElasticShiftSeed(seed) % span);
+    const actualMs = nominalStartMs + offsetMin * 60000;
+    return {
+      nominalStartMs,
+      actualMs,
+      offsetMin,
+      incomingSlotKey,
+      incomingId,
+      prevId,
+      dateStr: schedAt.dateStr,
+      sched: schedAt,
+    };
+  }
+
+  function getDeptElasticShiftInfo(dept, nowMs = Date.now()) {
+    const ts = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+    const d = new Date(ts);
+    const h = d.getHours();
+    const nomHour = (h >= 8 && h < 16) ? 8 : (h >= 16 ? 16 : 0);
+    const slotStartDate = new Date(d.getFullYear(), d.getMonth(), d.getDate(), nomHour, 0, 0, 0);
+    const slotStartMs = slotStartDate.getTime();
+    const nextSlotStartMs = slotStartMs + 8 * 3600000;
+    const prevSlotStartMs = slotStartMs - 8 * 3600000;
+
+    const curB = getElasticBoundaryInfo(dept, slotStartMs);
+    const nextB = getElasticBoundaryInfo(dept, nextSlotStartMs);
+
+    if (ts < curB.actualMs) {
+      const prevB = getElasticBoundaryInfo(dept, prevSlotStartMs);
+      return {
+        dept,
+        dateStr: prevB.dateStr,
+        activeSlotKey: prevB.incomingSlotKey,
+        onDutyId: prevB.incomingId,
+        prevColleagueId: prevB.prevId,
+        handoffOffsetMin: prevB.offsetMin,
+        handoffActualMs: prevB.actualMs,
+        isCoveringLateNext: true,
+        lateNextId: curB.incomingId,
+        lateNextOffsetMin: curB.offsetMin,
+        schedule: prevB.sched,
+      };
+    }
+    if (ts >= nextB.actualMs) {
+      return {
+        dept,
+        dateStr: nextB.dateStr,
+        activeSlotKey: nextB.incomingSlotKey,
+        onDutyId: nextB.incomingId,
+        prevColleagueId: nextB.prevId,
+        handoffOffsetMin: nextB.offsetMin,
+        handoffActualMs: nextB.actualMs,
+        isCoveringLateNext: false,
+        lateNextId: '',
+        lateNextOffsetMin: 0,
+        schedule: nextB.sched,
+      };
+    }
+    return {
+      dept,
+      dateStr: curB.dateStr,
+      activeSlotKey: curB.incomingSlotKey,
+      onDutyId: curB.incomingId,
+      prevColleagueId: curB.prevId,
+      handoffOffsetMin: curB.offsetMin,
+      handoffActualMs: curB.actualMs,
+      isCoveringLateNext: false,
+      lateNextId: '',
+      lateNextOffsetMin: 0,
+      schedule: curB.sched,
+    };
+  }
+
   function getPersonaShiftStatus(personaId, nowMs = Date.now()) {
     const p = ALL_BY_ID[String(personaId || '')];
     if (!p) return null;
-    const sched = getShiftSchedule(nowMs);
+    const elastic = getDeptElasticShiftInfo(p.dept, nowMs);
+    const sched = elastic?.schedule || getShiftSchedule(nowMs);
     const dInfo = sched.depts[p.dept];
     if (!dInfo) return null;
 
@@ -1502,8 +1645,10 @@ const MKW_Personas = (() => {
       }
     }
     const isRestDay = shiftKey === 'rest';
-    const isOnDuty = !isRestDay && shiftKey === sched.activeSlotKey;
-    const h = sched.hour;
+    const activeSlotForDept = elastic?.activeSlotKey || sched.activeSlotKey;
+    const onDutyId = elastic?.onDutyId || dInfo[activeSlotForDept] || '';
+    const isOnDuty = !isRestDay && onDutyId === p.id;
+    const h = new Date(Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now()).getHours();
     let isSleepWindow = false;
     if (isRestDay) {
       isSleepWindow = (h >= 23 || h < 8);
@@ -1513,7 +1658,6 @@ const MKW_Personas = (() => {
     } else if (!isOnDuty) {
       isSleepWindow = (h >= 23 || h < 7);
     }
-    const onDutyId = dInfo[sched.activeSlotKey] || '';
     const onDutyColleague = ALL_BY_ID[onDutyId] || null;
     return {
       persona: p,
@@ -1525,6 +1669,7 @@ const MKW_Personas = (() => {
       isRestDay,
       isSleepWindow,
       onDutyColleague,
+      elastic,
       schedule: sched,
     };
   }
@@ -1569,9 +1714,19 @@ const MKW_Personas = (() => {
       const nowN = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
       const diffMin = (prevTs > 0 && nowN >= prevTs) ? Math.round((nowN - prevTs) / 60000) : -1;
       if (prevSp && prevSp.mode === 'persona' && prevSp.id && prevSp.id !== p.id) {
-        if (!prevPure && diffMin >= 0 && diffMin <= 30) {
-          handoffLine = `【刚刚换班动态（仅本轮首句参考）】约 ${diffMin <= 1 ? '1' : diffMin} 分钟前，同组同事「${prevSp.name}」刚在这里完成一笔公开工作记录，这是老板切到你后的首轮发言。若老板此刻是来闲聊，你可按自身性格自然顺嘴带一句对刚瞄到的工单或同事的简短点评/调侃后再自然接回闲聊，点到为止，绝不展开技术清单或把话题硬拉回干活。`;
-        } else if (!prevPure && diffMin > 30 && diffMin <= 240) {
+        const offMin = Number(st.elastic?.handoffOffsetMin) || 0;
+        const arrivalDesc = offMin <= -4
+          ? `你今天提前约 ${Math.abs(offMin)} 分钟到岗，刚放同组同事「${prevSp.name}」提前下班走了`
+          : (offMin >= 4
+            ? `你今天晚到了约 ${offMin} 分钟，刚把帮着多盯了一会儿的同组同事「${prevSp.name}」换下去`
+            : `你刚和同组同事「${prevSp.name}」交接完班`);
+        if (diffMin >= 0 && diffMin <= 45) {
+          if (!prevPure) {
+            handoffLine = `【刚交接班（仅本轮首句触发，下轮自动撤下）】${arrivalDesc}；约 ${diffMin <= 1 ? '1' : diffMin} 分钟前她刚在桌上处理完手头的活，你已顺手瞄了一眼交接状态。开头请按你的性格自然带一句交接感，再顺着老板的话往下干活或闲聊（若老板此刻是纯闲聊，顺嘴接茬即可，绝不把话题硬拉回干活）。`;
+          } else {
+            handoffLine = `【刚交接班（仅本轮首句触发，下轮自动撤下）】${arrivalDesc}。这是你接班后的首轮回复，开头按你的性格自然带一句刚接过班的过渡即可，顺滑接上话茬，绝不提及或猜测上一班的私聊内容。`;
+          }
+        } else if (!prevPure && diffMin > 45 && diffMin <= 240) {
           const hrs = Math.max(1, Math.round(diffMin / 60));
           handoffLine = `【同组近期交接】约 ${hrs} 小时前同组同事「${prevSp.name}」在此处理过公开工作，仅当老板话题自然沾边时可随口带过，不必刻意提起。`;
         }
@@ -2038,6 +2193,9 @@ const MKW_Personas = (() => {
     setBondRecord,
     clearBondForPersona,
     clearAllBonds,
+    dispose: () => {
+      if (_bondsHydrateTimer) { clearTimeout(_bondsHydrateTimer); _bondsHydrateTimer = null; }
+    },
     hydrateBondsFromIDB,
     selectHistoryWindowWithWorkReserve,
     getAssignedId,
@@ -2054,6 +2212,7 @@ const MKW_Personas = (() => {
     formatWorkMsgTagForCompression,
     renderRouteKindBadgeHtml,
     getShiftSchedule,
+    getDeptElasticShiftInfo,
     getPersonaShiftStatus,
     buildShiftRosterBlock,
     buildDynamicLedgerBlock,

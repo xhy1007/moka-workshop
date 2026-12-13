@@ -94,15 +94,19 @@ function hydrateVisibleAlbumThumbs(container, photoIds) {
   if (typeof albumGetThumbBlobsBatch !== 'function') return;
   const mySeq = ++_albLazyThumbSeq;
   albumGetThumbBlobsBatch(photoIds).then((blobMap) => {
-    if (mySeq !== _albLazyThumbSeq || !blobMap || blobMap.size === 0) return;
-    blobMap.forEach((blob, pid) => {
-      const url = albSetCachedThumbUrl(pid, blob);
-      if (!url) return;
+    if (mySeq !== _albLazyThumbSeq) return;
+    for (const pid of photoIds) {
       const img = container.querySelector(`img[data-lazy-thumb-id="${pid}"]`);
-      if (img && !img.getAttribute('src')) {
-        img.src = url;
+      if (!img || img.getAttribute('src')) continue;
+      const blob = blobMap?.get(pid);
+      if (blob) {
+        const url = albSetCachedThumbUrl(pid, blob);
+        if (url) img.src = url;
+      } else {
+        const fb = img.getAttribute('data-fallback-src');
+        if (fb) img.src = fb;
       }
-    });
+    }
   }).catch(() => {});
 }
 
@@ -359,7 +363,7 @@ function getAlbumPaneHtml() {
           <strong id="tr_alb_pk_title" style="font-size:13px;">请选择</strong>
           <button id="tr_alb_pk_close" class="tr-btn xs sec" type="button">✕</button>
         </div>
-        <div id="tr_alb_pk_body" class="tr-sub-scroll" style="max-height:62dvh;"></div>
+        <div id="tr_alb_pk_body" class="tr-sub-scroll" style="max-height:62vh;max-height:62dvh;"></div>
         <div id="tr_alb_pk_foot" class="tr-row" style="justify-content:flex-end;gap:6px;"></div>
       </div>
     </div>
@@ -518,19 +522,23 @@ async function savePhotoToDevice(photo, showToast) {
   const topDoc = topWin.document;
   const dlName = photo.fileName || `moka_${photo.id}.png`;
 
-  if (photo.sourceType === 'local') {
+  if (photo.sourceType === 'local' || photo.sourceType === 'chat') {
     const blob = await albumGetPhotoFullBlob(photo.id);
-    if (!blob) return showToast('未找到本地原图数据', true);
-    const url = URL.createObjectURL(blob);
-    const a = topDoc.createElement('a');
-    a.href = url;
-    a.download = dlName;
-    topDoc.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
-    showToast(`💾 已触发下载：${dlName}`);
-    return;
+    if (blob) {
+      const url = URL.createObjectURL(blob);
+      const a = topDoc.createElement('a');
+      a.href = url;
+      a.download = dlName;
+      topDoc.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      showToast(`💾 已触发下载：${dlName}`);
+      return;
+    }
+    if (photo.sourceType === 'local' || !photo.url) {
+      return showToast('未找到本地原图数据', true);
+    }
   }
 
   try {
@@ -862,15 +870,19 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
     if (coverPhoto) {
       const isNsfw = coverPhoto.ratingId === 'nsfw';
       const shouldBlur = blurNsfw && isNsfw;
+      const isLocalBacked = coverPhoto.sourceType === 'local' || coverPhoto.sourceType === 'chat';
       let src = coverPhoto.url || '';
       const cachedSrc = albGetCachedThumbUrl(coverPhoto);
+      let needLazyThumb = false;
       if (cachedSrc) {
         src = cachedSrc;
-      } else if (coverPhoto.sourceType === 'local' && (coverPhoto.hasSplitThumb || !src)) {
+      } else if (isLocalBacked && (coverPhoto.hasSplitThumb || !src)) {
         lazyCoverIds.push(coverPhoto.id);
+        needLazyThumb = true;
+        src = '';
       }
       mediaHtml = `
-        <img class="tr-alb-thumb ${shouldBlur ? 'blurred' : ''}" ${!src && coverPhoto.sourceType === 'local' ? `data-lazy-thumb-id="${albEsc(coverPhoto.id)}"` : ''} src="${albEsc(src)}" loading="lazy" decoding="async" alt="${albEsc(alb.name)}" />
+        <img class="tr-alb-thumb ${shouldBlur ? 'blurred' : ''}" ${needLazyThumb ? `data-lazy-thumb-id="${albEsc(coverPhoto.id)}"` : ''} ${needLazyThumb && coverPhoto.url ? `data-fallback-src="${albEsc(coverPhoto.url)}"` : ''} src="${albEsc(src)}" loading="lazy" decoding="async" alt="${albEsc(alb.name)}" />
         ${shouldBlur ? '<div class="tr-alb-nsfw-veil">🔞</div>' : ''}
         ${(isCur || isNsfw) ? `<div class="tr-alb-tile-top">${leftBadge}${rightBadge}</div>` : ''}`;
     }
@@ -1139,18 +1151,22 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
     const isNsfw = p.ratingId === 'nsfw';
     const rate = rMap.get(isNsfw ? 'nsfw' : 'sfw') || { name: isNsfw ? 'NSFW' : 'SFW', isNsfw };
     const shouldBlur = blurNsfw && rate.isNsfw;
+    const isLocalBacked = p.sourceType === 'local' || p.sourceType === 'chat';
     let src = p.url || '';
     const cachedSrc = albGetCachedThumbUrl(p);
+    let needLazyThumb = false;
     if (cachedSrc) {
       src = cachedSrc;
-    } else if (p.sourceType === 'local' && (p.hasSplitThumb || !src)) {
+    } else if (isLocalBacked && (p.hasSplitThumb || !src)) {
       lazyGridIds.push(p.id);
+      needLazyThumb = true;
+      src = '';
     }
     const isSel = albState.selectedIds.has(p.id);
     const isCover = curAlbum.coverPhotoId === p.id;
     return `
       <div class="tr-alb-tile ${isSel ? 'selected' : ''}" data-photo-id="${albEsc(p.id)}" data-abs-idx="${absIdx}">
-        <img class="tr-alb-thumb ${shouldBlur ? 'blurred' : ''}" ${!src && p.sourceType === 'local' ? `data-lazy-thumb-id="${albEsc(p.id)}"` : ''} src="${albEsc(src)}" loading="lazy" decoding="async" alt="${albEsc(p.fileName)}" />
+        <img class="tr-alb-thumb ${shouldBlur ? 'blurred' : ''}" ${needLazyThumb ? `data-lazy-thumb-id="${albEsc(p.id)}"` : ''} ${needLazyThumb && p.url ? `data-fallback-src="${albEsc(p.url)}"` : ''} src="${albEsc(src)}" loading="lazy" decoding="async" alt="${albEsc(p.fileName)}" />
         ${shouldBlur ? '<div class="tr-alb-nsfw-veil">🔞</div>' : ''}
         ${(rate.isNsfw || p.favorite) ? `<div class="tr-alb-tile-top">
           <span></span>
@@ -1332,7 +1348,7 @@ async function renderLightboxFrame(modal) {
   }
 
   albRevokeFull();
-  if (photo.sourceType === 'local') {
+  if (photo.sourceType === 'local' || photo.sourceType === 'chat') {
     const blob = await albumGetPhotoFullBlob(photo.id);
     if (blob) {
       albFullUrl = URL.createObjectURL(blob);
@@ -1340,6 +1356,8 @@ async function renderLightboxFrame(modal) {
     } else if (photo.thumbBlob) {
       albFullUrl = URL.createObjectURL(photo.thumbBlob);
       imgEl.src = albFullUrl;
+    } else {
+      imgEl.src = photo.url || '';
     }
   } else {
     imgEl.src = photo.url || '';
@@ -1372,7 +1390,7 @@ function openTouchAlbumSelector(modal, title, currentAlbumId, onSelect) {
 }
 
 function openTouchTagAndCharEditor(modal, cfg, opts) {
-  const { title, initChar = '', initTags = [], onConfirm } = opts; const showChar = false;
+  const { title, showChar = true, initChar = '', initTags = [], onConfirm } = opts || {};
   let selectedChar = String(initChar || '').trim();
   const selectedTags = new Set((initTags || []).map((t) => String(t).replace(/^[#\s]+/, '').trim()).filter(Boolean));
 
@@ -1673,7 +1691,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     renderAlbumTab(modal, cfg, showToast, copyFn);
   };
   // === v0.7.6: 一键采集聊天生图 ===
-  const updateCollectStatusHint = () => {
+  const updateCollectStatusHint = ({ preserveStatusText = false } = {}) => {
     const stEl = modal.querySelector('#tr_alb_collect_status');
     const scopeSel = modal.querySelector('#tr_alb_collect_scope');
     const goBtn = modal.querySelector('#tr_alb_collect_run');
@@ -1709,17 +1727,17 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     if (scopeVal === 'all') {
       if (!isAllRendered) {
         if (goBtn) goBtn.disabled = true;
-        stEl.textContent = `${floorSummary} ⚠️ 检测到尚未全部渲染，无法收集全部楼层。建议改用第 2 项「收集所有已渲染楼层」在酒馆里滑一段、分批收集（会自动指纹去重）；或手动滑回 1 楼等图片全部渲染完成后再试。`;
+        if (!preserveStatusText) stEl.textContent = `${floorSummary} ⚠️ 检测到尚未全部渲染，无法收集全部楼层。建议改用第 2 项「收集所有已渲染楼层」在酒馆里滑一段、分批收集（会自动指纹去重）；或手动滑回 1 楼等图片全部渲染完成后再试。`;
       } else {
         if (goBtn) goBtn.disabled = false;
-        stEl.textContent = `${floorSummary} ✅ 已全部渲染完成，可一键收集并自动指纹去重。`;
+        if (!preserveStatusText) stEl.textContent = `${floorSummary} ✅ 已全部渲染完成，可一键收集并自动指纹去重。`;
       }
     } else if (scopeVal === 'rendered') {
       if (goBtn) goBtn.disabled = false;
-      stEl.textContent = `${floorSummary} 将采集当前页面已渲染的 ${renderedFloors} 楼；长对话可在酒馆滑动分批收集，重复图会自动跳过。`;
+      if (!preserveStatusText) stEl.textContent = `${floorSummary} 将采集当前页面已渲染的 ${renderedFloors} 楼；长对话可在酒馆滑动分批收集，重复图会自动跳过。`;
     } else {
       if (goBtn) goBtn.disabled = false;
-      stEl.textContent = `${floorSummary ? floorSummary + ' ' : ''}将自动存入与当前角色卡同名的图库（若不存在则自动新建），并按图片指纹自动跳过已收过的重复图。`;
+      if (!preserveStatusText) stEl.textContent = `${floorSummary ? floorSummary + ' ' : ''}将自动存入与当前角色卡同名的图库（若不存在则自动新建），并按图片指纹自动跳过已收过的重复图。`;
     }
   };
 
@@ -1760,7 +1778,8 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
       if (st) st.textContent = `❌ ${em}`;
       showToast(em, true);
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '✅ 一键采集入库'; }
+      if (btn) btn.textContent = '✅ 一键采集入库';
+      updateCollectStatusHint({ preserveStatusText: true });
     }
   });
 

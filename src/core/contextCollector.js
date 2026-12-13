@@ -8,27 +8,100 @@
  */
 
 
+function stripXmlTagBlocksLinearForChat(input, tagSet, stripUnclosedSet = null) {
+  const s = String(input || '');
+  if (!s || s.indexOf('<') === -1) return s;
+  const hasAnyClose = s.indexOf('</') !== -1;
+  if (!hasAnyClose && !stripUnclosedSet) return s;
+  const tagRe = /<(\/?)([A-Za-z0-9_-]+)(?:\s[^>]*)?>/g;
+  const out = [];
+  const stackNames = [];
+  const stackPos = [];
+  let cursor = 0;
+  let m;
+  while ((m = tagRe.exec(s)) !== null) {
+    const isClose = m[1] === '/';
+    const name = m[2].toLowerCase();
+    if (!tagSet.has(name)) continue;
+    if (!isClose) {
+      if (!hasAnyClose) {
+        if (stripUnclosedSet && stripUnclosedSet.has(name)) {
+          out.push(s.slice(cursor, m.index), ' ');
+          return out.join('');
+        }
+        continue;
+      }
+      if (stackNames.length === 0) {
+        out.push(s.slice(cursor, m.index));
+      }
+      stackNames.push(name);
+      stackPos.push(m.index);
+    } else if (stackNames.length > 0) {
+      const matchIdx = stackNames.lastIndexOf(name);
+      if (matchIdx !== -1) {
+        stackNames.length = matchIdx;
+        stackPos.length = matchIdx;
+        if (stackNames.length === 0) {
+          out.push(' ');
+          cursor = m.index + m[0].length;
+        }
+      }
+    }
+  }
+  if (stackNames.length === 0) {
+    out.push(s.slice(cursor));
+  } else {
+    let unclosedIdx = -1;
+    if (stripUnclosedSet) {
+      for (let i = 0; i < stackNames.length; i++) {
+        if (stripUnclosedSet.has(stackNames[i])) {
+          unclosedIdx = i;
+          break;
+        }
+      }
+    }
+    if (unclosedIdx !== -1) {
+      if (stackPos[unclosedIdx] > stackPos[0]) {
+        out.push(s.slice(stackPos[0], stackPos[unclosedIdx]));
+      }
+      out.push(' ');
+    } else {
+      out.push(s.slice(stackPos[0]));
+    }
+  }
+  return out.join('');
+}
+
+const CHAT_COT_TAG_SET = new Set([
+  'think', 'thinking', 'thought', 'thought_process', 'reasoning', 'cot',
+  'scratchpad', 'antthinking', 'reflection', 'inner_thought', 'planning',
+  'plan', 'analysis', 'dm_set', 'ooc', 'meta',
+]);
+const CHAT_UNCLOSED_COT_TAG_SET = new Set(['think', 'thinking', 'thought', 'antthinking']);
+const CHAT_DECOR_TAG_SET = new Set([
+  'script', 'style', 'noscript', 'template', 'svg', 'canvas', 'iframe', 'head', 'details', 'table',
+  'images', 'image', 'updatevariable', 'variable_update', 'status_block', 'status', 'statusbar',
+  'status_bar', 'stats', 'stat', 'panel', 'hud', 'state', 'mvu', 'era', 'vars', 'variables', 'ui',
+  'card', 'infobox', 'summary_panel', 'tableedit', 'table_edit', 'acu_table',
+]);
+
 function cleanChatText(raw, customStripTags = '') {
   if (!raw || typeof raw !== 'string') return '';
   let s = raw;
-  // 1) 思维链与规划块（含常见扩展标签及未闭合残余）
-  s = s.replace(/<(think|thinking|thought|thought_process|reasoning|cot|scratchpad|antThinking|reflection|inner_thought|planning|plan|analysis|dm_set|ooc|meta)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
-  s = s.replace(/<(think|thinking|thought|antThinking)\b[^>]*>[\s\S]*$/gi, ' ');
-  // 2) 前端美化容器与代码标签（连同内部文字整块清除）
-  s = s.replace(/<(script|style|noscript|template|svg|canvas|iframe|head|details|table)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
-  s = s.replace(/<!--[\s\S]*?-->/g, ' ');
-  // 3) 常见状态栏、面板与变量更新块（连同内部文字整块清除）
-  s = s.replace(/<(images|image|UpdateVariable|variable_update|status_block|status|statusbar|status_bar|stats|stat|panel|hud|state|mvu|era|vars|variables|ui|card|infobox|summary_panel|tableEdit|table_edit|acu_table)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+  // 1) 思维链与规划块（O(N) 线性扫描，彻底消除未闭合 <think>/<thought> 二次方 ReDoS）
+  s = stripXmlTagBlocksLinearForChat(s, CHAT_COT_TAG_SET, CHAT_UNCLOSED_COT_TAG_SET);
+  // 2) 前端美化容器、代码标签及常见状态栏/面板/变量更新块（连同内部文字线性整块清除）
+  s = stripXmlTagBlocksLinearForChat(s, CHAT_DECOR_TAG_SET, null);
+  if (s.includes('-->')) {
+    s = s.replace(/<!--[\s\S]*?-->/g, ' ');
+  }
   // 4) 用户自定义的额外屏蔽标签（逗号分隔）
   const extraTags = String(customStripTags || '')
     .split(/[,，\s]+/)
-    .map((t) => t.replace(/[^a-zA-Z0-9_-]/g, '').trim())
+    .map((t) => t.replace(/[^a-zA-Z0-9_-]/g, '').trim().toLowerCase())
     .filter(Boolean);
-  for (const tag of extraTags) {
-    try {
-      const re = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, 'gi');
-      s = s.replace(re, ' ');
-    } catch {}
+  if (extraTags.length > 0) {
+    s = stripXmlTagBlocksLinearForChat(s, new Set(extraTags), null);
   }
   // 5) 正文中嵌入的前端美化 HTML/CSS/SVG/JS 代码块
   s = s.replace(/```(?:html|css|svg|xml|javascript|js)\b[\s\S]*?```/gi, ' ');

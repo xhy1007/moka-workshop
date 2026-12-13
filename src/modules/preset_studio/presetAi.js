@@ -55,14 +55,39 @@ const MKW_PresetAi = (function () {
     if (typeof stripAiThinkingAndWrappers === 'function') {
       return stripAiThinkingAndWrappers(text);
     }
-    return String(text || '').replace(/<preset_cot>[\s\S]*?<\/preset_cot>/gi, '').trim();
+    const s = String(text || '');
+    if (!/<\/preset_cot>/i.test(s)) return s.trim();
+    return s.replace(/<preset_cot>[\s\S]*?<\/preset_cot>/gi, '').trim();
   }
 
   function extractPresetCot(text) {
     const raw = String(text || '');
-    const m = raw.match(/<(?:preset_cot|analysis|think|thinking)>([\s\S]*?)<\/(?:preset_cot|analysis|think|thinking)>/i);
+    let cot = '';
+    if (raw.indexOf('</') !== -1) {
+      const lower = raw.toLowerCase();
+      const tags = ['preset_cot', 'analysis', 'think', 'thinking', 'thought'];
+      let bestStart = -1;
+      let bestInnerStart = -1;
+      let bestInnerEnd = -1;
+      for (const tag of tags) {
+        const openToken = `<${tag}>`;
+        const closeToken = `</${tag}>`;
+        const closeIdx = lower.indexOf(closeToken);
+        if (closeIdx === -1) continue;
+        const openIdx = lower.indexOf(openToken);
+        if (openIdx === -1 || openIdx > closeIdx) continue;
+        if (bestStart === -1 || openIdx < bestStart) {
+          bestStart = openIdx;
+          bestInnerStart = openIdx + openToken.length;
+          bestInnerEnd = closeIdx;
+        }
+      }
+      if (bestInnerStart !== -1 && bestInnerEnd >= bestInnerStart) {
+        cot = raw.slice(bestInnerStart, bestInnerEnd).trim();
+      }
+    }
     return {
-      cot: m ? String(m[1] || '').trim() : '',
+      cot,
       body: stripPresetCot(raw),
     };
   }
@@ -615,6 +640,7 @@ const MKW_PresetAi = (function () {
     wbItems = [],
     hostAssets = [],
     attachments = [],
+    images = [],
     chatFloors = null,
     history = [],
     summary = '',
@@ -641,18 +667,46 @@ const MKW_PresetAi = (function () {
       .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && !m.isError && !m.archivedInSummary && !m.isMemNotice && m.role !== 'notice');
     let rawRecent = allValidHist.slice(-keepMsgs);
 
-    // 先分流，再按通道组装提示词（纯闲聊走极简轻装上下文，工作走完整工程协议与目录上下文）
-    // v1.8.24：统筹不再因「已勾选预设/世界书/正文」强行锁死工作模式，改为按「附件 + 关键词 + 承接待办」分流
+    // 统计真实已勾选参考项数量（主预设条目 + 外部参考预设条目 + 世界书 + 正则/插件 + 聊天楼层）
+    const checkedCurrentCount = (selectedCurrentIds && typeof selectedCurrentIds.size === 'number')
+      ? selectedCurrentIds.size
+      : (Array.isArray(selectedCurrentIds) ? selectedCurrentIds.length : 0);
+    const checkedExtCount = (Array.isArray(externalPresets) ? externalPresets : []).reduce((acc, ep) => {
+      if (!ep) return acc;
+      if (ep.selectedIds && typeof ep.selectedIds.size === 'number') return acc + ep.selectedIds.size;
+      if (Array.isArray(ep.selectedIds)) return acc + ep.selectedIds.length;
+      return acc + (Array.isArray(ep.entries) ? ep.entries.length : 0);
+    }, 0);
+    const checkedItemsCount = checkedCurrentCount
+      + checkedExtCount
+      + (Array.isArray(wbItems) ? wbItems.length : 0)
+      + (Array.isArray(hostAssets) ? hostAssets.length : 0)
+      + (Array.isArray(chatFloors?.floors) ? chatFloors.floors.length : 0);
+
+    const ptCfg = curCfgNow?.presetTools && typeof curCfgNow.presetTools === 'object' ? curCfgNow.presetTools : {};
+    const effPresetCfg = typeof buildEffectiveModuleCfg === 'function' ? buildEffectiveModuleCfg(curCfgNow, 'preset') : curCfgNow;
+    const isProfileMode = effPresetCfg?.apiMode === 'profile';
+    const configuredToolDefs = (Boolean(ptCfg.enabled) && typeof MKW_PresetTools !== 'undefined')
+      ? MKW_PresetTools.getToolDefinitions(ptCfg.selected, 'preset')
+      : [];
+    const hasConfiguredTools = Boolean(ptCfg.enabled) && configuredToolDefs.length > 0;
+
+    // v1.9.10 发信即锁定本轮时间与当班发言人，杜绝跨交接点长推理后落盘署名错位
+    const turnStartMs = Date.now();
+    const validImages = (Array.isArray(images) ? images : []).filter((im) => im && typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:image/'));
+
+    // 先分流，再按通道组装提示词（纯闲聊走极简轻装上下文且强制 0 工具单次请求，不受文件篮常驻附件与工具常开劫持）
     const lastAiInRoom = [...rawRecent].reverse().find((m) => m && m.role === 'assistant');
     const routeDec = typeof decideCasualOrWorkRoute === 'function'
       ? await decideCasualOrWorkRoute({
           cfg: curCfgNow,
           moduleKey: 'preset',
           userText: cleanText,
-          hasAttachments: Array.isArray(attachments) && attachments.length > 0,
+          hasNewImages: validImages.length > 0,
+          hasAttachments: false,
           hasCheckedItems: false,
           lastAssistantMsg: lastAiInRoom,
-          hardWorkRegex: /预设|条目|世界书|正则|脚本|补丁|json|修改|新增|删除|套皮|导出|文件篮|排序|破限|提示词|模板|插件|排查|报错|冲突|不生效|没生效|正文|楼层|第\s*\d+\s*楼|文风|核对|对比|检查|重写|优化|禁用|启用|词库|人设|开场白|角色卡/i,
+          hardWorkRegex: /预设|条目|世界书|正则|脚本|补丁|json|修改|新增|删除|套皮|导出|文件篮|排序|破限|提示词|模板|插件|排查|报错|冲突|不生效|没生效|正文|楼层|第\s*\d+\s*楼|文风|核对|对比|检查|重写|优化|禁用|启用|词库|人设|开场白|角色卡|工具|多格|漫画|变量|状态栏|帮我看|帮我查|帮我改|写一个|生成一个/i,
           signal,
         })
       : { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false };
@@ -661,12 +715,9 @@ const MKW_PresetAi = (function () {
       rawRecent = MKW_Personas.selectHistoryWindowWithWorkReserve(allValidHist, keepMsgs, { isCasualTurn: usedCasualModel });
     }
 
-    const ptCfg = curCfgNow?.presetTools && typeof curCfgNow.presetTools === 'object' ? curCfgNow.presetTools : {};
     const ptWanted = !usedCasualModel && Boolean(ptCfg.enabled) && typeof MKW_PresetTools !== 'undefined';
-    const effPresetCfg = typeof buildEffectiveModuleCfg === 'function' ? buildEffectiveModuleCfg(curCfgNow, 'preset') : curCfgNow;
-    const isProfileMode = effPresetCfg?.apiMode === 'profile';
     const businessToolDefs = (ptWanted && !isProfileMode)
-      ? MKW_PresetTools.getToolDefinitions(ptCfg.selected, 'preset')
+      ? configuredToolDefs
       : [];
     const maxToolRounds = Number(ptCfg.maxRounds) === 0 ? Infinity : Math.max(1, Number(ptCfg.maxRounds) || 4);
 
@@ -737,6 +788,10 @@ const MKW_PresetAi = (function () {
         });
         if (aliveBlocks.length > 0) content += '\n\n' + aliveBlocks.join('\n\n');
         if (foldedNames.length > 0) content += `\n[历史附件：${foldedNames.join('、')}]`;
+      }
+      if (m.role === 'user' && Array.isArray(m.sentImages) && m.sentImages.length > 0) {
+        const imgNames = m.sentImages.map((im) => im?.name || '图片').join('、');
+        content += `\n[历史图片：${imgNames}（已按历史轮次折叠）]`;
       }
       if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.isOtherPersonaPureChatMsg === 'function'
           && MKW_Personas.isOtherPersonaPureChatMsg(m, rawRecent[i + 1], 'preset', '')) {
@@ -842,11 +897,19 @@ const MKW_PresetAi = (function () {
     }
 
     let presetPersonaMemBlock = '';
+    const lockedSpeakerMeta = typeof MKW_Personas !== 'undefined'
+      ? MKW_Personas.buildSpeakerMeta('preset', curCardKey, turnStartMs)
+      : { mode: 'tool', id: 'tool', name: '冷静工具人' };
     const presetActivePersona = typeof MKW_Personas !== 'undefined' && MKW_Personas.isEnabled()
-      ? MKW_Personas.getActivePersona('preset', curCardKey)
+      ? MKW_Personas.getActivePersona('preset', curCardKey, turnStartMs)
       : null;
-    const looksLikePresetWork = (Array.isArray(attachments) && attachments.length > 0)
-      || /预设|条目|世界书|正则|脚本|补丁|json|修改|新增|删除|套皮|导出|文件篮|排序|关闭|开启/i.test(cleanText);
+    const looksLikePresetWork = !usedCasualModel && (
+      validImages.length > 0
+      || (Array.isArray(attachments) && attachments.length > 0)
+      || checkedItemsCount > 0
+      || businessToolDefs.length > 0
+      || /预设|条目|世界书|正则|脚本|补丁|json|修改|新增|删除|套皮|导出|文件篮|排序|关闭|开启/i.test(cleanText)
+    );
     if (presetActivePersona?.id && typeof loadPersonaMemory === 'function') {
       try {
         const pMem = await loadPersonaMemory(presetActivePersona.id);
@@ -864,7 +927,7 @@ const MKW_PresetAi = (function () {
     }
 
     const presetShiftBlock = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildShiftRosterBlock === 'function'
-      ? MKW_Personas.buildShiftRosterBlock({ dept: 'preset', cardKey: curCardKey, existingRoomMsgs: rawRecent })
+      ? MKW_Personas.buildShiftRosterBlock({ dept: 'preset', cardKey: curCardKey, nowMs: turnStartMs, existingRoomMsgs: rawRecent })
       : '';
 
     const dynamicContextBlock = usedCasualModel
@@ -884,11 +947,23 @@ const MKW_PresetAi = (function () {
     const timedUserText = typeof MKW_Personas !== 'undefined'
       ? MKW_Personas.formatUserTurnWithTime(cleanText)
       : cleanText;
-    const messages = [
-      ...(jb.prefix || []),
+    const finalUserText = dynamicContextBlock
+      ? `${dynamicContextBlock}\n\n${usedCasualModel ? timedUserText : `=== 本轮玩家指令 ===\n${timedUserText}`}`
+      : timedUserText;
+    const userMsgContent = validImages.length > 0
+      ? [
+          { type: 'text', text: finalUserText },
+          ...validImages.map((im) => ({ type: 'image_url', image_url: { url: im.dataUrl } })),
+        ]
+      : finalUserText;
+    const coreMessages = [
       { role: 'system', content: sysStatic },
       ...recentHist,
-      { role: 'user', content: dynamicContextBlock ? `${dynamicContextBlock}\n\n${usedCasualModel ? timedUserText : `=== 本轮玩家指令 ===\n${timedUserText}`}` : timedUserText },
+      { role: 'user', content: userMsgContent },
+    ];
+    const messages = [
+      ...(jb.prefix || []),
+      ...coreMessages,
       ...(jb.suffix || []),
     ];
 
@@ -903,9 +978,16 @@ const MKW_PresetAi = (function () {
     let reply = '';
     const toolTrace = [];
     let apiRequestCount = 0;
-    let toolFallbackNote = (ptWanted && isProfileMode)
-      ? '酒馆连接预设模式暂不支持自定义工具调用，已自动降级为单轮回复'
-      : '';
+    let toolFallbackNote = '';
+    if (Boolean(ptCfg.enabled)) {
+      if (usedCasualModel) {
+        toolFallbackNote = '本轮命中闲聊分流，已自动关闭统筹工具并降级为单轮回复';
+      } else if (ptWanted && isProfileMode) {
+        toolFallbackNote = '酒馆连接预设模式暂不支持自定义工具调用，已自动降级为单轮回复';
+      } else if (ptWanted && configuredToolDefs.length === 0) {
+        toolFallbackNote = '统筹工具已开启但未勾选任何工具，本轮以单轮回复运行';
+      }
+    }
 
     const extractFromResObj = (resObj) => {
       const allCalls = Array.isArray(resObj?.toolCalls) ? resObj.toolCalls : [];
@@ -916,11 +998,9 @@ const MKW_PresetAi = (function () {
     };
 
     if (!usedCasualModel && businessToolDefs.length > 0) {
-      const activeTools = [
-        ...(jb.toolChannel && typeof getDisplayStreamTool === 'function' ? [getDisplayStreamTool()] : []),
-        ...businessToolDefs,
-      ];
-      const loopMsgs = [...messages];
+      // v1.9.8 P0-01：业务工具轮次严禁注入 display_stream 工具及「立即调用 display_stream」冲突指令，防止被内置破限抢占导致业务工具 0 触发
+      const activeTools = businessToolDefs.filter((t) => t?.function?.name && t.function.name !== JB_TOOL_NAME);
+      const loopMsgs = jb.toolChannel ? [...coreMessages] : [...messages];
       const toolCtxBag = {
         moduleKey: 'preset',
         currentPresetName: curPresetName,
@@ -960,15 +1040,17 @@ const MKW_PresetAi = (function () {
             returnFull: true,
             source: isFinalWrapRound ? '统筹·收口' : (round === 0 ? '统筹' : `统筹·工具第${round}轮`),
           };
+          let sendMsgs = loopMsgs;
           if (isFinalWrapRound) {
             if (jb.toolChannel && typeof getDisplayStreamTool === 'function') {
               reqOpts.tools = [getDisplayStreamTool()];
+              sendMsgs = [...(jb.prefix || []), ...loopMsgs, ...(jb.suffix || [])];
             }
           } else {
             reqOpts.tools = activeTools;
           }
           apiRequestCount += 1;
-          resObj = await sendFn(loopMsgs, reqOpts);
+          resObj = await sendFn(sendMsgs, reqOpts);
         } catch (err) {
           const errMsg = String(err?.message || err || '');
           const isAbort = err?.name === 'AbortError' || signal?.aborted;
@@ -1098,15 +1180,21 @@ const MKW_PresetAi = (function () {
             cardName: curCardInfo?.name || '',
           });
           for (const item of (Array.isArray(vList) ? vList : [])) {
+            if (!item || typeof item !== 'object') continue;
+            const itemWarnings = Array.isArray(item._warnings) ? item._warnings : (Array.isArray(item.warnings) ? item.warnings : []);
+            const itemErrors = Array.isArray(item._errors) ? item._errors : (Array.isArray(item.errors) ? item.errors : []);
+            const hasHardErr = Boolean(item._hasHardError || item._hardError || item.hasHardError);
             const normOp = {
-              ...(item.op || {}),
-              book: item.book || item.op?.book || fallbackBook,
-              action: item.action || item.op?.action || 'create',
-              _warnings: Array.isArray(item.warnings) ? item.warnings : [],
-              _errors: Array.isArray(item.errors) ? item.errors : [],
+              ...(item || {}),
+              book: item.book || fallbackBook,
+              action: item.action || 'create',
+              _warnings: itemWarnings,
+              _errors: itemErrors,
+              _hardError: hasHardErr,
+              _hasHardError: hasHardErr,
             };
-            if (item.hasHardError || (Array.isArray(item.errors) && item.errors.length > 0)) {
-              blockedWbOps.push({ op: normOp, reason: (item.errors || []).join('；') || '校验未通过' });
+            if (hasHardErr || itemErrors.length > 0) {
+              blockedWbOps.push({ op: normOp, reason: itemErrors.join('；') || '校验未通过' });
             } else {
               validWbOps.push(normOp);
             }
@@ -1166,9 +1254,7 @@ const MKW_PresetAi = (function () {
       ? applyFileOperations(effectiveAttPool, parsed.fileOperations)
       : [];
 
-    const speakerMeta = typeof MKW_Personas !== 'undefined'
-      ? MKW_Personas.buildSpeakerMeta('preset', curCardKey)
-      : { mode: 'tool', id: 'tool', name: '冷静工具人' };
+    const speakerMeta = lockedSpeakerMeta;
     const hasAnyPresetOps = validOps.length > 0
       || validWbOps.length > 0
       || validRxOps.length > 0

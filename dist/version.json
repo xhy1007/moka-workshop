@@ -1,20 +1,19 @@
 {
-  "version": "1.9.7",
-  "releasedAt": "2026-12-13T10:57:23.870Z",
-  "size": 1945460,
-  "sha256": "8beebcbf2910aca833041152bb6f7589f0f66e5d07243127075644b005c71ceb",
+  "version": "1.9.10",
+  "releasedAt": "2026-12-13T16:22:44.885Z",
+  "size": 1991324,
+  "sha256": "09209b046206dd9137188f663d5311d5d3ba9f88e241884d9aa79b6c2e99e06f",
   "changelog": [
-    "热更新与浮层加固：修复顶栏版本浮层 escapeHtml 报错，新增纯 JS SHA-256 兜底与镜像劫持页自动切换",
-    "记忆与隐私加固：补全 W1~W4 冷存储清理与非法数组导入防护，茶水间隐私黑名单扩展至 15 类敏感信息",
-    "AI 解析与补丁加固：线性 O(N) 思考标签剥离防 ReDoS，补齐 SSE 尾字节刷新、EJS 多行模板与空 find 拦截",
-    "活人感与旧端兼容：对齐晚班/夜班饭点口供、统一顶层 localStorage、补齐全部 dvh 前置 vh 回退与零后行断言"
+    "意图优先闲聊分流：彻底移除文件篮常驻附件与统筹工具常开的强制硬规则拦截；检测到闲聊时强制关闭工具循环（100% 单次请求）、剥离文件篮上下文并准确标为「闲聊」",
+    "弹性交接班与发信锁定：全工坊 10 位同事按性格在 ±12 分钟内弹性交接班（早到放上一班早撤、晚到由上一班多盯一会儿，全员口供一致），并锁定发信时当班人杜绝跨整点署名错位",
+    "自然首轮交接感：接班人首轮回复自动注入早到/晚到/准点交接语境，无论是接着干活还是纯闲聊都能顺滑过渡，下轮自动撤下绝不复读"
   ],
-  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v1.9.7",
-  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v1.9.7/moka-workshop.json",
+  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v1.9.10",
+  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v1.9.10/moka-workshop.json",
   "jsUrls": [
-    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.7/dist/moka-workshop.js",
-    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.7/dist/moka-workshop.js",
-    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.7/dist/moka-workshop.js",
-    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v1.9.7/dist/moka-workshop.js"
+    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.10/dist/moka-workshop.js",
+    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.10/dist/moka-workshop.js",
+    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.10/dist/moka-workshop.js",
+    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v1.9.10/dist/moka-workshop.js"
   ]
 }

@@ -207,7 +207,7 @@ const MKW_Updater = (() => {
   }
 
   function buildJsDownloadUrls(remoteInfo) {
-    const ver = String(remoteInfo?.version || '').trim().replace(/^v/i, '');
+    const ver = String(remoteInfo?.remoteVersion || remoteInfo?.version || '').trim().replace(/^v/i, '');
     const urls = [];
     if (Array.isArray(remoteInfo?.jsUrls)) {
       for (const u of remoteInfo.jsUrls) {
@@ -385,6 +385,72 @@ const MKW_Updater = (() => {
     }
   }
 
+  function buildJsonDownloadUrls(remoteInfo) {
+    const ver = String(remoteInfo?.remoteVersion || remoteInfo?.version || '').trim().replace(/^v/i, '');
+    const urls = [];
+    if (ver) {
+      urls.push(
+        `https://fastly.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@v${ver}/dist/moka-workshop.json`,
+        `https://testingcf.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@v${ver}/dist/moka-workshop.json`,
+        `https://cdn.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@v${ver}/dist/moka-workshop.json`,
+        `https://raw.githubusercontent.com/${MKW_REPO_OWNER}/${MKW_REPO_NAME}/v${ver}/dist/moka-workshop.json`
+      );
+    }
+    urls.push(
+      `https://fastly.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@main/dist/moka-workshop.json`,
+      `https://testingcf.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@main/dist/moka-workshop.json`,
+      `https://raw.githubusercontent.com/${MKW_REPO_OWNER}/${MKW_REPO_NAME}/main/dist/moka-workshop.json`
+    );
+    return Array.from(new Set(urls));
+  }
+
+  async function downloadLatestJsonPackage(remoteInfo) {
+    let info = remoteInfo || latestCheck;
+    if (!info || !info.remoteVersion) {
+      try {
+        const checked = await checkForUpdate({ force: true, timeoutMs: 5000 });
+        if (checked && checked.ok) info = checked;
+      } catch {}
+    }
+    const ver = String(info?.remoteVersion || EXT_VERSION).trim().replace(/^v/i, '');
+    const urls = buildJsonDownloadUrls(info);
+    let rawJson = '';
+    for (const u of urls) {
+      try {
+        const txt = await fetchTextWithTimeout(u, 15000);
+        const parsed = JSON.parse(txt);
+        if (parsed && parsed.type === 'script' && typeof parsed.content === 'string' && parsed.content.length > 50000) {
+          rawJson = txt;
+          break;
+        }
+      } catch {}
+    }
+    if (!rawJson) {
+      const fallbackUrl = (info && info.jsonUrl) || (info && info.releaseUrl) || MKW_RELEASES_URL;
+      try { (typeof getTopWin === 'function' ? getTopWin() : window).open(fallbackUrl, '_blank', 'noopener'); } catch { window.open(fallbackUrl, '_blank', 'noopener'); }
+      return { ok: false, fallbackOpened: true, error: '镜像拉取超时，已打开 GitHub 下载页' };
+    }
+    try {
+      const tw = typeof getTopWin === 'function' ? getTopWin() : window;
+      const doc = tw.document || document;
+      const blob = new Blob([rawJson], { type: 'application/json;charset=utf-8' });
+      const blobUrl = (tw.URL || URL).createObjectURL(blob);
+      const a = doc.createElement('a');
+      a.href = blobUrl;
+      a.download = `幕后工坊${ver}.json`;
+      a.style.display = 'none';
+      doc.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        try { a.remove(); } catch {}
+        try { (tw.URL || URL).revokeObjectURL(blobUrl); } catch {}
+      }, 2500);
+      return { ok: true, filename: `幕后工坊${ver}.json`, version: ver };
+    } catch (e) {
+      return { ok: false, error: e?.message || '触发本地下载失败' };
+    }
+  }
+
   return {
     REPO_URL: MKW_REPO_URL,
     RELEASES_URL: MKW_RELEASES_URL,
@@ -394,6 +460,7 @@ const MKW_Updater = (() => {
     validateDownloadedBundle,
     checkForUpdate,
     performAtomicUpdate,
+    downloadLatestJsonPackage,
     tryHotBootCachedBundle,
     getLatestCheck: () => latestCheck,
     isUpdating: () => updatingFlag,

@@ -62,12 +62,12 @@ function validateEjsSyntax(rawText) {
       }
       const codeSeg = str.slice(lastIdx, m.index);
       if (openToken !== '<%#') {
-        // 剥离多行模板字符串、单双引号字符串与注释后检查大括号/圆括号配对、未闭合引号与误用全角引号
+        // 先剥离多行模板字符串与单双引号字符串，再剥离行注释与块注释，防止 "https://..." 被 // 截断误报
         const stripped = codeSeg
-          .replace(/\/\/.*$/gm, '')
-          .replace(/\/\*[\s\S]*?\*\//g, '')
           .replace(/`(?:\\[\s\S]|[^`\\])*`/g, '')
-          .replace(/(["'])(?:\\.|(?!\1)[^\r\n])*\1/g, '');
+          .replace(/(["'])(?:\\.|(?!\1)[^\r\n])*\1/g, '')
+          .replace(/\/\/.*$/gm, '')
+          .replace(/\/\*[\s\S]*?\*\//g, '');
         if (/["'`]/.test(stripped)) {
           return { hasEjs: true, ok: false, error: 'EJS 代码块内存在未闭合的字符串引号', engine: 'fallback' };
         }

@@ -194,15 +194,35 @@ function invalidateConfigCache() {
   _memConfigCache = null;
 }
 
-try {
-  const _tw = getTopWin();
-  if (_tw && typeof _tw.addEventListener === 'function' && !_tw.__mkwCfgStorageBound) {
+function onConfigStorageEvent(ev) {
+  if (!ev || !ev.key || ev.key === STORAGE_KEY) invalidateConfigCache();
+}
+
+function bindConfigStorageListener() {
+  try {
+    const _tw = getTopWin();
+    if (!_tw || typeof _tw.addEventListener !== 'function') return;
+    if (typeof _tw.__mkwCfgStorageHandler === 'function') {
+      try { _tw.removeEventListener('storage', _tw.__mkwCfgStorageHandler); } catch {}
+    }
+    _tw.__mkwCfgStorageHandler = onConfigStorageEvent;
     _tw.__mkwCfgStorageBound = true;
-    _tw.addEventListener('storage', (ev) => {
-      if (!ev || !ev.key || ev.key === STORAGE_KEY) invalidateConfigCache();
-    });
-  }
-} catch {}
+    _tw.addEventListener('storage', onConfigStorageEvent);
+  } catch {}
+}
+
+function unbindConfigStorageListener() {
+  try {
+    const _tw = getTopWin();
+    if (!_tw || typeof _tw.removeEventListener !== 'function') return;
+    const fn = _tw.__mkwCfgStorageHandler || onConfigStorageEvent;
+    _tw.removeEventListener('storage', fn);
+    delete _tw.__mkwCfgStorageHandler;
+    _tw.__mkwCfgStorageBound = false;
+  } catch {}
+}
+
+bindConfigStorageListener();
 
 function loadConfig(bypassCache = false) {
   if (!bypassCache && _memConfigHydrated && _memConfigCache && typeof _memConfigCache === 'object') {
@@ -213,21 +233,12 @@ function loadConfig(bypassCache = false) {
   }
   const topWin = getTopWin();
   try {
-    const raw = topWin.localStorage.getItem(STORAGE_KEY);
+    const raw = topWin.localStorage?.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = deepMergeConfig(JSON.parse(raw));
       _memConfigCache = parsed;
       _memConfigHydrated = true;
       return deepMergeConfig(parsed);
-    }
-  } catch {}
-  try {
-    const raw2 = window.localStorage.getItem(STORAGE_KEY);
-    if (raw2) {
-      const parsed2 = deepMergeConfig(JSON.parse(raw2));
-      _memConfigCache = parsed2;
-      _memConfigHydrated = true;
-      return deepMergeConfig(parsed2);
     }
   } catch {}
   try {
@@ -251,6 +262,7 @@ async function loadConfigFromIDB() {
     try {
       const rec = await new Promise((resolve, reject) => {
         const tx = db.transaction('kv_config', 'readonly');
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
         const req = tx.objectStore('kv_config').get('main_cfg');
         req.onsuccess = () => resolve(req.result || null);
         req.onerror = () => reject(req.error);
@@ -279,6 +291,7 @@ async function persistConfigToIDB(cfgObj) {
         tx.objectStore('kv_config').put({ key: 'main_cfg', updatedAt: Date.now(), cfg: cfgObj });
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
       });
       return true;
     } finally {
@@ -302,15 +315,12 @@ function saveConfig(cfg) {
   const payloadStr = JSON.stringify(slimCfg);
   let savedLocal = false;
   try {
-    topWin.localStorage.setItem(STORAGE_KEY, payloadStr);
-    savedLocal = topWin.localStorage.getItem(STORAGE_KEY) !== null;
+    const ls = topWin.localStorage;
+    if (ls) {
+      ls.setItem(STORAGE_KEY, payloadStr);
+      savedLocal = ls.getItem(STORAGE_KEY) !== null;
+    }
   } catch {}
-  if (!savedLocal) {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, payloadStr);
-      savedLocal = window.localStorage.getItem(STORAGE_KEY) !== null;
-    } catch {}
-  }
   // 完整配置（含全部外置预设、完整模型列表与 API Key）存独立 IndexedDB
   const idbPromise = persistConfigToIDB(cfg);
   _lastConfigIdbSavePromise = idbPromise;
@@ -354,47 +364,69 @@ function closeSharedLocalDB() {
   _sharedLocalDbPromise = null;
 }
 
+function ensureLocalDBStores(db) {
+  if (!db) return;
+  if (!db.objectStoreNames.contains('snapshots')) {
+    db.createObjectStore('snapshots', { keyPath: 'id' });
+  }
+  if (!db.objectStoreNames.contains('external_kb')) {
+    db.createObjectStore('external_kb', { keyPath: 'key' });
+  }
+  if (!db.objectStoreNames.contains('origin_backups')) {
+    db.createObjectStore('origin_backups', { keyPath: 'id' });
+  }
+  if (!db.objectStoreNames.contains('kv_config')) {
+    db.createObjectStore('kv_config', { keyPath: 'key' });
+  }
+}
+
 function openLocalDB() {
   if (_sharedLocalDb) return Promise.resolve(_sharedLocalDb);
   if (_sharedLocalDbPromise) return _sharedLocalDbPromise;
   const topWin = getTopWin();
-  _sharedLocalDbPromise = new Promise((resolve, reject) => {
-    const idb = topWin.indexedDB || window.indexedDB;
-    if (!idb) {
-      _sharedLocalDbPromise = null;
-      return reject(new Error('当前环境不支持 IndexedDB'));
+  let failedSync = false;
+  const pending = new Promise((resolve, reject) => {
+    try {
+      const idb = topWin.indexedDB || window.indexedDB;
+      if (!idb) {
+        failedSync = true;
+        return reject(new Error('当前环境不支持 IndexedDB'));
+      }
+      const req = idb.open(SNAPSHOT_DB_NAME, SNAPSHOT_DB_VER);
+      req.onupgradeneeded = (ev) => {
+        ensureLocalDBStores(ev.target.result);
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        _sharedLocalDb = db;
+        try {
+          db.onclose = () => { _sharedLocalDb = null; _sharedLocalDbPromise = null; };
+          db.onversionchange = () => { closeSharedLocalDB(); };
+        } catch {}
+        resolve(db);
+      };
+      req.onerror = () => {
+        if (_sharedLocalDbPromise === pending) _sharedLocalDbPromise = null;
+        reject(req.error || new Error('打开本地数据库失败'));
+      };
+      req.onblocked = () => {
+        if (_sharedLocalDbPromise === pending) _sharedLocalDbPromise = null;
+        reject(new Error('打开本地数据库被阻塞'));
+      };
+    } catch (err) {
+      failedSync = true;
+      reject(err);
     }
-    const req = idb.open(SNAPSHOT_DB_NAME, SNAPSHOT_DB_VER);
-    req.onupgradeneeded = (ev) => {
-      const db = ev.target.result;
-      if (!db.objectStoreNames.contains('snapshots')) {
-        db.createObjectStore('snapshots', { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains('external_kb')) {
-        db.createObjectStore('external_kb', { keyPath: 'key' });
-      }
-      if (!db.objectStoreNames.contains('origin_backups')) {
-        db.createObjectStore('origin_backups', { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains('kv_config')) {
-        db.createObjectStore('kv_config', { keyPath: 'key' });
-      }
-    };
-    req.onsuccess = () => {
-      const db = req.result;
-      _sharedLocalDb = db;
-      try {
-        db.onclose = () => { _sharedLocalDb = null; _sharedLocalDbPromise = null; };
-        db.onversionchange = () => { closeSharedLocalDB(); };
-      } catch {}
-      resolve(db);
-    };
-    req.onerror = () => {
-      _sharedLocalDbPromise = null;
-      reject(req.error || new Error('打开本地数据库失败'));
-    };
   });
-  return _sharedLocalDbPromise;
+  if (!failedSync) {
+    _sharedLocalDbPromise = pending;
+    pending.catch(() => {
+      if (_sharedLocalDbPromise === pending) _sharedLocalDbPromise = null;
+    });
+  } else {
+    _sharedLocalDbPromise = null;
+  }
+  return pending;
 }
 
 function getSnapshotCardKey() {
@@ -419,6 +451,7 @@ async function saveRollbackSnapshot(snapshot) {
       tx.objectStore('snapshots').put(snapshot);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
     const all = await listRollbackSnapshots();
     const targetKey = String(snapshot?.cardKey || '');
@@ -427,15 +460,15 @@ async function saveRollbackSnapshot(snapshot) {
       const toDrop = sameCard.slice(5);
       const db2 = await openLocalDB();
       try {
-        await new Promise((resolve) => {
+        await new Promise((resolve, reject) => {
           const tx = db2.transaction('snapshots', 'readwrite');
           const store = tx.objectStore('snapshots');
           for (const s of toDrop) store.delete(s.id);
           tx.oncomplete = () => resolve();
-          tx.onerror = () => resolve();
+          tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction error'));
+          tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
         });
-      } finally {
-        }
+      } catch {}
     }
   } finally {
   }
@@ -446,6 +479,7 @@ async function listRollbackSnapshots() {
   try {
     return await new Promise((resolve, reject) => {
       const tx = db.transaction('snapshots', 'readonly');
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
       const req = tx.objectStore('snapshots').getAll();
       req.onsuccess = () => {
         const list = Array.isArray(req.result) ? req.result : [];
@@ -466,6 +500,7 @@ async function deleteRollbackSnapshot(id) {
       tx.objectStore('snapshots').delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
   } finally {
   }
@@ -528,8 +563,9 @@ function loadExternalKbMetaFast() {
 async function hasExternalKbFast() {
   try {
     const db = await openLocalDB();
-    return await new Promise((resolve) => {
+    return await new Promise((resolve, reject) => {
       const tx = db.transaction('external_kb', 'readonly');
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
       const store = tx.objectStore('external_kb');
       const req = typeof store.count === 'function' ? store.count('main_kb') : store.getKey?.('main_kb');
       if (!req) return resolve(false);
@@ -555,6 +591,7 @@ async function saveExternalKB(kbObj) {
       tx.objectStore('external_kb').put(toStore);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
   } finally {
   }
@@ -566,12 +603,18 @@ async function loadExternalKB() {
   _loadExternalKbPromise = (async () => {
   const db = await openLocalDB();
   try {
-    const res = await new Promise((resolve) => {
-      const tx = db.transaction('external_kb', 'readonly');
-      const req = tx.objectStore('external_kb').get('main_kb');
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => resolve(null);
-    });
+    let res = null;
+    try {
+      res = await new Promise((resolve, reject) => {
+        const tx = db.transaction('external_kb', 'readonly');
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+        const req = tx.objectStore('external_kb').get('main_kb');
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error || new Error('IndexedDB request error'));
+      });
+    } catch {
+      res = null;
+    }
     if (res && !Array.isArray(res.items) && res.shardMap && typeof res.shardMap === 'object') {
       const allItems = [];
       const order = Array.isArray(res.shardOrder) && res.shardOrder.length > 0
@@ -598,12 +641,15 @@ async function clearExternalKB() {
   try { getTopWin().localStorage?.removeItem(KB_META_LS_KEY); } catch {}
   const db = await openLocalDB();
   try {
-    await new Promise((resolve) => {
-      const tx = db.transaction('external_kb', 'readwrite');
-      tx.objectStore('external_kb').delete('main_kb');
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('external_kb', 'readwrite');
+        tx.objectStore('external_kb').delete('main_kb');
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction error'));
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+      });
+    } catch {}
   } finally {
   }
 }
@@ -615,6 +661,7 @@ async function getRollbackSnapshotById(id) {
   try {
     return await new Promise((resolve, reject) => {
       const tx = db.transaction('snapshots', 'readonly');
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
       const req = tx.objectStore('snapshots').get(id);
       req.onsuccess = () => resolve(req.result || null);
       req.onerror = () => reject(req.error);
@@ -632,6 +679,7 @@ async function saveOriginBackup(record) {
       tx.objectStore('origin_backups').put(record);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
   } finally {
   }
@@ -648,6 +696,7 @@ async function listOriginBackups(force = false) {
   try {
     const resList = await new Promise((resolve, reject) => {
       const tx = db.transaction('origin_backups', 'readonly');
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
       const req = tx.objectStore('origin_backups').getAll();
       req.onsuccess = () => {
         const list = Array.isArray(req.result) ? req.result : [];
@@ -677,6 +726,7 @@ async function updateOriginBackupNote(id, newNote) {
   try {
     const rec = await new Promise((resolve, reject) => {
       const tx = db.transaction('origin_backups', 'readonly');
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
       const req = tx.objectStore('origin_backups').get(id);
       req.onsuccess = () => resolve(req.result || null);
       req.onerror = () => reject(req.error);
@@ -688,6 +738,7 @@ async function updateOriginBackupNote(id, newNote) {
       tx.objectStore('origin_backups').put(rec);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
     return true;
   } finally {
@@ -703,6 +754,7 @@ async function deleteOriginBackup(id) {
       tx.objectStore('origin_backups').delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
   } finally {
   }
@@ -720,6 +772,7 @@ async function loadCardChatSession(cardKey) {
     try {
       const tx = db.transaction('kv_config', 'readonly');
       const rec = await new Promise((res, rej) => {
+        tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
         const r = tx.objectStore('kv_config').get(key);
         r.onsuccess = () => res(r.result);
         r.onerror = () => rej(r.error);
@@ -810,7 +863,7 @@ async function saveCardChatSession(cardKey, history = [], summary = '') {
           value: { history: leanHistory, summary: String(summary || ''), updatedAt: Date.now() },
         });
       }
-      await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+      await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted')); });
     } finally {
       }
   } catch {}
@@ -827,6 +880,7 @@ async function loadDiagChatSession(diagKey) {
     try {
       const tx = db.transaction('kv_config', 'readonly');
       const rec = await new Promise((res, rej) => {
+        tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
         const r = tx.objectStore('kv_config').get(key);
         r.onsuccess = () => res(r.result);
         r.onerror = () => rej(r.error);
@@ -896,7 +950,7 @@ async function saveDiagChatSession(diagKey, history = [], summary = '') {
           value: { history: leanHistory, summary: String(summary || ''), updatedAt: Date.now() },
         });
       }
-      await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+      await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted')); });
     } finally {
       }
   } catch {}
@@ -913,6 +967,7 @@ async function loadScopedChatSession(namespace, scopeKey) {
     try {
       const tx = db.transaction('kv_config', 'readonly');
       const rec = await new Promise((res, rej) => {
+        tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
         const r = tx.objectStore('kv_config').get(key);
         r.onsuccess = () => res(r.result);
         r.onerror = () => rej(r.error);
@@ -985,7 +1040,7 @@ async function saveScopedChatSession(namespace, scopeKey, history = [], summary 
           value: { history: leanHistory, summary: String(summary || ''), updatedAt: Date.now() }
         });
       }
-      await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+      await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted')); });
     } finally {
       }
   } catch {}
@@ -999,16 +1054,32 @@ async function saveScopedChatSession(namespace, scopeKey, history = [], summary 
 const PERSONA_MEM_CACHE = Object.create(null);
 const MAX_PERSONA_MEM_MSGS = 600;
 
+function safeStr(val) {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return String(val);
+  return '';
+}
+
+function safeNum(val, fallback = 0) {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : fallback;
+  if (typeof val === 'string' && val.trim() !== '') {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : fallback;
+  }
+  return fallback;
+}
+
 function normalizePersonaMemList(rawList) {
   if (!Array.isArray(rawList)) return [];
   return rawList
-    .filter((m) => m && typeof m === 'object' && String(m.text || '').trim())
+    .filter((m) => m && typeof m === 'object' && safeStr(m.text).trim())
     .map((m) => ({
-      ts: Number(m.ts) || Date.now(),
+      ts: safeNum(m.ts, Date.now()) || Date.now(),
       role: m.role === 'assistant' ? 'assistant' : 'user',
-      text: String(m.text || '').trim().slice(0, 1200),
-      cardName: String(m.cardName || '').trim().slice(0, 48),
-      dept: String(m.dept || '').trim().slice(0, 16),
+      text: safeStr(m.text).trim().slice(0, 1200),
+      cardName: safeStr(m.cardName).trim().slice(0, 48),
+      dept: safeStr(m.dept).trim().slice(0, 16),
     }))
     .sort((a, b) => a.ts - b.ts)
     .slice(-MAX_PERSONA_MEM_MSGS);
@@ -1026,6 +1097,7 @@ async function loadPersonaMemory(personaId) {
     const db = await openLocalDB();
     const tx = db.transaction('kv_config', 'readonly');
     const rec = await new Promise((res, rej) => {
+      tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
       const req = tx.objectStore('kv_config').get(key);
       req.onsuccess = () => res(req.result);
       req.onerror = () => rej(req.error);
@@ -1103,7 +1175,7 @@ async function appendPersonaMemory(personaId, entries = []) {
       key,
       value: { messages: finalList, updatedAt: Date.now() },
     });
-    await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+    await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted')); });
   } catch {}
   return finalList.slice();
 }
@@ -1128,7 +1200,7 @@ function normalizePersonaLongMemory(raw) {
   if (!raw || typeof raw !== 'object') return base;
   const cp = raw.coreProfile && typeof raw.coreProfile === 'object' ? raw.coreProfile : {};
   const normArr = (arr, cap = 20) => Array.from(new Set(
-    (Array.isArray(arr) ? arr : []).map((x) => String(x || '').trim().slice(0, 120)).filter(Boolean)
+    (Array.isArray(arr) ? arr : []).map((x) => safeStr(x).trim().slice(0, 120)).filter(Boolean)
   )).slice(-cap);
   base.coreProfile = {
     habits: normArr(cp.habits, 16),
@@ -1137,28 +1209,31 @@ function normalizePersonaLongMemory(raw) {
     milestones: normArr(cp.milestones, 16),
   };
   base.episodes = (Array.isArray(raw.episodes) ? raw.episodes : [])
-    .filter((e) => e && typeof e === 'object' && String(e.summary || '').trim())
-    .map((e, i) => ({
-      id: String(e.id || `ep_${e.createdAt || Date.now()}_${i}`),
-      rangeLabel: String(e.rangeLabel || '').trim().slice(0, 48),
-      cards: Array.from(new Set((Array.isArray(e.cards) ? e.cards : []).map((c) => String(c || '').trim().slice(0, 40)).filter(Boolean))).slice(0, 8),
-      summary: String(e.summary || '').trim().slice(0, 900),
-      keywords: Array.from(new Set((Array.isArray(e.keywords) ? e.keywords : []).map((k) => String(k || '').trim().slice(0, 24)).filter(Boolean))).slice(0, 16),
-      isWorkSummary: Boolean(e.isWorkSummary),
-      createdAt: Number(e.createdAt) || Date.now(),
-    }))
+    .filter((e) => e && typeof e === 'object' && safeStr(e.summary).trim())
+    .map((e, i) => {
+      const createdAt = safeNum(e.createdAt, Date.now()) || Date.now();
+      return {
+        id: safeStr(e.id).trim() || `ep_${createdAt}_${i}`,
+        rangeLabel: safeStr(e.rangeLabel).trim().slice(0, 48),
+        cards: Array.from(new Set((Array.isArray(e.cards) ? e.cards : []).map((c) => safeStr(c).trim().slice(0, 40)).filter(Boolean))).slice(0, 8),
+        summary: safeStr(e.summary).trim().slice(0, 900),
+        keywords: Array.from(new Set((Array.isArray(e.keywords) ? e.keywords : []).map((k) => safeStr(k).trim().slice(0, 24)).filter(Boolean))).slice(0, 16),
+        isWorkSummary: Boolean(e.isWorkSummary),
+        createdAt,
+      };
+    })
     .slice(-MAX_PERSONA_EPISODES);
   base.workHighlights = (Array.isArray(raw.workHighlights) ? raw.workHighlights : [])
-    .filter((w) => w && typeof w === 'object' && String(w.text || '').trim())
+    .filter((w) => w && typeof w === 'object' && safeStr(w.text).trim())
     .map((w) => ({
-      ts: Number(w.ts) || Date.now(),
-      cardName: String(w.cardName || '').trim().slice(0, 48),
-      dept: String(w.dept || '').trim().slice(0, 16),
-      text: String(w.text || '').trim().slice(0, 160),
+      ts: safeNum(w.ts, Date.now()) || Date.now(),
+      cardName: safeStr(w.cardName).trim().slice(0, 48),
+      dept: safeStr(w.dept).trim().slice(0, 16),
+      text: safeStr(w.text).trim().slice(0, 160),
     }))
     .slice(-MAX_PERSONA_WORK_HIGHLIGHTS);
-  base.workFoldedUntilTs = Number(raw.workFoldedUntilTs) || 0;
-  base.updatedAt = Number(raw.updatedAt) || 0;
+  base.workFoldedUntilTs = safeNum(raw.workFoldedUntilTs, 0);
+  base.updatedAt = safeNum(raw.updatedAt, 0);
   return base;
 }
 
@@ -1188,7 +1263,7 @@ async function replacePersonaMemory(personaId, nextMessages = []) {
         value: { messages: finalList, updatedAt: Date.now() },
       });
     }
-    await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+    await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted')); });
   } catch {}
   return finalList.slice();
 }
@@ -1203,6 +1278,7 @@ async function loadPersonaLongMemory(personaId) {
     const db = await openLocalDB();
     const tx = db.transaction('kv_config', 'readonly');
     const rec = await new Promise((res, rej) => {
+      tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
       const req = tx.objectStore('kv_config').get(key);
       req.onsuccess = () => res(req.result);
       req.onerror = () => rej(req.error);
@@ -1229,6 +1305,8 @@ async function loadPersonaLongMemory(personaId) {
 async function savePersonaLongMemory(personaId, data) {
   const pid = String(personaId || '').trim();
   if (!pid || pid === 'tool') return false;
+  const hadPrev = Object.prototype.hasOwnProperty.call(PERSONA_LONG_CACHE, pid);
+  const prevCached = hadPrev ? PERSONA_LONG_CACHE[pid] : undefined;
   const norm = normalizePersonaLongMemory({ ...(data || {}), updatedAt: Date.now() });
   PERSONA_LONG_CACHE[pid] = norm;
   const key = `persona_long_v1::${pid}`;
@@ -1237,17 +1315,28 @@ async function savePersonaLongMemory(personaId, data) {
   try {
     const lsPayload = JSON.stringify(norm);
     if (lsPayload.length < 90000) {
-      getTopWin().localStorage?.setItem(lsKey, lsPayload);
-      savedAny = true;
+      const ls = getTopWin().localStorage;
+      if (ls) {
+        ls.setItem(lsKey, lsPayload);
+        savedAny = true;
+      }
     }
   } catch {}
   try {
     const db = await openLocalDB();
     const tx = db.transaction('kv_config', 'readwrite');
     tx.objectStore('kv_config').put({ key, value: norm });
-    await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+    await new Promise((res, rej) => {
+      tx.oncomplete = res;
+      tx.onerror = () => rej(tx.error);
+      tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
+    });
     savedAny = true;
   } catch {}
+  if (!savedAny) {
+    if (hadPrev) PERSONA_LONG_CACHE[pid] = prevCached;
+    else delete PERSONA_LONG_CACHE[pid];
+  }
   return savedAny;
 }
 
@@ -1336,20 +1425,21 @@ async function hydratePersonaMemory(personaId, force = false) {
   const prevLongTs = Number(PERSONA_LONG_CACHE[pid]?.updatedAt) || -1;
   try {
     const db = await openLocalDB();
-    const tx = db.transaction('kv_config', 'readonly');
-    const store = tx.objectStore('kv_config');
-    const [rawRec, longRec] = await Promise.all([
-      new Promise((res) => {
-        const r = store.get(`persona_chat_v1::${pid}`);
-        r.onsuccess = () => res(r.result || null);
-        r.onerror = () => res(null);
-      }),
-      new Promise((res) => {
-        const r = store.get(`persona_long_v1::${pid}`);
-        r.onsuccess = () => res(r.result || null);
-        r.onerror = () => res(null);
-      }),
-    ]);
+    const [rawRec, longRec] = await new Promise((resolve, reject) => {
+      const tx = db.transaction('kv_config', 'readonly');
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+      const store = tx.objectStore('kv_config');
+      let r1Val = null;
+      let r2Val = null;
+      let done = 0;
+      const check = () => { if (++done === 2) resolve([r1Val, r2Val]); };
+      const r1 = store.get(`persona_chat_v1::${pid}`);
+      r1.onsuccess = () => { r1Val = r1.result || null; check(); };
+      r1.onerror = () => check();
+      const r2 = store.get(`persona_long_v1::${pid}`);
+      r2.onsuccess = () => { r2Val = r2.result || null; check(); };
+      r2.onerror = () => check();
+    });
     if (rawRec && rawRec.value && Array.isArray(rawRec.value.messages)) {
       PERSONA_MEM_CACHE[pid] = normalizePersonaMemList(rawRec.value.messages);
     } else if (!Array.isArray(PERSONA_MEM_CACHE[pid])) {
@@ -1384,43 +1474,48 @@ async function hydrateAllPersonaMemories(force = false) {
   let anyChanged = false;
   try {
     const db = await openLocalDB();
-    const tx = db.transaction('kv_config', 'readonly');
-    const store = tx.objectStore('kv_config');
-    await Promise.all(targets.map((pid) => new Promise((res) => {
-      _hydratedPersonaIds.add(pid);
-      const prevRawLen = Array.isArray(PERSONA_MEM_CACHE[pid]) ? PERSONA_MEM_CACHE[pid].length : -1;
-      const prevLongTs = Number(PERSONA_LONG_CACHE[pid]?.updatedAt) || -1;
-      let done = 0;
-      const finish = () => {
-        if (++done < 2) return;
-        const nextRawLen = Array.isArray(PERSONA_MEM_CACHE[pid]) ? PERSONA_MEM_CACHE[pid].length : 0;
-        const nextLongTs = Number(PERSONA_LONG_CACHE[pid]?.updatedAt) || 0;
-        if (prevRawLen !== nextRawLen || prevLongTs !== nextLongTs) anyChanged = true;
-        res();
-      };
-      const r1 = store.get(`persona_chat_v1::${pid}`);
-      r1.onsuccess = () => {
-        const rec = r1.result;
-        if (rec && rec.value && Array.isArray(rec.value.messages)) {
-          PERSONA_MEM_CACHE[pid] = normalizePersonaMemList(rec.value.messages);
-        } else if (!Array.isArray(PERSONA_MEM_CACHE[pid])) {
-          PERSONA_MEM_CACHE[pid] = [];
-        }
-        finish();
-      };
-      r1.onerror = () => finish();
-      const r2 = store.get(`persona_long_v1::${pid}`);
-      r2.onsuccess = () => {
-        const rec = r2.result;
-        if (rec && rec.value && typeof rec.value === 'object') {
-          PERSONA_LONG_CACHE[pid] = normalizePersonaLongMemory(rec.value);
-        } else if (!PERSONA_LONG_CACHE[pid]) {
-          PERSONA_LONG_CACHE[pid] = createEmptyPersonaLongMemory();
-        }
-        finish();
-      };
-      r2.onerror = () => finish();
-    })));
+    await new Promise((resolveAll, rejectAll) => {
+      const tx = db.transaction('kv_config', 'readonly');
+      tx.onabort = () => rejectAll(tx.error || new Error('IndexedDB transaction aborted'));
+      const store = tx.objectStore('kv_config');
+      let remaining = targets.length;
+      if (remaining === 0) return resolveAll();
+      for (const pid of targets) {
+        _hydratedPersonaIds.add(pid);
+        const prevRawLen = Array.isArray(PERSONA_MEM_CACHE[pid]) ? PERSONA_MEM_CACHE[pid].length : -1;
+        const prevLongTs = Number(PERSONA_LONG_CACHE[pid]?.updatedAt) || -1;
+        let done = 0;
+        const finish = () => {
+          if (++done < 2) return;
+          const nextRawLen = Array.isArray(PERSONA_MEM_CACHE[pid]) ? PERSONA_MEM_CACHE[pid].length : 0;
+          const nextLongTs = Number(PERSONA_LONG_CACHE[pid]?.updatedAt) || 0;
+          if (prevRawLen !== nextRawLen || prevLongTs !== nextLongTs) anyChanged = true;
+          if (--remaining === 0) resolveAll();
+        };
+        const r1 = store.get(`persona_chat_v1::${pid}`);
+        r1.onsuccess = () => {
+          const rec = r1.result;
+          if (rec && rec.value && Array.isArray(rec.value.messages)) {
+            PERSONA_MEM_CACHE[pid] = normalizePersonaMemList(rec.value.messages);
+          } else if (!Array.isArray(PERSONA_MEM_CACHE[pid])) {
+            PERSONA_MEM_CACHE[pid] = [];
+          }
+          finish();
+        };
+        r1.onerror = () => finish();
+        const r2 = store.get(`persona_long_v1::${pid}`);
+        r2.onsuccess = () => {
+          const rec = r2.result;
+          if (rec && rec.value && typeof rec.value === 'object') {
+            PERSONA_LONG_CACHE[pid] = normalizePersonaLongMemory(rec.value);
+          } else if (!PERSONA_LONG_CACHE[pid]) {
+            PERSONA_LONG_CACHE[pid] = createEmptyPersonaLongMemory();
+          }
+          finish();
+        };
+        r2.onerror = () => finish();
+      }
+    });
   } catch {
     for (const pid of targets) {
       try { if (await hydratePersonaMemory(pid, force)) anyChanged = true; } catch {}
@@ -1429,10 +1524,27 @@ async function hydrateAllPersonaMemories(force = false) {
   return anyChanged;
 }
 
+let _personaIdleHandle = null;
+let _personaIdleIsRic = false;
+
+function cancelIdlePersonaHydration() {
+  if (_personaIdleHandle !== null) {
+    try {
+      if (_personaIdleIsRic) getTopWin()?.cancelIdleCallback?.(_personaIdleHandle);
+      else clearTimeout(_personaIdleHandle);
+    } catch {}
+    _personaIdleHandle = null;
+    _personaIdleIsRic = false;
+  }
+  _personaIdleScheduled = false;
+}
+
 function scheduleIdlePersonaHydration(onDone) {
   if (_personaMemHydratedOnce || _personaIdleScheduled) return;
   _personaIdleScheduled = true;
   const run = () => {
+    _personaIdleHandle = null;
+    _personaIdleIsRic = false;
     hydrateAllPersonaMemories(false).then((changed) => {
       if (changed && typeof onDone === 'function') {
         try { onDone(); } catch {}
@@ -1441,9 +1553,11 @@ function scheduleIdlePersonaHydration(onDone) {
   };
   const tw = getTopWin();
   if (tw && typeof tw.requestIdleCallback === 'function') {
-    tw.requestIdleCallback(run, { timeout: 2500 });
+    _personaIdleIsRic = true;
+    _personaIdleHandle = tw.requestIdleCallback(run, { timeout: 2500 });
   } else {
-    setTimeout(run, 650);
+    _personaIdleIsRic = false;
+    _personaIdleHandle = setTimeout(run, 650);
   }
 }
 
@@ -1506,6 +1620,7 @@ async function loadPersonaBondsFromIDB() {
     const db = await openLocalDB();
     const tx = db.transaction('kv_config', 'readonly');
     const rec = await new Promise((res, rej) => {
+      tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
       const req = tx.objectStore('kv_config').get('persona_bonds_v1');
       req.onsuccess = () => res(req.result);
       req.onerror = () => rej(req.error);
@@ -1525,7 +1640,7 @@ async function savePersonaBondsToIDB(bondsMap) {
       value: bondsMap,
       updatedAt: Date.now(),
     });
-    await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+    await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted')); });
   } catch {}
 }
 
@@ -1584,7 +1699,11 @@ async function clearPersonaMemoriesHard(targetPid = 'all') {
       store.delete('persona_bonds_v1');
       store.delete('mkw_persona_bonds_v1');
     }
-    await new Promise((res) => { tx.oncomplete = res; tx.onerror = res; });
+    await new Promise((res, rej) => {
+      tx.oncomplete = res;
+      tx.onerror = () => rej(tx.error || new Error('IndexedDB transaction error'));
+      tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
+    });
   } catch {}
   try {
     if (typeof MKW_Personas !== 'undefined') {

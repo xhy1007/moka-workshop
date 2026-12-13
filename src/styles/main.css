@@ -52,7 +52,7 @@
   width: 100vw !important;
   height: 100vh !important;
   height: 100dvh !important;
-  z-index: 2147483630 !important;
+  z-index: 2147483632 !important;
   background: rgba(9, 11, 18, 0.52) !important;
   display: none !important;
   overflow: hidden !important;
@@ -509,6 +509,15 @@
 #trtp_wn_modal .tr-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+#trtp_wn_modal .mkw-ad-mini-btn:disabled,
+.mkw-ad-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+#trtp_wn_modal .mkw-ad-mini-btn:disabled:hover,
+.mkw-ad-mini-btn:disabled:hover {
+  border-color: var(--tr-bd, #dfe3ee);
 }
 
 #trtp_wn_modal .tr-muted {
@@ -1998,19 +2007,24 @@
 
 /* 苹果手机 iOS Safari / WebKit 专项适配：防聚焦自动放大 + 安全区留白 + 触控手感 */
 @supports (-webkit-touch-callout: none) {
-  #trtp_wn_modal input[type="text"],
-  #trtp_wn_modal input[type="search"],
-  #trtp_wn_modal input[type="url"],
-  #trtp_wn_modal input[type="password"],
-  #trtp_wn_modal input[type="number"],
-  #trtp_wn_modal textarea,
-  #trtp_wn_modal select,
-  #trtp_wn_modal .tr-input,
-  #trtp_wn_modal .tr-select,
-  #trtp_wn_modal .tr-textarea,
-  #trtp_wn_modal #mkw_ps_input,
-  #trtp_wn_modal #tr_user_input,
-  #trtp_wn_modal .mkw-ad-textarea {
+  #trtp_wn_modal#trtp_wn_modal input[type="text"],
+  #trtp_wn_modal#trtp_wn_modal input[type="search"],
+  #trtp_wn_modal#trtp_wn_modal input[type="url"],
+  #trtp_wn_modal#trtp_wn_modal input[type="password"],
+  #trtp_wn_modal#trtp_wn_modal input[type="number"],
+  #trtp_wn_modal#trtp_wn_modal textarea,
+  #trtp_wn_modal#trtp_wn_modal select,
+  #trtp_wn_modal#trtp_wn_modal .tr-input,
+  #trtp_wn_modal#trtp_wn_modal .tr-select,
+  #trtp_wn_modal#trtp_wn_modal .tr-textarea,
+  #trtp_wn_modal#trtp_wn_modal #mkw_ps_input,
+  #trtp_wn_modal#trtp_wn_modal #tr_user_input,
+  #trtp_wn_modal#trtp_wn_modal #tr_user_input.tr-textarea,
+  #trtp_wn_modal#trtp_wn_modal .mkw-ad-textarea,
+  #trtp_wn_modal#trtp_wn_modal.tr-short-win #tr_user_input,
+  #trtp_wn_modal#trtp_wn_modal.tr-short-win #tr_user_input.tr-textarea,
+  #trtp_wn_modal#trtp_wn_modal.tr-short-win #mkw_ps_input,
+  #trtp_wn_modal#trtp_wn_modal.tr-short-win .mkw-ad-textarea {
     font-size: 16px !important;
     line-height: 1.42 !important;
   }
@@ -2444,10 +2458,11 @@
 #trtp_wn_modal .tr-ver-pop {
   display: none;
   position: absolute;
-  top: 44px;
-  left: 10px;
+  top: 48px;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 40;
-  width: min(286px, calc(100% - 20px));
+  width: min(296px, calc(100% - 24px));
   background: var(--tr-card);
   border: 1px solid var(--tr-bd);
   border-radius: 13px;
@@ -2611,70 +2626,56 @@
   display: block;
 }
 
-/* 输入框旁常驻快捷入口按钮 */
-.trtp-input-entry-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  cursor: pointer;
-  color: #C9A96E;
-  flex-shrink: 0;
-  opacity: 0.9;
-  transition: opacity 0.15s ease, transform 0.15s ease;
-}
-.trtp-input-entry-btn:hover {
-  opacity: 1;
-  transform: scale(1.06);
-}
-
-/* 可拖动贴边半球悬浮球 */
+/* 方案 A · 松烟竖耳悬浮签（手账侧边拉耳） */
 .trtp-float-orb {
   position: fixed;
   z-index: 9990;
-  width: 42px;
-  height: 42px;
-  border-radius: 999px;
-  background: rgba(40, 84, 70, 0.92);
-  color: #F5FAF8;
-  border: 1.5px solid rgba(201, 169, 110, 0.85);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
+  width: 22px;
+  height: 50px;
+  border-radius: 10px 0 0 10px;
+  background: linear-gradient(180deg, #254A3E 0%, #1B362D 100%);
+  color: #DFC28C;
+  border: 1px solid rgba(196, 162, 101, 0.58);
+  box-shadow: -2px 4px 14px rgba(15, 31, 26, 0.28);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: grab;
   user-select: none;
   touch-action: none;
-  transition: width 0.22s ease, border-radius 0.22s ease, opacity 0.22s ease, left 0.22s ease, top 0.22s ease;
+  opacity: 0.9;
+  transition: border-radius 0.2s ease, opacity 0.2s ease, left 0.2s ease, top 0.2s ease, transform 0.16s ease;
+}
+.trtp-float-orb:hover {
+  opacity: 1;
 }
 .trtp-float-orb-ico {
-  font-size: 14px;
-  font-weight: 800;
-  line-height: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   pointer-events: none;
+}
+.trtp-float-orb-dot {
+  width: 2px;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(223, 194, 140, 0.58);
 }
 .trtp-float-orb.is-dragging {
   cursor: grabbing;
   transition: none;
   opacity: 1;
+  border-radius: 10px;
 }
 .trtp-float-orb.dock-right {
-  width: 22px;
-  height: 42px;
-  border-radius: 21px 0 0 21px;
+  border-radius: 10px 0 0 10px;
   border-right: none;
-  opacity: 0.68;
-  justify-content: flex-start;
-  padding-left: 5px;
+  box-shadow: -2px 4px 14px rgba(15, 31, 26, 0.28);
 }
 .trtp-float-orb.dock-left {
-  width: 22px;
-  height: 42px;
-  border-radius: 0 21px 21px 0;
+  border-radius: 0 10px 10px 0;
   border-left: none;
-  opacity: 0.68;
-  justify-content: flex-end;
-  padding-right: 5px;
+  box-shadow: 2px 4px 14px rgba(15, 31, 26, 0.28);
 }

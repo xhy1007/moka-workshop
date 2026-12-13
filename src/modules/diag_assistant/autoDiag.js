@@ -1280,6 +1280,14 @@ const MKW_AutoDiag = (function () {
       return { ok: false, reason: '变量内存快照已因刷新页面失效，无法撤回（可在上方变量树手动调整）' };
     }
 
+    // 仅当正文(mes)实际被撤回还原时才触发楼层重绘；纯变量撤回严禁销毁式重绘（防止关闭已打开的 iframe 状态栏）
+    if (writeBackRestored && floorToRefresh >= 0) {
+      refreshHostFloorUi(floorToRefresh, {
+        save: true,
+        onlyIfNotOpen: false,
+        mesModified: true
+      });
+    }
 
     item.varApplied = false;
     item.varSnapId = '';

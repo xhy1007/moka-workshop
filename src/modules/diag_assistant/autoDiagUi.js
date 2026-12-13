@@ -30,7 +30,7 @@ const MKW_AutoDiagUi = (function () {
             <span>${label}${dimmed ? ' <span class="mkw-muted-xs">(总开关已关)</span>' : ''}</span>
             ${tip ? `<button type="button" class="mkw-ad-help-btn ${openHelpKey === k ? 'is-open' : ''}" data-help="${k}" aria-label="${safeAriaLbl}说明" title="查看说明">?</button>` : ''}
           </div>
-          <button type="button" role="switch" aria-label="${safeAriaLbl}" aria-checked="${isOn ? 'true' : 'false'}" aria-disabled="${dimmed ? 'true' : 'false'}" class="mkw-switch mkw-ad-sw ${effOn ? 'is-on' : ''}" data-k="${k}"><span class="mkw-switch-thumb"></span></button>
+          <button type="button" role="switch" aria-label="${safeAriaLbl}" aria-checked="${isOn ? 'true' : 'false'}" aria-disabled="${dimmed ? 'true' : 'false'}" ${dimmed ? 'disabled' : ''} class="mkw-switch mkw-ad-sw ${effOn ? 'is-on' : ''}" data-k="${k}"><span class="mkw-switch-thumb"></span></button>
         </div>
         <div class="mkw-ad-help-tip" data-help-tip="${k}" style="display:${openHelpKey === k ? 'block' : 'none'};">${tip}</div>
       </div>
@@ -52,6 +52,18 @@ const MKW_AutoDiagUi = (function () {
         if (!body || typeof MKW_AutoDiag === 'undefined') return;
         await MKW_AutoDiag.ensureSessionLoaded();
 
+        const diagHostRoot = body.parentElement || body;
+        diagHostRoot.querySelectorAll('.mkw-ve-modal').forEach((mEl) => {
+          if (mEl.dataset.maskCloseBound) return;
+          mEl.dataset.maskCloseBound = '1';
+          mEl.addEventListener('click', (e) => {
+            if (e.target === mEl) {
+              mEl.style.display = 'none';
+              mEl.classList.remove('open');
+            }
+          });
+        });
+
         let wrap = body.querySelector('.mkw-ad-wrap');
         if (!wrap) {
           body.innerHTML = `
@@ -64,6 +76,7 @@ const MKW_AutoDiagUi = (function () {
                 <div class="mkw-ad-input-actions">
                   <button type="button" class="mkw-btn mkw-ad-quick-btn" id="mkw_ad_run_now" title="立即诊断最新楼">🩺 诊本楼</button>
                   <button type="button" class="mkw-btn mkw-btn-primary mkw-ad-send-btn" id="mkw_ad_send" title="发送">${SVG.send}<span>发送</span></button>
+                  <button type="button" class="mkw-btn mkw-btn-danger mkw-ad-stop-btn" id="mkw_ad_stop" title="停止当前诊断" style="display:none;">⏹ 停止</button>
                 </div>
               </div>
             </div>
@@ -140,6 +153,10 @@ const MKW_AutoDiagUi = (function () {
             resizeAdInput();
           });
           bindMobileTap(body.querySelector('#mkw_ad_send'), sendPrompt);
+          bindMobileTap(body.querySelector('#mkw_ad_stop'), () => {
+            MKW_AutoDiag.cancelOrAbort({ silent: false });
+            notify?.('已停止当前诊断');
+          });
           adInp?.addEventListener('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return;
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -448,17 +465,16 @@ const MKW_AutoDiagUi = (function () {
           });
           cfgCard.querySelectorAll('.mkw-ad-sw').forEach((btn) => {
             btn.addEventListener('click', () => {
+              if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
               const k = btn.dataset.k;
               const next = !MKW_AutoDiag.getSettings()[k];
               MKW_AutoDiag.updateSetting(k, next);
               btn.classList.toggle('is-on', next);
+              btn.setAttribute('aria-checked', next ? 'true' : 'false');
               if (k === 'enableMsgFix' || k === 'enableVarFix') refreshDiagCtxTokenBadge();
               if (k === 'masterEnabled') {
-                const box = cfgCard.querySelector('.mkw-ad-master-box');
-                const tip = cfgCard.querySelector('.mkw-ad-master-tip');
-                if (box) box.classList.toggle('is-on', next);
-                if (tip) tip.style.display = next ? 'block' : 'none';
                 if (next) notify('已启用接管：请记得关闭酒馆内置变量更新及其他处理变量的脚本');
+                renderCfgCard();
               }
             });
           });
@@ -789,11 +805,19 @@ const MKW_AutoDiagUi = (function () {
                 `;
               }).join('');
               })();
-          chatBox.querySelector('#mkw_ad_load_more_btn')?.addEventListener('click', () => { chatBox._adVisLimit = (Number(chatBox._adVisLimit) || 30) + 30; renderChat(false); });
+          chatBox.querySelector('#mkw_ad_load_more_btn')?.addEventListener('click', () => { chatBox._adVisLimit = (Number(chatBox._adVisLimit) || 30) + 30; scrollBottom = false; renderChatStream(); });
 
           const sendBtn = body.querySelector('#mkw_ad_send');
+          const stopBtn = body.querySelector('#mkw_ad_stop');
           const quickBtn = body.querySelector('#mkw_ad_run_now');
-          if (sendBtn) sendBtn.disabled = busy;
+          if (sendBtn) {
+            sendBtn.disabled = busy;
+            sendBtn.style.display = busy ? 'none' : '';
+          }
+          if (stopBtn) {
+            stopBtn.disabled = !busy;
+            stopBtn.style.display = busy ? '' : 'none';
+          }
           if (quickBtn) {
             quickBtn.disabled = busy;
             quickBtn.textContent = busy ? '诊断中...' : '🩺 诊本楼';

@@ -548,15 +548,36 @@ function buildGlobalAuthorizedContext(scan, auth = {}) {
 function openSnapDB() {
   const topWin = getTopWin();
   return new Promise((resolve, reject) => {
-    const req = (topWin.indexedDB || window.indexedDB).open(SNAPSHOT_DB_NAME, SNAPSHOT_DB_VER);
+    const idb = topWin.indexedDB || window.indexedDB;
+    if (!idb) return reject(new Error('当前环境不支持 IndexedDB'));
+    let req;
+    try {
+      req = idb.open(SNAPSHOT_DB_NAME, SNAPSHOT_DB_VER);
+    } catch (err) {
+      return reject(err);
+    }
     req.onupgradeneeded = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains('snapshots')) {
-        db.createObjectStore('snapshots', { keyPath: 'id' });
+      if (typeof ensureLocalDBStores === 'function') {
+        ensureLocalDBStores(db);
+      } else {
+        if (!db.objectStoreNames.contains('snapshots')) {
+          db.createObjectStore('snapshots', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('external_kb')) {
+          db.createObjectStore('external_kb', { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains('origin_backups')) {
+          db.createObjectStore('origin_backups', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('kv_config')) {
+          db.createObjectStore('kv_config', { keyPath: 'key' });
+        }
       }
     };
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onerror = () => reject(req.error || new Error('打开本地数据库失败'));
+    req.onblocked = () => reject(new Error('打开本地数据库被阻塞'));
   });
 }
 
@@ -580,11 +601,16 @@ async function saveGlobalSnapshot(label = '全局改动前自动快照') {
       const tx = db.transaction('snapshots', 'readwrite');
       const store = tx.objectStore('snapshots');
       store.put(rec);
-      await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+      await new Promise((res, rej) => {
+        tx.oncomplete = res;
+        tx.onerror = () => rej(tx.error || new Error('IndexedDB transaction error'));
+        tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
+      });
 
       // 仅保留最新 5 条全局修改快照（读写分离，避免 getAll await 后事务已自动提交导致 oncomplete 永久挂起或 TransactionInactiveError）
       const all = await new Promise((res, rej) => {
         const txRead = db.transaction('snapshots', 'readonly');
+        txRead.onabort = () => rej(txRead.error || new Error('IndexedDB transaction aborted'));
         const r = txRead.objectStore('snapshots').getAll();
         r.onsuccess = () => res(r.result || []);
         r.onerror = () => rej(r.error);
@@ -592,12 +618,13 @@ async function saveGlobalSnapshot(label = '全局改动前自动快照') {
       const globals = all.filter((x) => x && x.scope === 'global').sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
       const toDelete = globals.slice(5);
       if (toDelete.length > 0) {
-        await new Promise((res) => {
+        await new Promise((res, rej) => {
           const txDel = db.transaction('snapshots', 'readwrite');
           const storeDel = txDel.objectStore('snapshots');
           for (const old of toDelete) storeDel.delete(old.id);
           txDel.oncomplete = res;
-          txDel.onerror = res;
+          txDel.onerror = () => rej(txDel.error || new Error('IndexedDB transaction error'));
+          txDel.onabort = () => rej(txDel.error || new Error('IndexedDB transaction aborted'));
         });
       }
     } finally {
@@ -613,6 +640,7 @@ async function listGlobalSnapshots() {
     try {
       const tx = db.transaction('snapshots', 'readonly');
       const all = await new Promise((res, rej) => {
+        tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
         const r = tx.objectStore('snapshots').getAll();
         r.onsuccess = () => res(r.result || []);
         r.onerror = () => rej(r.error);
@@ -632,7 +660,11 @@ async function deleteGlobalSnapshot(snapId) {
   try {
     const tx = db.transaction('snapshots', 'readwrite');
     tx.objectStore('snapshots').delete(snapId);
-    await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+    await new Promise((res, rej) => {
+      tx.oncomplete = res;
+      tx.onerror = () => rej(tx.error || new Error('IndexedDB transaction error'));
+      tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
+    });
   } finally {
     db.close();
   }
@@ -647,6 +679,7 @@ async function restoreGlobalSnapshot(snapId) {
   try {
     const tx = db.transaction('snapshots', 'readonly');
     rec = await new Promise((res, rej) => {
+      tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
       const r = tx.objectStore('snapshots').get(snapId);
       r.onsuccess = () => res(r.result);
       r.onerror = () => rej(r.error);

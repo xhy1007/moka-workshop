@@ -10,15 +10,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 
-const VERSION = '1.9.7';
+const VERSION = '1.9.10';
 const REPO_OWNER = 'xhy1007';
 const REPO_NAME = 'moka-workshop';
 
 const CHANGELOG = [
-  '热更新与浮层加固：修复顶栏版本浮层 escapeHtml 报错，新增纯 JS SHA-256 兜底与镜像劫持页自动切换',
-  '记忆与隐私加固：补全 W1~W4 冷存储清理与非法数组导入防护，茶水间隐私黑名单扩展至 15 类敏感信息',
-  'AI 解析与补丁加固：线性 O(N) 思考标签剥离防 ReDoS，补齐 SSE 尾字节刷新、EJS 多行模板与空 find 拦截',
-  '活人感与旧端兼容：对齐晚班/夜班饭点口供、统一顶层 localStorage、补齐全部 dvh 前置 vh 回退与零后行断言',
+  '意图优先闲聊分流：彻底移除文件篮常驻附件与统筹工具常开的强制硬规则拦截；检测到闲聊时强制关闭工具循环（100% 单次请求）、剥离文件篮上下文并准确标为「闲聊」',
+  '弹性交接班与发信锁定：全工坊 10 位同事按性格在 ±12 分钟内弹性交接班（早到放上一班早撤、晚到由上一班多盯一会儿，全员口供一致），并锁定发信时当班人杜绝跨整点署名错位',
+  '自然首轮交接感：接班人首轮回复自动注入早到/晚到/准点交接语境，无论是接着干活还是纯闲聊都能顺滑过渡，下轮自动撤下绝不复读',
 ];
 
 for (const rel of JS_MODULE_ORDER) {
@@ -52,7 +51,7 @@ const tavernJson = {
   enabled: true,
   name: `幕后工坊${VERSION}`,
   id: 'st-waneng-assistant-137',
-  info: `幕后工坊 ${VERSION}（开源发布版：顶栏版本号浮层更新与 SHA-256 原子校验回滚、三入口快捷设置与贴边半球悬浮球、10 人三层长期记忆与五端全兼容）`,
+  info: `幕后工坊 ${VERSION}（松烟竖耳悬浮签、居中更新弹窗与一键下载 JSON 包、统筹/策划多模态相册看图与 80 万安全护栏）`,
   button: {
     enabled: true,
     buttons: [{ name: `🪄 幕后工坊${VERSION}`, visible: true }]

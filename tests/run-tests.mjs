@@ -2327,8 +2327,8 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(!psUiSrc.includes('mkw_ps_compress_chat'), 'L14: 预设页必须已移除手动压缩按钮');
       assert.ok(!wbUiSrc.includes('tr_compress_mem_btn'), 'L14: 改卡页必须已移除遗留手动压缩按钮监听');
       assert.ok(psUiSrc.includes('sentAttachments: sentAttMeta'), 'L14: 预设页用户消息必须记录本次发送的附件并在气泡显示');
-      assert.ok(psUiSrc.includes('ATT_HARD_MAX_TOKENS'), 'L14: 预设页附件应按 85万 Token 安全上限拦截');
-      assert.ok(wbUiSrc.includes('ATT_HARD_MAX_TOKENS') && !wbUiSrc.includes('text.slice(0, 120000)'), 'L14: 改卡页附件应按 85万 Token 安全上限拦截且取消 12 万字旧截断');
+      assert.ok(psUiSrc.includes('ATT_HARD_MAX_TOKENS') && psUiSrc.includes('800000'), 'L14: 统筹页附件应按 80万 Token 安全上限拦截');
+      assert.ok(wbUiSrc.includes('id="tr_chat_attach"') && wbUiSrc.includes('accept="image/*"') && !wbUiSrc.includes('text.slice(0, 120000)'), 'L14: 策划页应仅开放图片上传且无 12 万字旧截断');
       const hugeHist = Array.from({ length: 135 }, (_, idx) => ({ id: `m_${idx}`, role: idx % 2 === 0 ? 'user' : 'assistant', content: `msg_${idx}`, archivedInSummary: idx < 30 }));
       await probeApi.saveScopedChatSession('card_mod', 'trim_test', hugeHist, '旧备忘');
       const loadedTrim = await probeApi.loadScopedChatSession('card_mod', 'trim_test');
@@ -2541,7 +2541,7 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(html18.includes('文件篮(1/1)'), 'L18: 旧记录里的有效附件应自动同步恢复进文件篮');
       assert.ok(html18.includes('id="mkw_ps_cur_peek"') && html18.includes('<span>0/'), 'L18: 打开预设页默认必须为 0 勾选');
       assert.ok(html18.includes('id="mkw_ps_export_btn"') && html18.includes('<span>导出</span>'), 'L18: 预设导出按钮必须明确展示导出文字与图标');
-      assert.ok(!wbUiSrc.includes('id="tr_chat_attach"'), 'L16: 改卡页应已关闭上传文件按钮');
+      assert.ok(wbUiSrc.includes('id="tr_chat_attach" type="file" accept="image/*"') && wbUiSrc.includes('策划工作台仅支持上传图片'), 'L16: 策划页仅开放相册图片上传，拒绝非图片文件');
 
       // L19 实测：文件篮休眠联动气泡状态 + 重试不带休眠文件且更新气泡 + 发送按钮防手机失焦吞点击 + 发送/重试自动滚到底部不被rAF覆盖 + 弹窗失焦校准
       assert.ok(psUiSrc.includes('篮中已休眠·重试不带'), 'L19: 历史气泡必须显示与文件篮同步的休眠状态');
@@ -3726,6 +3726,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 
   // 3) 真实天数硬锁防 1 天速通 + 防每日1句打卡 + 允许同时攻略多位同事
   // 场景 A：对 P2(陆清霜) 单日狂刷 300 轮闲聊 + 表白 -> 单日增量只能为 +1，彻底堵死 1 天速通
+  probeApi.MKW_Personas.setBondRecord('P2', { chatTurns: 0, workTurns: 0, lastSeenTs: 0, activeDays: 0, dailyCounts: {}, countedDates: [], confessed: false, confessedTs: 0, knownPlayerName: '' });
   const p2BeforeDays = probeApi.MKW_Personas.getBondState('P2').activeDays;
   const sameDayTs = new Date('2026-11-01T12:00:00').getTime();
   for (let i = 0; i < 300; i++) {
@@ -3987,7 +3988,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 
   // 4) 换班首轮时间差微反应：10分钟前小橘改完预设 -> 切微姐首轮触发，第二轮微姐自己回复后自动不再触发，私聊不泄露
   probeApi.MKW_Personas.setEnabled(true);
-  probeApi.MKW_Personas.setActivePersona('preset', 'P1', '');
+  probeApi.MKW_Personas.setActivePersona('preset', 'P1', '', day0);
   const tenMinAgo = day0 - 10 * 60000;
   const blkTurn1 = probeApi.MKW_Personas.buildShiftRosterBlock({
     dept: 'preset',
@@ -3997,7 +3998,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
       { role: 'assistant', timestamp: tenMinAgo, speaker: { mode: 'persona', id: 'P3', name: '林小橘' }, _isPureChat: false, content: '改好15处' },
     ],
   });
-  assert.ok(blkTurn1.includes('刚刚换班动态（仅本轮首句参考）') && blkTurn1.includes('林小橘') && blkTurn1.includes('约 10 分钟前'), 'L54-9: 10分钟内换班首轮必须注入时间差交接提示');
+  assert.ok(blkTurn1.includes('刚交接班（仅本轮首句触发，下轮自动撤下）') && blkTurn1.includes('林小橘') && blkTurn1.includes('约 10 分钟前'), 'L54-9: 10分钟内换班首轮必须注入弹性交接班提示');
   assert.ok(blkTurn1.includes('沈知微(微姐)') && blkTurn1.includes('苏砚(苏编)') && blkTurn1.includes('林晚晴(晚晴)'), 'L54-10: 实时排班块必须含完整10人表以便玩家索要值班表');
 
   const blkTurn2 = probeApi.MKW_Personas.buildShiftRosterBlock({
@@ -4009,7 +4010,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
       { role: 'assistant', timestamp: day0, speaker: { mode: 'persona', id: 'P1', name: '沈知微' }, _isPureChat: true, content: '第一轮聊完了' },
     ],
   });
-  assert.ok(!blkTurn2.includes('刚刚换班动态'), 'L54-11: 第2轮继续聊时不得重复注入刚刚换班提示');
+  assert.ok(!blkTurn2.includes('刚交接班（仅本轮首句触发'), 'L54-11: 第2轮继续聊时不得重复注入刚交接班提示');
 
   const blkPureChatPrev = probeApi.MKW_Personas.buildShiftRosterBlock({
     dept: 'preset',
@@ -4019,7 +4020,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
       { role: 'assistant', timestamp: tenMinAgo, speaker: { mode: 'persona', id: 'P3', name: '林小橘' }, _isPureChat: true, content: '私聊秘密' },
     ],
   });
-  assert.ok(!blkPureChatPrev.includes('刚刚换班动态'), 'L54-12: 上一轮是他人的私下闲聊时绝不触发换班工作提示');
+  assert.ok(blkPureChatPrev.includes('绝不提及或猜测上一班的私聊内容') && !blkPureChatPrev.includes('处理完手头的活'), 'L54-12: 上一轮是他人的私下闲聊时只给纯交接过渡且严禁窥探私聊内容');
 
   // 5) v1.8.27 下拉框标注实时在岗状态(当班/下班/睡/休) + 纯闲聊跳过破限 + 三对话框接入极小时间戳
   const swHtml = probeApi.MKW_Personas.renderSwitcherSelectHtml('preset', '', 'test_sw', '', day0);
@@ -4131,7 +4132,22 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
     hardWorkRegex: /世界书|条目|角色卡|套皮|新建|修改|删除|重写|补丁|json|开场白|人设|导出|剧情|灵感|大纲|主线|支线|桥段|设定|构思|后续走向|人物关系|修罗场|帮我想|出主意|怎么写/i,
   });
   assert.equal(plotDec.mode, 'work', 'L57-3: 策划台聊剧情没灵感/帮我想想必须稳稳走工作模型与世界书');
-  assert.equal(plotDec.via, 'hard_rule', 'L57-4: 剧情灵感类需求应直接命中策划硬工作词');
+  assert.equal(plotDec.via, 'local_rule', 'L57-4: 剧情灵感类需求应走本地意图分流且无旧硬规则标签');
+  assert.ok(!String(plotDec.reason || '').includes('硬规则'), 'L57-4a: 诊断日志原因不得再出现硬规则字样');
+
+  const casualWithBasketDec = await probeApi.decideCasualOrWorkRoute({
+    cfg: cfg57,
+    moduleKey: 'preset',
+    userText: '这么久就交接班了啊',
+    hasNewImages: false,
+    hasAttachments: true,
+    hasCheckedItems: true,
+    hardWorkRegex: /预设|条目|世界书|正则|脚本|补丁|json|修改|新增|删除|套皮|导出|文件篮|排序|破限|提示词|模板|插件|排查|报错|冲突|不生效|没生效|正文|楼层|第\s*\d+\s*楼|文风|核对|对比|检查|重写|优化|禁用|启用|词库|人设|开场白|角色卡|工具|多格|漫画|变量|状态栏|帮我看|帮我查|帮我改|写一个|生成一个/i,
+  });
+  assert.equal(casualWithBasketDec.mode, 'casual', 'L57-4c: 文件篮常驻附件与勾选状态绝不能劫持纯闲聊');
+
+  const elInfo = probeApi.MKW_Personas.getDeptElasticShiftInfo('preset', new Date(2026, 11, 14, 0, 5, 0).getTime());
+  assert.ok(elInfo && elInfo.handoffOffsetMin >= -12 && elInfo.handoffOffsetMin <= 12, 'L57-4d: 弹性交接班偏移量必须在 [-12, +12] 分钟内');
 
   const diagDec = await probeApi.decideCasualOrWorkRoute({
     cfg: cfg57,

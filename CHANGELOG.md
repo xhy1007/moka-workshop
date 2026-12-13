@@ -1,5 +1,13 @@
 # 更新日志（CHANGELOG）
 
+## v1.9.8 (2026-12-13)
+
+### 七路全功能实测 P0/P1 全量修复与 CI 构建修复
+- **统筹工具 5 大拦截根治**：业务工具轮次剥离默认破限 `display_stream` 防止抢占提前结束；闲聊分流传入真实勾选计数并保护已开启的统筹工具路由；SSE `delta.tool_calls` 缺 `index` 按 `id`/活跃槽位归并、重复下发完整工具名防 `+=` 拼串、非 SSE 兜底放开 600 字符截断并解析 `tool_calls`；`inspect_regex_scripts` 补齐原生 `oai_settings` 回退。
+- **10 项 P0 阻断全量清零**：消除 `llmClient.js` / `contextCollector.js` / `presetAi.js` 全部 3 处残留 `<think>` 二次方 ReDoS；修复统筹室 `validateOperations()` 平铺解包错配；修复质检 `#mkw_ad_load_more_btn` 调用未定义 `renderChat(false)` 崩溃；`openSnapDB()` 补齐全部 4 张 ObjectStore；`storage.js` 与 `albumService.js` 全部 IndexedDB 事务补齐 `tx.onabort` 防死锁；修复图库 `showChar = false` 与 `chat` 缓存读取遗漏；茶水间隐私黑名单新增去分隔符归一化与 `github_pat_`/JWT/社交别名/医疗财务全拦截。
+- **质检、策划、选角、图库与三端核心 P1 修复**：补齐质检停止按钮 `#mkw_ad_stop`、子开关真实禁用与撤回刷新；修复变量编辑器数组标脏/类型损坏/单值根键/锁保护；`extensionBridge` 改安全深拷贝防 `DataCloneError`；修复角色卡 `name` 修改丢失、EJS 含 URL 字符串误杀、改卡详情弹窗权限绕过与 `bindChk` 闭包陈旧；修复选角中文性别 `` 与外文 `·` 人名误判、冷启动水合与搜索截断；修复更新器 `remoteVersion` 跳线、iOS 短屏 16px 权重、安全区钳位与 290px 窄窗悬浮球边界。
+- **开源仓库 CI 修复**：补齐根目录 `package.json`（`"type": "module"`）解决 GitHub Actions 自动发版 ES Module 报错，并将 `README.md` 协议统一为 `AGPL-3.0`。
+
 ## v1.9.7 (2026-12-13)
 
 ### 极端压测安全与稳定性加固

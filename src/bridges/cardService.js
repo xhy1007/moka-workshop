@@ -462,6 +462,7 @@ async function mergeWriteCharacterAttributes(avatar, patchPayload) {
  */
 async function restoreCharacterFromSnapshot(cardSnap) {
   if (!cardSnap || !cardSnap.avatar) return false;
+  const snapName = cardSnap.fields?.name ?? cardSnap.name;
   const dataPatch = {
     description: cardSnap.fields?.description ?? '',
     personality: cardSnap.fields?.personality ?? '',
@@ -476,17 +477,24 @@ async function restoreCharacterFromSnapshot(cardSnap) {
       regex_scripts: Array.isArray(cardSnap.regex_scripts) ? cardSnap.regex_scripts : [],
     },
   };
+  if (snapName !== undefined && String(snapName).trim() !== '') {
+    dataPatch.name = String(snapName);
+  }
   if (cardSnap.tavern_helper !== undefined && cardSnap.tavern_helper !== null) {
     dataPatch.extensions.tavern_helper = cardSnap.tavern_helper;
   }
-  await mergeWriteCharacterAttributes(cardSnap.avatar, {
+  const topPatch = {
     description: dataPatch.description,
     personality: dataPatch.personality,
     scenario: dataPatch.scenario,
     first_mes: dataPatch.first_mes,
     mes_example: dataPatch.mes_example,
     data: dataPatch,
-  });
+  };
+  if (dataPatch.name !== undefined) {
+    topPatch.name = dataPatch.name;
+  }
+  await mergeWriteCharacterAttributes(cardSnap.avatar, topPatch);
   return true;
 }
 
@@ -682,7 +690,9 @@ async function applyCardOperations(cardOps) {
 
   const patchPayload = { data: {} };
   if (touchedFields) {
+    const nextName = typeof nextFields.name === 'string' && nextFields.name.trim() !== '' ? nextFields.name : undefined;
     Object.assign(patchPayload, {
+      ...(nextName !== undefined ? { name: nextName } : {}),
       description: nextFields.description,
       personality: nextFields.personality,
       scenario: nextFields.scenario,
@@ -690,6 +700,7 @@ async function applyCardOperations(cardOps) {
       mes_example: nextFields.mes_example,
     });
     Object.assign(patchPayload.data, {
+      ...(nextName !== undefined ? { name: nextName } : {}),
       description: nextFields.description,
       personality: nextFields.personality,
       scenario: nextFields.scenario,

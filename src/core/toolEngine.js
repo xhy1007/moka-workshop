@@ -818,10 +818,21 @@ const MKW_PresetTools = (() => {
           try {
             const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
             const rawP = topWin?.TavernHelper?.getPreset?.('in_use');
-            const pRxRaw = [
+            let pRxRaw = [
               ...(Array.isArray(rawP?.extensions?.SPreset?.RegexBinding?.regexes) ? rawP.extensions.SPreset.RegexBinding.regexes : []),
               ...(Array.isArray(rawP?.extensions?.regex_scripts) ? rawP.extensions.regex_scripts : []),
             ];
+            if (pRxRaw.length === 0) {
+              const stCtx = typeof getSTContext === 'function'
+                ? getSTContext()
+                : (typeof topWin?.SillyTavern?.getContext === 'function' ? topWin.SillyTavern.getContext() : null);
+              const oai = topWin?.oai_settings || stCtx?.chatCompletionSettings || null;
+              const oaiRx = [
+                ...(Array.isArray(oai?.extensions?.SPreset?.RegexBinding?.regexes) ? oai.extensions.SPreset.RegexBinding.regexes : []),
+                ...(Array.isArray(oai?.extensions?.regex_scripts) ? oai.extensions.regex_scripts : []),
+              ];
+              if (oaiRx.length > 0) pRxRaw = oaiRx;
+            }
             out.presetRegexes = pRxRaw
               .filter((r) => !isSelfWorkshopAsset(r?.scriptName || r?.name, r?.id) && matchKw(r?.scriptName || r?.name, `${r?.findRegex || ''}\n${r?.replaceString || ''}`))
               .slice(0, 25)

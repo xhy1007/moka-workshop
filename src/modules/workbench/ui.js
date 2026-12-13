@@ -1139,7 +1139,10 @@ function ensureModalMounted() {
           <div class="tr-row">
             <button id="tr_act_diagnose" class="tr-btn xs warn" type="button" style="display:none;" title="只读扫描全局正则、卡内局部正则/脚本/变量及最近2楼原始输出，定位掉状态栏或爆代码原因">🩺 一键排雷</button>
             <div style="display:flex;gap:5px;align-items:center;margin-left:auto;">
-              <!-- 改卡专注世界书与角色卡本体，已关闭上传文件按钮 -->
+              <label class="tr-btn xs sec" title="从相册选择参考图片发给策划" style="cursor:pointer;padding:0 7px;height:28px;margin:0;display:inline-flex;align-items:center;justify-content:center;font-size:13px;">
+                🖼️
+                <input id="tr_chat_attach" type="file" accept="image/*" multiple style="display:none;" />
+              </label>
               <span id="tr_send_status" class="tr-muted" style="display:none;"></span>
               <button id="tr_stop_btn" class="tr-btn xs danger" type="button" style="display:none;">⏹ 停止</button>
               <button id="tr_send_btn" class="tr-btn sm" type="button">发送</button>
@@ -1516,7 +1519,7 @@ function ensureModalMounted() {
         </label>
         <label class="tr-chk"><input id="tr_wb_edit_enabled" type="checkbox" /> 启用该条目（取消勾选即禁用）</label>
         <label class="tr-label">条目正文（content）<span id="tr_wb_edit_chars" class="tr-muted" style="font-weight:400;"></span>
-          <textarea id="tr_wb_edit_content" class="tr-textarea" style="min-height:140px;max-height:42dvh;overflow-y:auto;line-height:1.5;"></textarea>
+          <textarea id="tr_wb_edit_content" class="tr-textarea" style="min-height:140px;max-height:42vh;max-height:42dvh;overflow-y:auto;line-height:1.5;"></textarea>
         </label>
         <div class="tr-muted" style="font-size:11px;">保存前会自动生成一条回滚快照（可在「运维」还原），并立即同步刷新列表与 AI 上下文。</div>
         <div class="tr-row" style="justify-content:flex-end;gap:6px;">
@@ -2123,11 +2126,15 @@ function bindModalEvents(modal) {
       if (!bd || !bd.classList.contains('open')) return;
       if (e.key === 'Escape') {
         if (e.isComposing || e.keyCode === 229) return;
-        const subMasks = Array.from(modal.querySelectorAll('.tr-sub-mask.open, .tr-about-pop.open, .tr-hd-more-pop.open, #tr_alb_lb_mask.open, #tr_alb_sheet_mask.open, #tr_alb_picker_mask.open'));
-        if (subMasks.length > 0) {
+        const subMasks = Array.from(modal.querySelectorAll('.tr-sub-mask.open, .tr-about-pop.open, .tr-hd-more-pop.open, #tr_ver_pop.open, .mkw-ve-modal.open, #tr_alb_lb_mask.open, #tr_alb_sheet_mask.open, #tr_alb_picker_mask.open'));
+        const visibleVeModals = Array.from(modal.querySelectorAll('.mkw-ve-modal')).filter((el) => !el.classList.contains('open') && el.style.display && el.style.display !== 'none');
+        const closeTargets = [...subMasks, ...visibleVeModals];
+        if (closeTargets.length > 0) {
           e.preventDefault();
           e.stopPropagation();
-          subMasks[subMasks.length - 1].classList.remove('open');
+          const topTarget = closeTargets[closeTargets.length - 1];
+          topTarget.classList.remove('open');
+          if (topTarget.classList.contains('mkw-ve-modal')) topTarget.style.display = 'none';
           return;
         }
         e.preventDefault();
@@ -2192,10 +2199,10 @@ function bindModalEvents(modal) {
       const logLines = hasNew && Array.isArray(info.changelog) && info.changelog.length
         ? info.changelog.map((x) => `· ${esc(String(x))}`).join('<br/>')
         : (hasNew
-          ? '· 检测到新版本，点击「立即更新」后经 SHA-256 与语法校验通过才替换，失败自动回退旧版。'
+          ? '· 检测到新版本，点击「确认更新」后经 SHA-256 与语法校验通过才替换，失败自动回退旧版。'
           : (info && !info.ok && info.error
-            ? `上次检测未连上镜像（${esc(info.error)}），可点「检查更新」重试或前往仓库下载。`
-            : '启动时仅静默比对版本号，绝不私自覆盖本地脚本，必须手动点击才会更新。'));
+            ? `上次检测未连上镜像（${esc(info.error)}），可点「检查更新」重试或点「下载更新」手动导入。`
+            : '启动时仅静默比对版本号，绝不私自覆盖本地脚本，必须手动确认才会更新。'));
       const progHtml = (updating || verDoneNeedsReload) ? `
         <div class="tr-ver-prog">
           <div class="tr-ver-prog-bar"><div class="tr-ver-prog-fill" style="width:${verProgPct}%;"></div></div>
@@ -2204,16 +2211,16 @@ function bindModalEvents(modal) {
       const btnsHtml = verDoneNeedsReload
         ? `<div class="tr-ver-btn-grid">
              <button id="tr_ver_reload_btn" class="tr-btn xs pri" type="button">立即刷新生效</button>
-             <button id="tr_ver_dl_btn" class="tr-btn xs sec" type="button">下载新包</button>
+             <button id="tr_ver_dl_btn" class="tr-btn xs sec" type="button">下载更新</button>
            </div>`
         : (hasNew
           ? `<div class="tr-ver-btn-grid">
-               <button id="tr_ver_do_upd_btn" class="tr-btn xs pri" type="button" ${updating ? 'disabled' : ''}>${updating ? '校验中...' : '立即更新'}</button>
-               <button id="tr_ver_dl_btn" class="tr-btn xs sec" type="button">下载新包</button>
+               <button id="tr_ver_do_upd_btn" class="tr-btn xs pri" type="button" ${updating ? 'disabled' : ''}>${updating ? '校验中...' : '确认更新'}</button>
+               <button id="tr_ver_dl_btn" class="tr-btn xs sec" type="button">下载更新</button>
              </div>`
           : `<div class="tr-ver-btn-grid">
                <button id="tr_ver_chk_btn" class="tr-btn xs sec" type="button">检查更新</button>
-               <button id="tr_ver_repo_btn" class="tr-btn xs sec" type="button">开源仓库</button>
+               <button id="tr_ver_dl_btn" class="tr-btn xs sec" type="button">下载更新</button>
              </div>`);
 
       verPopBody.innerHTML = `
@@ -2227,6 +2234,11 @@ function bindModalEvents(modal) {
 
       verPopBody.querySelector('#tr_ver_do_upd_btn')?.addEventListener('click', async () => {
         if (typeof MKW_Updater === 'undefined' || MKW_Updater.isUpdating()) return;
+        const okConfirm = typeof window.confirm === 'function'
+          ? window.confirm(`确认将幕后工坊从 v${EXT_VERSION} 更新至 v${info.remoteVersion}？
+（下载后经 SHA-256 与语法校验通过才替换，失败自动保留旧版）`)
+          : true;
+        if (!okConfirm) return;
         verDoneNeedsReload = false;
         verProgPct = 15;
         verProgMsg = '准备下载新版到暂存区...';
@@ -2254,14 +2266,24 @@ function bindModalEvents(modal) {
         try { getTopWin().location.reload(); } catch { location.reload(); }
       });
 
-      verPopBody.querySelector('#tr_ver_dl_btn')?.addEventListener('click', () => {
-        const url = (info && info.releaseUrl) || (typeof MKW_Updater !== 'undefined' ? MKW_Updater.RELEASES_URL : 'https://github.com/xhy1007/moka-workshop/releases/latest');
-        try { getTopWin().open(url, '_blank', 'noopener'); } catch { window.open(url, '_blank', 'noopener'); }
-      });
-
-      verPopBody.querySelector('#tr_ver_repo_btn')?.addEventListener('click', () => {
-        const url = typeof MKW_Updater !== 'undefined' ? MKW_Updater.REPO_URL : 'https://github.com/xhy1007/moka-workshop';
-        try { getTopWin().open(url, '_blank', 'noopener'); } catch { window.open(url, '_blank', 'noopener'); }
+      verPopBody.querySelector('#tr_ver_dl_btn')?.addEventListener('click', async (ev) => {
+        const btn = ev.currentTarget;
+        if (btn) { btn.disabled = true; btn.textContent = '下载中...'; }
+        try {
+          if (typeof MKW_Updater !== 'undefined' && typeof MKW_Updater.downloadLatestJsonPackage === 'function') {
+            const res = await MKW_Updater.downloadLatestJsonPackage(info);
+            if (res.ok) {
+              showToast(`已下载 ${res.filename}，可在酒馆助手手动导入`);
+            } else {
+              showToast(res.error || '下载失败，请稍后重试', true);
+            }
+          } else {
+            const url = (info && info.releaseUrl) || 'https://github.com/xhy1007/moka-workshop/releases/latest';
+            try { getTopWin().open(url, '_blank', 'noopener'); } catch { window.open(url, '_blank', 'noopener'); }
+          }
+        } finally {
+          if (btn) { btn.disabled = false; btn.textContent = '下载更新'; }
+        }
       });
 
       verPopBody.querySelector('#tr_ver_chk_btn')?.addEventListener('click', async (ev) => {
@@ -2270,15 +2292,15 @@ function bindModalEvents(modal) {
         if (typeof MKW_Updater !== 'undefined') {
           const r = await MKW_Updater.checkForUpdate({ force: true, timeoutMs: 5500 });
           if (r.ok) {
-            showToast(r.hasUpdate ? `发现新版本 v${r.remoteVersion}` : `当前 v${EXT_VERSION} 已是最新版本`);
+            showToast(r.hasUpdate ? `发现新版本 v${r.remoteVersion}，请点击「确认更新」` : `当前 v${EXT_VERSION} 已是最新版本`);
           } else {
-            showToast('暂时无法连上更新源，请稍后重试或访问仓库', true);
+            showToast('暂时无法连上更新源，可点「下载更新」手动获取', true);
           }
         }
         renderVerPopoverBody();
       });
     } else {
-      const entries = typeof getEntryPrefs === 'function' ? getEntryPrefs() : { wand: true, input: false, orb: false };
+      const entries = typeof getEntryPrefs === 'function' ? getEntryPrefs() : { wand: true, orb: false };
       verPopBody.innerHTML = `
         <div class="tr-entry-list">
           <div class="tr-entry-row" data-ekey="wand" role="button" tabindex="0">
@@ -2288,17 +2310,10 @@ function bindModalEvents(modal) {
             </div>
             <div class="tr-entry-sw ${entries.wand ? 'on' : ''}"></div>
           </div>
-          <div class="tr-entry-row" data-ekey="input" role="button" tabindex="0">
-            <div>
-              <div class="tr-entry-name">聊天输入框旁</div>
-              <div class="tr-entry-desc">输入栏左侧常驻快捷图标</div>
-            </div>
-            <div class="tr-entry-sw ${entries.input ? 'on' : ''}"></div>
-          </div>
           <div class="tr-entry-row" data-ekey="orb" role="button" tabindex="0">
             <div>
-              <div class="tr-entry-name">贴边半球悬浮球</div>
-              <div class="tr-entry-desc">可拖动，松手贴边收成半球</div>
+              <div class="tr-entry-name">松烟竖耳悬浮签</div>
+              <div class="tr-entry-desc">单点呼出，拖动可换侧或调高度</div>
             </div>
             <div class="tr-entry-sw ${entries.orb ? 'on' : ''}"></div>
           </div>
@@ -2308,7 +2323,7 @@ function bindModalEvents(modal) {
       verPopBody.querySelectorAll('.tr-entry-row').forEach((row) => {
         row.addEventListener('click', () => {
           const key = row.getAttribute('data-ekey');
-          const cur = typeof getEntryPrefs === 'function' ? getEntryPrefs() : { wand: true, input: false, orb: false };
+          const cur = typeof getEntryPrefs === 'function' ? getEntryPrefs() : { wand: true, orb: false };
           const res = typeof setEntryPref === 'function' ? setEntryPref(key, !cur[key]) : { ok: false, reason: '入口控制未就绪' };
           if (!res.ok) {
             const g = verPopBody.querySelector('#tr_entry_guard');
@@ -2610,17 +2625,20 @@ function bindModalEvents(modal) {
     }
   });
 
-  const bindChk = (sel, pathObj, key) => {
+  const bindChk = (sel, key) => {
     modal.querySelector(sel)?.addEventListener('change', (e) => {
-      pathObj[key] = e.target.checked;
+      const latestCfg = typeof loadConfig === 'function' ? loadConfig() : cfg;
+      if (!latestCfg.context || typeof latestCfg.context !== 'object') latestCfg.context = {};
+      latestCfg.context[key] = e.target.checked;
+      cfg = latestCfg;
       saveConfig(cfg);
       renderFloorPreview(modal);
     });
   };
-  bindChk('#tr_inc_char', cfg.context, 'includeCharCard');
-  bindChk('#tr_inc_books', cfg.context, 'includeSourceBooks');
-  bindChk('#tr_skip_greet', cfg.context, 'skipGreeting');
-  bindChk('#tr_clean_chat', cfg.context, 'cleanText');
+  bindChk('#tr_inc_char', 'includeCharCard');
+  bindChk('#tr_inc_books', 'includeSourceBooks');
+  bindChk('#tr_skip_greet', 'skipGreeting');
+  bindChk('#tr_clean_chat', 'cleanText');
 
   (() => {
     const stripEl = modal.querySelector('#tr_custom_strip_tags');
@@ -2805,6 +2823,9 @@ function bindModalEvents(modal) {
     await refreshChatHeaderBadges(modal);
     await renderExpertEnvScan(modal, true);
   });
+  modal.querySelector('#tr_exp_scan_env_btn')?.addEventListener('click', async () => {
+    await renderExpertEnvScan(modal, true);
+  });
   bindTaopiWizardEvents(modal);
 
     modal._openInAppPrompt = (title, defaultVal, placeholder, onSubmit) => {
@@ -2925,27 +2946,7 @@ function bindModalEvents(modal) {
           showToast(`读取图片失败：${name}`, true);
         }
       } else {
-        const warnCap = typeof ATT_WARN_TOKENS === 'number' ? ATT_WARN_TOKENS : 350000;
-        const hardCap = typeof ATT_HARD_MAX_TOKENS === 'number' ? ATT_HARD_MAX_TOKENS : 850000;
-        if (file.size > 10 * 1024 * 1024) {
-          showToast(`文件「${name}」超过 10MB 读取保护上限，已跳过`, true);
-          continue;
-        }
-        try {
-          const text = await file.text();
-          const toks = typeof estimateAttachmentTokens === 'function' ? estimateAttachmentTokens(text) : Math.ceil(text.length / 3);
-          const tokStr = toks >= 1000 ? `${(toks / 1000).toFixed(1)}k` : `${toks}`;
-          if (toks > hardCap) {
-            showToast(`文件「${name}」预估约 ${tokStr} tokens，超过 85万 安全上限（会撑爆 1M 窗口），已跳过`, true);
-            continue;
-          }
-          if (toks > warnCap) {
-            showToast(`提示：文件「${name}」较大（预估约 ${tokStr} tokens），后续多轮会按 80万 预算自动保活`);
-          }
-          pendingAttachments.push({ name, kind: 'text', text, tokens: toks, muted: false, kbStr: `${tokStr} tok` });
-        } catch {
-          showToast(`读取文本附件失败：${name}`, true);
-        }
+        showToast('策划工作台仅支持上传图片，上传文件请前往统筹页', true);
       }
     }
     renderAttachmentBar(modal);
@@ -3721,9 +3722,14 @@ function bindModalEvents(modal) {
     if (!pendingReview) return;
     const chosen = pendingReview.ops.filter((o) => o._checked);
     if (chosen.length === 0) return showToast('请至少勾选一条改动', true);
+    const activePaneNow = modal?.querySelector?.('.tr-pane.active')?.getAttribute('data-pane') || '';
+    const isCardModMode = activePaneNow === 'chat' || (activePaneNow === '' && cfg?.workMode === 'card_mod');
     const wbOps = chosen.filter((o) => !o._isCardOp && !o._isGlobalOp);
-    const cardOps = chosen.filter((o) => o._isCardOp);
-    const globalOps = chosen.filter((o) => o._isGlobalOp);
+    const cardOps = chosen.filter((o) => o._isCardOp && (!isCardModMode || String(o?.target || '').toLowerCase() === 'field'));
+    const globalOps = isCardModMode ? [] : chosen.filter((o) => o._isGlobalOp);
+    if (wbOps.length === 0 && cardOps.length === 0 && globalOps.length === 0) {
+      return showToast('当前模式下不允许写入局部/全局正则或脚本，无有效可应用改动', true);
+    }
     const btn = modal.querySelector('#tr_review_apply');
     btn.disabled = true;
     try {
@@ -4653,9 +4659,11 @@ function renderChatLog(modal) {
       if (!item?.parsedOps) return;
       const targetBook = item.targetBook || getDefaultTargetBookName(cfg.ui.targetBookOverride);
       const std = getActiveStandard(cfg);
+      const activePaneNow = modal?.querySelector?.('.tr-pane.active')?.getAttribute('data-pane') || '';
+      const isCardModMode = activePaneNow === 'chat' || (activePaneNow === '' && cfg?.workMode === 'card_mod');
       const rawWb = Array.isArray(item.parsedOps.operations) ? item.parsedOps.operations : [];
-      const rawCard = Array.isArray(item.parsedOps.cardOperations) ? item.parsedOps.cardOperations : [];
-      const rawGlobal = Array.isArray(item.parsedOps.globalOperations) ? item.parsedOps.globalOperations : [];
+      const rawCard = (Array.isArray(item.parsedOps.cardOperations) ? item.parsedOps.cardOperations : []).filter((op) => !isCardModMode || String(op?.target || '').toLowerCase() === 'field');
+      const rawGlobal = isCardModMode ? [] : (Array.isArray(item.parsedOps.globalOperations) ? item.parsedOps.globalOperations : []);
       const chatRules = { ...(std.rules || {}), warnNonHumanTags: false, enforceTraitMatch: false };
       const validatedWb = rawWb.length > 0 ? await validateOperations(rawWb, targetBook, chatRules) : [];
       const validatedCard = rawCard.length > 0 ? validateCardOperations(rawCard) : [];
@@ -4956,7 +4964,8 @@ async function runChatTurn(modal, userText, opts = {}) {
           cfg,
           moduleKey: 'card_mod',
           userText: String(userText || ''),
-          hasAttachments: Array.isArray(pendingAttachments) && pendingAttachments.length > 0,
+          hasNewImages: Array.isArray(pendingAttachments) && pendingAttachments.some((a) => a && a.kind === 'image'),
+          hasAttachments: false,
           hasCheckedItems: false,
           lastAssistantMsg: lastWbAi,
           hardWorkRegex: /世界书|条目|角色卡|套皮|新建|修改|删除|重写|补丁|json|开场白|人设|导出|剧情|灵感|大纲|主线|支线|桥段|设定|构思|后续走向|人物关系|修罗场|帮我想|出主意|怎么写/i,
@@ -5470,22 +5479,39 @@ function renderReviewList(modal) {
     const warns = op._warnings.map((w) => `<span class="tr-pill warn">⚠️ ${esc(w)}</span>`).join(' ');
     let bodyHtml = '';
     if (op.action === 'patch') {
-      bodyHtml = (op.patches || []).map((p) => `
-        <div class="tr-diff-del">- ${esc(p.find)}</div>
-        <div class="tr-diff-add">+ ${esc(p.replace)}</div>
-      `).join('');
+      bodyHtml = (op.patches || []).map((p) => {
+        const parts = [];
+        if (typeof p.prepend === 'string' && p.prepend.length > 0) {
+          parts.push(`<div class="tr-diff-add">+ [头部插入] ${esc(p.prepend)}</div>`);
+        }
+        if (typeof p.find === 'string' && p.find.length > 0) {
+          parts.push(`<div class="tr-diff-del">- ${esc(p.find)}</div>`);
+          parts.push(`<div class="tr-diff-add">+ ${esc(p.replace ?? '')}</div>`);
+        }
+        if (typeof p.append === 'string' && p.append.length > 0) {
+          parts.push(`<div class="tr-diff-add">+ [末尾追加] ${esc(p.append)}</div>`);
+        }
+        return parts.join('');
+      }).join('');
     } else if (op.action !== 'delete') {
-      const previewTxt = op._isCardOp
-        ? (op.target === 'regex' ? `findRegex: ${op.findRegex || ''}\nreplaceString:\n${op.replaceString || ''}` : (op.content || ''))
+      const previewTxt = (op._isCardOp || op._isGlobalOp)
+        ? ((op.target === 'regex' || op.target === 'global_regex')
+          ? `findRegex: ${op.findRegex || ''}\nreplaceString:\n${op.replaceString || ''}`
+          : (op.content || ''))
         : (op.content || '');
       bodyHtml = `<pre class="tr-pre">${esc(previewTxt)}</pre>`;
     }
     const cardTargetLabel = op.target === 'regex'
       ? `角色正则 · ${op.scriptName || '未命名'}`
       : (op.target === 'script' ? `角色脚本 · ${op.name || '未命名'}` : `角色卡字段 · ${op.field || ''}`);
-    const titleSpan = op._isCardOp
-      ? `<span>🧩 ${esc(cardTargetLabel)}</span>`
-      : `<span>《${esc(op.book)}》 · ${esc(op.comment || `uid:${op.uid ?? '新'}`)}</span>`;
+    const globalTargetLabel = op.target === 'global_regex'
+      ? `全局正则 · ${op.scriptName || op.name || op.id || '未命名'}`
+      : `全局脚本 · ${op.name || op.scriptName || op.id || '未命名'}`;
+    const titleSpan = op._isGlobalOp
+      ? `<span>🌐 ${esc(globalTargetLabel)}</span>`
+      : (op._isCardOp
+        ? `<span>🧩 ${esc(cardTargetLabel)}</span>`
+        : `<span>《${esc(op.book)}》 · ${esc(op.comment || `uid:${op.uid ?? '新'}`)}</span>`);
     return `
       <div class="tr-op-card">
         <div class="tr-row">
@@ -6925,12 +6951,15 @@ async function runTaopiOneClickGenerate(modal) {
       context: {
         ...cfg.context,
         includeCharCard: true,
-        includeWorldbooks: true,
+        includeSourceBooks: true,
         worldbookSelections: { [boundBook]: { all: true, uids: [] } },
         filterPluginDataEntries: true,
         floorMode: 'none',
+      },
+      knowledge: {
+        ...(cfg.knowledge || {}),
         useModelKnowledge: true,
-        useLiveAtlas: true,
+        useAtlasLive: true,
         useLocalKb: true,
       },
       ui: { ...cfg.ui, targetBookOverride: targetBook },

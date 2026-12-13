@@ -43,15 +43,44 @@ const MKW_AutoDiagPill = (function () {
     }
   }
 
+  function getSafeTopInset() {
+    try {
+      const win = getHostWin();
+      const doc = getHostDoc();
+      if (!doc?.body) return 0;
+      const probe = doc.createElement('div');
+      probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:env(safe-area-inset-top, 0px);padding-top:constant(safe-area-inset-top);visibility:hidden;pointer-events:none;';
+      doc.body.appendChild(probe);
+      const cs = win.getComputedStyle ? win.getComputedStyle(probe) : null;
+      const h = (parseFloat(cs?.height) || 0) || (parseFloat(cs?.paddingTop) || 0);
+      probe.remove();
+      return Number.isFinite(h) && h > 0 ? Math.ceil(h) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function formatSafeTopCss(topPx) {
+    const px = Math.round(Number(topPx) || 8);
+    return `max(${px}px, calc(8px + env(safe-area-inset-top, 0px)))`;
+  }
+
+  function parseTopPx(styleTop) {
+    const s = String(styleTop || '');
+    const m = s.match(/(-?\d+(?:\.\d+)?)px/);
+    return m ? parseFloat(m[1]) : parseFloat(s);
+  }
+
   function savePos(left, top, pillW, pillH) {
     try {
       const win = getHostWin();
       const vw = Number(win.innerWidth) || 390;
       const vh = Number(win.innerHeight) || 844;
+      const minTop = Math.max(8, getSafeTopInset() + 8);
       const maxX = Math.max(1, vw - pillW - 16);
-      const maxY = Math.max(1, vh - pillH - 16);
+      const maxY = Math.max(1, vh - pillH - minTop - 8);
       const xRatio = Math.max(0, Math.min(1, (left - 8) / maxX));
-      const yRatio = Math.max(0, Math.min(1, (top - 8) / maxY));
+      const yRatio = Math.max(0, Math.min(1, (top - minTop) / maxY));
       localStorage.setItem(POS_KEY, JSON.stringify({
         xRatio: Number(xRatio.toFixed(4)),
         yRatio: Number(yRatio.toFixed(4)),
@@ -69,27 +98,29 @@ const MKW_AutoDiagPill = (function () {
 
   function getDefaultTop() {
     const doc = getHostDoc();
+    const safeTop = getSafeTopInset();
     try {
       const topBar = doc?.getElementById('top-settings-holder') || doc?.getElementById('top-bar');
       if (topBar && typeof topBar.getBoundingClientRect === 'function') {
         const r = topBar.getBoundingClientRect();
         if (r && r.bottom > 0 && r.bottom < 160) {
-          return Math.round(r.bottom + 8);
+          return Math.max(safeTop + 8, Math.round(r.bottom + 8));
         }
       }
     } catch {}
-    return 54;
+    return Math.max(54, safeTop + 12);
   }
 
   function clampCoords(left, top, pillW, pillH) {
     const win = getHostWin();
     const vw = Number(win.innerWidth) || 390;
     const vh = Number(win.innerHeight) || 844;
+    const minTop = Math.max(8, getSafeTopInset() + 8);
     const maxL = Math.max(8, vw - pillW - 8);
-    const maxT = Math.max(8, vh - pillH - 8);
+    const maxT = Math.max(minTop, vh - pillH - 8);
     return {
       left: Math.round(Math.max(8, Math.min(maxL, left))),
-      top: Math.round(Math.max(8, Math.min(maxT, top)))
+      top: Math.round(Math.max(minTop, Math.min(maxT, top)))
     };
   }
 
@@ -106,17 +137,18 @@ const MKW_AutoDiagPill = (function () {
     let targetLeft;
     let targetTop;
     if (saved) {
+      const minTop = Math.max(8, getSafeTopInset() + 8);
       const maxX = Math.max(0, vw - pillW - 16);
-      const maxY = Math.max(0, vh - pillH - 16);
+      const maxY = Math.max(0, vh - pillH - minTop - 8);
       targetLeft = 8 + saved.xRatio * maxX;
-      targetTop = 8 + saved.yRatio * maxY;
+      targetTop = minTop + saved.yRatio * maxY;
     } else {
       targetLeft = Math.round((vw - pillW) / 2);
       targetTop = getDefaultTop();
     }
     const clamped = clampCoords(targetLeft, targetTop, pillW, pillH);
     pill.style.left = `${clamped.left}px`;
-    pill.style.top = `${clamped.top}px`;
+    pill.style.top = formatSafeTopCss(clamped.top);
   }
 
   function ensurePillMounted() {
@@ -170,7 +202,7 @@ const MKW_AutoDiagPill = (function () {
           const pw = (r && r.width > 20) ? r.width : 156;
           const ph = (r && r.height > 16) ? r.height : 32;
           const curL = parseFloat(pill.style.left) || (r?.left ?? 8);
-          const curT = parseFloat(pill.style.top) || (r?.top ?? 54);
+          const curT = parseTopPx(pill.style.top) || (r?.top ?? 54);
           savePos(curL, curT, pw, ph);
         }
       }
@@ -186,7 +218,7 @@ const MKW_AutoDiagPill = (function () {
         startY = Number(e.clientY) || 0;
         const r = typeof pill.getBoundingClientRect === 'function' ? pill.getBoundingClientRect() : null;
         origLeft = parseFloat(pill.style.left) || (r?.left ?? 8);
-        origTop = parseFloat(pill.style.top) || (r?.top ?? 54);
+        origTop = parseTopPx(pill.style.top) || (r?.top ?? 54);
         dragging = false;
         clearLp();
         lpTimer = setTimeout(() => {
@@ -214,7 +246,7 @@ const MKW_AutoDiagPill = (function () {
         const ph = (r && r.height > 16) ? r.height : 32;
         const next = clampCoords(origLeft + dx, origTop + dy, pw, ph);
         pill.style.left = `${next.left}px`;
-        pill.style.top = `${next.top}px`;
+        pill.style.top = formatSafeTopCss(next.top);
       });
 
       mainEl.addEventListener('pointerup', () => endDrag(true));

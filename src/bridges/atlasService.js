@@ -116,8 +116,8 @@ function extractAtlasTraits(content) {
     if (g.includes('女')) mask |= TRAIT_GENDER_FEMALE;
     if (g.includes('男')) mask |= TRAIT_GENDER_MALE;
   } else {
-    if (/\b1girl\b|(?:性别|生理性别)[：:\s]*女|\b(?:少女|御姐|萝莉|女性)\b/.test(s)) mask |= TRAIT_GENDER_FEMALE;
-    if (/\b1boy\b|(?:性别|生理性别)[：:\s]*男|\b(?:少年|青年|大叔|男性)\b/.test(s)) mask |= TRAIT_GENDER_MALE;
+    if (/\b1girl\b|(?:性别|生理性别)[：:\s]*女|少女|御姐|萝莉|女性/.test(s)) mask |= TRAIT_GENDER_FEMALE;
+    if (/\b1boy\b|(?:性别|生理性别)[：:\s]*男|少年|青年|大叔|男性/.test(s)) mask |= TRAIT_GENDER_MALE;
   }
 
   // 2. 提取外貌 tag 与身材 tag（避开服装 tag 中的假猫耳发箍等干扰）
@@ -166,9 +166,11 @@ function extractAtlasTraits(content) {
   return mask;
 }
 
+const SKIN_DOT_SUFFIX_RE = /·\s*(?:.*(?:服装|演出服|演唱会|泳装|泳衣|比基尼|礼服|晚礼服|皮肤|换装|常服|便服|校服|制服|水手服|女仆|兔女郎|旗袍|和服|浴衣|花嫁|婚纱|睡衣|巫女|修女|偶像|圣诞|万圣|新春|春节|新年|夏日|夏装|冬装|舞会|盛装|限定|异格|形态|版本|ver\.?|alter|swimsuit|bikini|dress|costume|skin|maid|bunny|bride|kimono|yukata))/i;
+
 function isSkinVariantItem(name, content = '', sec = []) {
   const n = String(name || '');
-  if (/[（(][^）)]+[）)]|·/.test(n)) return true;
+  if (/[（(][^）)]+[）)]/.test(n) || SKIN_DOT_SUFFIX_RE.test(n)) return true;
   if (/alternate_costume/i.test(String(content || ''))) return true;
   if (Array.isArray(sec) && sec.some((x) => /服装|演出服|演唱会|泳装|礼服|皮肤|换装/.test(String(x || '')))) return true;
   return false;
@@ -368,13 +370,14 @@ async function verifyCtagInAtlas(rawCtag) {
   return { checked: true, verified: false, suggestions };
 }
 
-async function getLocalKbSummary() {
+async function getLocalKbSummary(opts = {}) {
+  const hydrate = Boolean(opts && opts.hydrate);
   // 性能优化：仅展示状态栏时绝不反序列化几十 MB 完整离线图鉴库，优先 0.1ms 读取 300B 轻量元数据快照
-  if (!cachedLocalKb && typeof loadExternalKbMetaFast === 'function') {
+  if (!hydrate && !cachedLocalKb && typeof loadExternalKbMetaFast === 'function') {
     const fastMeta = loadExternalKbMetaFast();
-    if (fastMeta) {
+    if (fastMeta && fastMeta.loaded && Number(fastMeta.count || 0) > 0) {
       return {
-        loaded: Boolean(fastMeta.loaded),
+        loaded: true,
         isCloud: Boolean(fastMeta.isCloud),
         hasTraits: Number(fastMeta.schemaVersion || 0) >= KB_SCHEMA_VERSION || Boolean(fastMeta.hasTraits),
         version: String(fastMeta.version || ''),
@@ -385,7 +388,7 @@ async function getLocalKbSummary() {
     }
   }
   // 性能优化：若 localStorage 尚无轻量 meta，切页时绝不反序列化几十 MB 主库，改用 <1ms 的 IDB count 探测存在性
-  if (!cachedLocalKb && typeof hasExternalKbFast === 'function') {
+  if (!hydrate && !cachedLocalKb && typeof hasExternalKbFast === 'function') {
     const exists = await hasExternalKbFast().catch(() => false);
     if (exists) {
       return {
@@ -669,24 +672,35 @@ async function searchLocalKb(query, limit = 25) {
   const tokens = rawQ.split(/[\s,，、/]+/).filter(Boolean);
   if (tokens.length === 0) return [];
 
-  const scored = [];
+  const exactMatches = [];
+  const partialMatches = [];
+  const maxPartial = Math.max(limit * 6, 120);
   const items = cachedLocalKb.items;
   const maxScan = Math.min(items.length, 250000);
   for (let i = 0; i < maxScan; i++) {
     const item = items[i];
-    let score = 0;
-    if (item.ctag === rawQ || item.name.toLowerCase() === rawQ) score += 100;
+    if (!item) continue;
+    const isExact = item.ctag === rawQ || String(item.name || '').toLowerCase() === rawQ;
+    if (!isExact && partialMatches.length >= maxPartial) continue;
+    let score = isExact ? 100 : 0;
+    const searchStr = String(item.search || '');
     for (const t of tokens) {
-      if (item.search.includes(t)) score += 10;
+      if (searchStr.includes(t)) score += 10;
     }
-    if (score > 0) {
-      scored.push({ score, item });
-      if (scored.length >= limit * 6 && score < 100) break;
+    if (isExact) {
+      exactMatches.push({ score, item });
+      if (exactMatches.length >= limit) break;
+    } else if (score > 0) {
+      partialMatches.push({ score, item });
     }
   }
-  scored.sort((a, b) => b.score - a.score);
+  exactMatches.sort((a, b) => b.score - a.score);
+  partialMatches.sort((a, b) => b.score - a.score);
+  const scored = exactMatches.length >= limit
+    ? exactMatches.slice(0, limit)
+    : exactMatches.concat(partialMatches).slice(0, limit);
   const workNames = cachedLocalKb.workNames || {};
-  return scored.slice(0, limit).map(({ item }) => ({
+  return scored.map(({ item }) => ({
     source: '外挂知识库(本地)',
     name: item.name,
     ctag: item.ctag,
@@ -807,7 +821,8 @@ async function searchLocalKbByTraits(reqMask, opts = {}) {
   const seenBase = new Set();
   for (let i = 0; i < matched.length && out.length < limit; i++) {
     const it = matched[i].item;
-    const baseKey = String(it.ctag || '').replace(/_\([^)]+\)$/, '') + '::' + String(it.name || '').replace(/[（(][^）)]+[）)]|·.*$/, '').trim();
+    const baseName = String(it.name || '').replace(/[（(][^）)]+[）)]/g, '').replace(SKIN_DOT_SUFFIX_RE, '').trim();
+    const baseKey = String(it.ctag || '').replace(/_\([^)]+\)$/, '') + '::' + baseName;
     if (seenBase.has(baseKey)) continue;
     seenBase.add(baseKey);
     out.push({
@@ -834,7 +849,7 @@ async function collectKnowledgeContext(cfg, opts = {}) {
   if (kCfg.useModelKnowledge !== false) sourcesEnabled.push('模型自带知识库');
 
   const liveStatus = kCfg.useAtlasLive !== false ? getLiveAtlasStatus() : { available: false };
-  const localKb = kCfg.useLocalKb !== false ? await getLocalKbSummary() : { loaded: false };
+  const localKb = kCfg.useLocalKb !== false ? await getLocalKbSummary({ hydrate: true }) : { loaded: false };
 
   if (liveStatus.available) {
     sourcesEnabled.push(`同人图鉴在线联动 v${liveStatus.version || '?'}（${liveStatus.stats?.chars ? `${liveStatus.stats.chars.toLocaleString()}人` : '已就绪'}）`);

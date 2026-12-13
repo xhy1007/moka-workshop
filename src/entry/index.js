@@ -12,6 +12,7 @@ let updateCheckTimer = null;
 let orbAutoDockTimer = null;
 let orbResizeCleanup = null;
 let sealDelayTimer = null;
+let sealIdleId = null;
 let firstWatchTimer = null;
 let obsTimeoutTimer = null;
 let lastWatchedAvatar = '';
@@ -47,21 +48,20 @@ function getEntryPrefs() {
   const raw = (cfg && cfg.ui && cfg.ui.entries && typeof cfg.ui.entries === 'object') ? cfg.ui.entries : {};
   const prefs = {
     wand: raw.wand !== undefined ? Boolean(raw.wand) : true,
-    input: raw.input !== undefined ? Boolean(raw.input) : false,
     orb: raw.orb !== undefined ? Boolean(raw.orb) : false,
   };
-  if (!prefs.wand && !prefs.input && !prefs.orb) {
+  if (!prefs.wand && !prefs.orb) {
     prefs.wand = true;
   }
   return prefs;
 }
 
 function setEntryPref(key, enabled) {
-  if (!['wand', 'input', 'orb'].includes(key)) return { ok: false, reason: '未知入口项' };
+  if (!['wand', 'orb'].includes(key)) return { ok: false, reason: '未知入口项' };
   const cur = getEntryPrefs();
   const nextVal = Boolean(enabled);
   const next = { ...cur, [key]: nextVal };
-  if (!next.wand && !next.input && !next.orb) {
+  if (!next.wand && !next.orb) {
     return { ok: false, reason: '至少保留 1 个入口，防止关闭后无法呼出幕后工坊' };
   }
   if (!cfg.ui || typeof cfg.ui !== 'object') cfg.ui = {};
@@ -108,9 +108,12 @@ function scheduleCardSwitchSeal(emitSwitchEvent = true) {
     const bd = getTopWin().document.getElementById(BACKDROP_ID);
     const isModalOpen = Boolean(md && bd && bd.classList.contains('open'));
     if (isModalOpen) {
-      const ric = getTopWin()?.requestIdleCallback;
-      const runSeal = () => { if (disposed) return; try { autoSealOriginBackupIfNeeded(md); } catch {} };
-      if (typeof ric === 'function') ric(runSeal, { timeout: 3500 });
+      const tw = getTopWin();
+      const ric = tw?.requestIdleCallback;
+      const cic = tw?.cancelIdleCallback;
+      if (sealIdleId !== null && typeof cic === 'function') { try { cic(sealIdleId); } catch {} sealIdleId = null; }
+      const runSeal = () => { sealIdleId = null; if (disposed) return; try { autoSealOriginBackupIfNeeded(md); } catch {} };
+      if (typeof ric === 'function') sealIdleId = ric(runSeal, { timeout: 3500 });
       else { if (sealDelayTimer) clearTimeout(sealDelayTimer); sealDelayTimer = setTimeout(() => { sealDelayTimer = null; runSeal(); }, 1500); }
     }
     if (cfg?.taopiTargetMode === 'global') {
@@ -147,15 +150,20 @@ function disposeWorkshop() {
   if (updateCheckTimer) { clearTimeout(updateCheckTimer); updateCheckTimer = null; }
   if (orbAutoDockTimer) { clearTimeout(orbAutoDockTimer); orbAutoDockTimer = null; }
   if (sealDelayTimer) { clearTimeout(sealDelayTimer); sealDelayTimer = null; }
+  if (sealIdleId !== null) { try { getTopWin()?.cancelIdleCallback?.(sealIdleId); } catch {} sealIdleId = null; }
   if (firstWatchTimer) { clearTimeout(firstWatchTimer); firstWatchTimer = null; }
   if (obsTimeoutTimer) { clearTimeout(obsTimeoutTimer); obsTimeoutTimer = null; }
   if (typeof orbResizeCleanup === 'function') { try { orbResizeCleanup(); } catch {} orbResizeCleanup = null; }
   try { window.removeEventListener('pagehide', disposeWorkshop); } catch {}
+  try { document.removeEventListener('DOMContentLoaded', boot); } catch {}
   if (bootObs) { try { bootObs.disconnect(); } catch {} bootObs = null; }
   while (hostCleanupFns.length > 0) {
     const fn = hostCleanupFns.pop();
     try { fn(); } catch {}
   }
+  try { if (typeof unbindConfigStorageListener === 'function') unbindConfigStorageListener(); } catch {}
+  try { if (typeof cancelIdlePersonaHydration === 'function') cancelIdlePersonaHydration(); } catch {}
+  try { if (typeof MKW_Personas !== 'undefined') MKW_Personas.dispose?.(); } catch {}
   try { if (typeof disposeWorkbenchListeners === 'function') disposeWorkbenchListeners(); } catch {}
   try { if (typeof MKW_DraftStore !== 'undefined') MKW_DraftStore.flush?.(); } catch {}
   try { if (typeof closeSharedLocalDB === 'function') closeSharedLocalDB(); } catch {}
@@ -197,43 +205,11 @@ function mountMagicWandMenuItem() {
   return true;
 }
 
-function mountInputBarButton() {
-  if (disposed) return true;
-  const topDoc = getTopWin().document;
-  const existing = topDoc.getElementById(INPUT_BTN_ID);
-  const prefs = getEntryPrefs();
-  if (!prefs.input) {
+function cleanupLegacyInputBarButton() {
+  try {
+    const existing = getTopWin().document.getElementById(INPUT_BTN_ID);
     if (existing) existing.remove();
-    return true;
-  }
-  if (existing) return true;
-
-  const leftForm = topDoc.getElementById('leftSendForm');
-  const sendForm = topDoc.getElementById('send_form');
-  const sendTa = topDoc.getElementById('send_textarea');
-  const hostContainer = leftForm || sendForm;
-  if (!hostContainer) return false;
-
-  const btn = topDoc.createElement('div');
-  btn.id = INPUT_BTN_ID;
-  btn.className = 'trtp-input-entry-btn interactable';
-  btn.setAttribute('role', 'button');
-  btn.setAttribute('tabindex', '0');
-  btn.setAttribute('title', `打开${EXT_NAME}`);
-  btn.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i>';
-  btn.addEventListener('click', (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    toggleModal();
-  });
-
-  if (leftForm) {
-    leftForm.appendChild(btn);
-  } else if (sendTa && sendTa.parentNode === sendForm) {
-    sendForm.insertBefore(btn, sendTa);
-  } else {
-    sendForm.appendChild(btn);
-  }
+  } catch {}
   return true;
 }
 
@@ -257,39 +233,46 @@ function mountFloatingOrb() {
   orb.className = 'trtp-float-orb';
   orb.setAttribute('role', 'button');
   orb.setAttribute('tabindex', '0');
-  orb.setAttribute('title', `${EXT_NAME}（拖动贴边可收成半球）`);
-  orb.innerHTML = '<span class="trtp-float-orb-ico">工</span>';
+  orb.setAttribute('title', `${EXT_NAME}（单点呼出，拖动可换侧或调高度）`);
+  orb.innerHTML = `<span class="trtp-float-orb-ico"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3L14.2 9.8L21 12L14.2 14.2L12 21L9.8 14.2L3 12L9.8 9.8Z"/></svg><span class="trtp-float-orb-dot"></span></span>`;
 
   let pos = getOrbPosPref();
-  let docked = true;
   let dragState = null;
 
-  const applyOrbPosition = () => {
-    const vh = Math.max(320, topWin.innerHeight || 640);
-    const vw = Math.max(320, topWin.innerWidth || 390);
-    const topPx = Math.max(48, Math.min(vh - 72, Math.round((pos.topPct / 100) * vh)));
-    orb.style.top = `${topPx}px`;
-    orb.classList.remove('dock-left', 'dock-right');
-    if (docked) {
-      if (pos.side === 'left') {
-        orb.classList.add('dock-left');
-        orb.style.left = '0px';
-      } else {
-        orb.classList.add('dock-right');
-        orb.style.left = `${Math.max(0, vw - 22)}px`;
+  const getOrbVerticalBounds = (vh) => {
+    let safeTop = 0;
+    let safeBottom = 0;
+    try {
+      if (typeof getSafeAreaInsetsPx === 'function') {
+        const insets = getSafeAreaInsetsPx();
+        safeTop = Number(insets?.safeTop) || 0;
+        safeBottom = Number(insets?.safeBottom) || 0;
       }
-    } else {
-      orb.style.left = pos.side === 'left' ? '8px' : `${Math.max(8, vw - 50)}px`;
-    }
+      const rootCs = topWin.getComputedStyle?.(topDoc.documentElement);
+      const ttTop = parseFloat(rootCs?.getPropertyValue?.('--tt-inset-top')) || 0;
+      const ttBottom = parseFloat(rootCs?.getPropertyValue?.('--tt-inset-bottom')) || 0;
+      safeTop = Math.max(safeTop, Math.min(64, Math.max(0, Math.round(ttTop))));
+      safeBottom = Math.max(safeBottom, Math.min(48, Math.max(0, Math.round(ttBottom))));
+    } catch {}
+    const minTop = Math.max(48, safeTop + 12);
+    const maxTop = Math.max(minTop, vh - 72 - safeBottom);
+    return { minTop, maxTop };
   };
 
-  const scheduleDock = () => {
-    if (orbAutoDockTimer) clearTimeout(orbAutoDockTimer);
-    orbAutoDockTimer = setTimeout(() => {
-      if (disposed || dragState) return;
-      docked = true;
-      applyOrbPosition();
-    }, 2400);
+  const applyOrbPosition = () => {
+    const vh = Math.max(240, topWin.innerHeight || 640);
+    const vw = Math.max(240, topWin.innerWidth || 390);
+    const { minTop, maxTop } = getOrbVerticalBounds(vh);
+    const topPx = Math.max(minTop, Math.min(maxTop, Math.round((pos.topPct / 100) * vh)));
+    orb.style.top = `${topPx}px`;
+    orb.classList.remove('dock-left', 'dock-right');
+    if (pos.side === 'left') {
+      orb.classList.add('dock-left');
+      orb.style.left = '0px';
+    } else {
+      orb.classList.add('dock-right');
+      orb.style.left = `${Math.max(0, vw - 22)}px`;
+    }
   };
 
   orb.addEventListener('pointerdown', (e) => {
@@ -306,7 +289,6 @@ function mountFloatingOrb() {
       moved: false,
     };
     orb.classList.add('is-dragging');
-    orb.classList.remove('dock-left', 'dock-right');
   });
 
   orb.addEventListener('pointermove', (e) => {
@@ -316,13 +298,14 @@ function mountFloatingOrb() {
     const dy = e.clientY - dragState.startY;
     if (Math.hypot(dx, dy) > 6) dragState.moved = true;
     if (!dragState.moved) return;
-    const vw = Math.max(320, topWin.innerWidth || 390);
-    const vh = Math.max(320, topWin.innerHeight || 640);
-    const rawX = e.clientX - (Number.isFinite(dragState.offsetX) ? dragState.offsetX : 21);
-    const rawY = e.clientY - (Number.isFinite(dragState.offsetY) ? dragState.offsetY : 21);
+    const vw = Math.max(240, topWin.innerWidth || 390);
+    const vh = Math.max(240, topWin.innerHeight || 640);
+    const { minTop, maxTop } = getOrbVerticalBounds(vh);
+    const rawX = e.clientX - (Number.isFinite(dragState.offsetX) ? dragState.offsetX : 11);
+    const rawY = e.clientY - (Number.isFinite(dragState.offsetY) ? dragState.offsetY : 25);
     if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) return;
-    const x = Math.max(0, Math.min(vw - 42, rawX));
-    const y = Math.max(44, Math.min(vh - 68, rawY));
+    const x = Math.max(0, Math.min(vw - 22, rawX));
+    const y = Math.max(minTop, Math.min(maxTop, rawY));
     orb.style.left = `${x}px`;
     orb.style.top = `${y}px`;
   });
@@ -334,27 +317,19 @@ function mountFloatingOrb() {
     orb.classList.remove('is-dragging');
 
     if (!moved) {
-      if (docked) {
-        docked = false;
-        applyOrbPosition();
-        scheduleDock();
-      } else {
-        toggleModal();
-        scheduleDock();
-      }
+      toggleModal();
       return;
     }
 
-    const vw = Math.max(320, topWin.innerWidth || 390);
-    const vh = Math.max(320, topWin.innerHeight || 640);
+    const vw = Math.max(240, topWin.innerWidth || 390);
+    const vh = Math.max(240, topWin.innerHeight || 640);
     const rect = orb.getBoundingClientRect();
-    const rawCenterX = Number.isFinite(e?.clientX) ? e.clientX : (Number.isFinite(rect.left) ? rect.left + 21 : vw);
+    const rawCenterX = Number.isFinite(e?.clientX) ? e.clientX : (Number.isFinite(rect.left) ? rect.left + 11 : vw);
     const rawTop = Number.isFinite(rect.top) ? rect.top : Math.round((pos.topPct / 100) * vh);
     pos.side = rawCenterX < vw / 2 ? 'left' : 'right';
     const nextPct = Math.round((rawTop / vh) * 100);
     pos.topPct = Number.isFinite(nextPct) ? Math.max(10, Math.min(86, nextPct)) : 68;
     saveOrbPosPref(pos.side, pos.topPct);
-    docked = true;
     applyOrbPosition();
   };
 
@@ -372,10 +347,10 @@ function mountFloatingOrb() {
 }
 
 function syncWorkshopEntries() {
+  cleanupLegacyInputBarButton();
   const okWand = mountMagicWandMenuItem();
-  const okInput = mountInputBarButton();
   const okOrb = mountFloatingOrb();
-  return okWand && okInput && okOrb;
+  return okWand && okOrb;
 }
 
 let helperBtnBound = false;

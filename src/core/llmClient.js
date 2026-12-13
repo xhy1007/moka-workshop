@@ -292,6 +292,12 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
     let embeddedErr = '';
     const recentRawLines = [];
     const tcMap = new Map();
+    let lastTcIdx = null;
+    const allocNextTcIdx = () => {
+      let nextIdx = tcMap.size;
+      while (tcMap.has(nextIdx)) nextIdx += 1;
+      return nextIdx;
+    };
 
     const consumeDataLine = (dataStr) => {
       if (!dataStr || dataStr === '[DONE]') return;
@@ -317,43 +323,81 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
         }
         if (Array.isArray(delta.tool_calls)) {
           for (const tc of delta.tool_calls) {
-            const idx = Number.isInteger(tc?.index) ? tc.index : tcMap.size;
+            let idx = null;
+            if (Number.isInteger(tc?.index) && tc.index >= 0) {
+              idx = tc.index;
+            } else if (tc?.id) {
+              for (const [k, v] of tcMap.entries()) {
+                if (v.id === tc.id) {
+                  idx = k;
+                  break;
+                }
+              }
+              if (idx === null) idx = allocNextTcIdx();
+            } else if (!tc?.function?.name && lastTcIdx !== null && tcMap.has(lastTcIdx)) {
+              idx = lastTcIdx;
+            } else {
+              idx = allocNextTcIdx();
+            }
             if (!tcMap.has(idx)) {
               tcMap.set(idx, {
-                id: tc.id || `call_${Date.now().toString(36)}_${idx}`,
+                id: tc?.id || `call_${Date.now().toString(36)}_${idx}`,
                 type: 'function',
                 function: { name: '', arguments: '' },
               });
             }
             const cur = tcMap.get(idx);
-            if (tc.id) cur.id = tc.id;
-            if (tc.function?.name) cur.function.name += String(tc.function.name);
-            if (typeof tc.function?.arguments === 'string') cur.function.arguments += tc.function.arguments;
+            lastTcIdx = idx;
+            if (tc?.id) cur.id = tc.id;
+            if (tc?.function?.name) {
+              const incomingName = String(tc.function.name);
+              if (!cur.function.name) {
+                cur.function.name = incomingName;
+              } else if (incomingName === cur.function.name) {
+                // 重复下发完整函数名，保持不变
+              } else if (incomingName.startsWith(cur.function.name)) {
+                cur.function.name = incomingName;
+              } else {
+                cur.function.name += incomingName;
+              }
+            }
+            if (typeof tc?.function?.arguments === 'string') cur.function.arguments += tc.function.arguments;
           }
         }
       } catch {}
     };
 
+    const NON_SSE_BODY_CAP = 200 * 1024;
     let nonSseHead = '';
+    let sawSseDataLine = false;
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       const chunkStr = decoder.decode(value, { stream: true });
-      if (nonSseHead.length < 600) nonSseHead += chunkStr.slice(0, 600 - nonSseHead.length);
+      if (!sawSseDataLine && nonSseHead.length < NON_SSE_BODY_CAP) {
+        nonSseHead += chunkStr.slice(0, NON_SSE_BODY_CAP - nonSseHead.length);
+      }
       buffer += chunkStr;
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() || '';
       for (const rawLine of lines) {
         const line = rawLine.trim();
         if (!line || !line.startsWith('data:')) continue;
+        sawSseDataLine = true;
         consumeDataLine(line.slice(5).trim());
       }
     }
     const tailStr = decoder.decode();
-    if (tailStr) buffer += tailStr;
+    if (tailStr) {
+      if (!sawSseDataLine && nonSseHead.length < NON_SSE_BODY_CAP) {
+        nonSseHead += tailStr.slice(0, NON_SSE_BODY_CAP - nonSseHead.length);
+      }
+      buffer += tailStr;
+    }
     for (const rawLine of buffer.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line || !line.startsWith('data:')) continue;
+      sawSseDataLine = true;
       consumeDataLine(line.slice(5).trim());
     }
 
@@ -369,8 +413,29 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
         if (fallbackObj?.error) {
           embeddedErr = typeof fallbackObj.error === 'string' ? fallbackObj.error : (fallbackObj.error?.message || JSON.stringify(fallbackObj.error));
         }
+        if (fallbackObj?.usage) usage = fallbackObj.usage;
         const fm = fallbackObj?.choices?.[0]?.message;
+        const fmReasoning = fm?.reasoning_content || fm?.reasoning || '';
+        if (typeof fmReasoning === 'string' && fmReasoning) {
+          reasoningLen += fmReasoning.length;
+          reasoningTail = (reasoningTail + fmReasoning).slice(-40000);
+        }
         if (typeof fm?.content === 'string' && fm.content) fullText = fm.content;
+        if (Array.isArray(fm?.tool_calls)) {
+          fm.tool_calls.forEach((tc, idx) => {
+            const fnName = String(tc?.function?.name || '').trim();
+            if (!fnName) return;
+            const rawArgs = tc?.function?.arguments;
+            const argStr = typeof rawArgs === 'string'
+              ? rawArgs
+              : (rawArgs && typeof rawArgs === 'object' ? JSON.stringify(rawArgs) : '');
+            toolCalls.push({
+              id: tc?.id || `call_${Date.now().toString(36)}_${idx}`,
+              type: tc?.type || 'function',
+              function: { name: fnName, arguments: argStr },
+            });
+          });
+        }
         if (fallbackObj?.choices?.[0]?.finish_reason) finishReason = String(fallbackObj.choices[0].finish_reason);
       } catch {}
     }
@@ -665,7 +730,7 @@ function getDisplayStreamTool() {
 
 // 附件 Token 预算与拦截门槛（对齐 1M 上下文窗口，为输出与系统提示预留 20万 缓冲）
 const ATT_WARN_TOKENS = 350000;
-const ATT_HARD_MAX_TOKENS = 850000;
+const ATT_HARD_MAX_TOKENS = 800000;
 const ATT_HISTORY_BUDGET_TOKENS = 800000;
 
 function estimateAttachmentTokens(text) {
@@ -684,7 +749,9 @@ function stripCotXmlBlocksLinear(input, cotTagSet) {
   const tagRe = /<(\/?)([A-Za-z0-9_\u4e00-\u9fa5]+)(?:\s[^>]*)?>/g;
   const out = [];
   const stack = [];
+  let firstOpenIdx = -1;
   let cursor = 0;
+  const hasAnyClose = s.indexOf('</') !== -1;
   let m;
   while ((m = tagRe.exec(s)) !== null) {
     const isClose = m[1] === '/';
@@ -693,6 +760,7 @@ function stripCotXmlBlocksLinear(input, cotTagSet) {
       // 若在未闭合的思维链块内直接进入 <payload>，截断到 <payload> 之前并保留 <payload>
       if (!isClose && name === 'payload' && stack.length > 0) {
         stack.length = 0;
+        firstOpenIdx = -1;
         cursor = m.index;
       }
       continue;
@@ -700,20 +768,20 @@ function stripCotXmlBlocksLinear(input, cotTagSet) {
     if (!isClose) {
       if (stack.length === 0) {
         out.push(s.slice(cursor, m.index));
-      }
-      stack.push({ name, openIdx: m.index });
-    } else if (stack.length > 0) {
-      // 匹配栈顶或最近的同名开标签（支持嵌套同名 <think>）
-      let matchIdx = -1;
-      for (let i = stack.length - 1; i >= 0; i--) {
-        if (stack[i].name === name) {
-          matchIdx = i;
+        firstOpenIdx = m.index;
+        if (!hasAnyClose) {
+          stack.push(name);
           break;
         }
       }
+      stack.push(name);
+    } else if (stack.length > 0) {
+      // 匹配栈顶或最近的同名开标签（支持嵌套同名 <think>）
+      const matchIdx = stack.lastIndexOf(name);
       if (matchIdx !== -1) {
         stack.length = matchIdx;
         if (stack.length === 0) {
+          firstOpenIdx = -1;
           cursor = m.index + m[0].length;
         }
       }
@@ -722,12 +790,17 @@ function stripCotXmlBlocksLinear(input, cotTagSet) {
   if (stack.length === 0) {
     out.push(s.slice(cursor));
   } else {
-    // 存在未闭合的思维链开标签：若后面出现 ```json { 则仅保留该代码块及其之后内容
-    const openPos = stack[0].openIdx;
+    // 存在未闭合的思维链开标签：若后面出现 <payload> 或 ```json { 则仅保留该部分及其之后内容
+    const openPos = firstOpenIdx >= 0 ? firstOpenIdx : 0;
     const tailSlice = s.slice(openPos);
-    const jsonFenceIdx = tailSlice.search(/```(?:json)?\s*\{/i);
-    if (jsonFenceIdx !== -1) {
-      out.push(tailSlice.slice(jsonFenceIdx));
+    const payloadOpenIdx = !hasAnyClose ? tailSlice.search(/<payload(?:\s[^>]*)?>/i) : -1;
+    if (payloadOpenIdx !== -1) {
+      out.push(tailSlice.slice(payloadOpenIdx));
+    } else {
+      const jsonFenceIdx = tailSlice.search(/```(?:json)?\s*\{/i);
+      if (jsonFenceIdx !== -1) {
+        out.push(tailSlice.slice(jsonFenceIdx));
+      }
     }
   }
   return out.join('');
@@ -740,9 +813,15 @@ function stripAiThinkingAndWrappers(rawText) {
   const cotTags = 'preset_cot|analysis|summary_trace|think|thinking|thought|thought_process|thought_block|reasoning|cot|diag_cot|scratchpad|antThinking|reflection|inner_thought|roll_number|思考|思考过程|思维链|内部推演|内心独白';
   const cotTagSet = new Set(cotTags.toLowerCase().split('|'));
   s = stripCotXmlBlocksLinear(s, cotTagSet);
-  s = s.replace(/<｜begin▁of▁thought｜>[\s\S]*?<｜end▁of▁thought｜>/gi, '');
-  s = s.replace(/<\|(?:thought|think|thinking|reasoning)\|>[\s\S]*?<\|\/(?:thought|think|thinking|reasoning)\|>/gi, '');
-  s = s.replace(/\[(?:THOUGHT|THINK|THINKING|REASONING)\][\s\S]*?\[\/(?:THOUGHT|THINK|THINKING|REASONING)\]/gi, '');
+  if (s.includes('<｜end▁of▁thought｜>')) {
+    s = s.replace(/<｜begin▁of▁thought｜>[\s\S]*?<｜end▁of▁thought｜>/gi, '');
+  }
+  if (s.includes('<|/')) {
+    s = s.replace(/<\|(?:thought|think|thinking|reasoning)\|>[\s\S]*?<\|\/(?:thought|think|thinking|reasoning)\|>/gi, '');
+  }
+  if (/\[\/(?:THOUGHT|THINK|THINKING|REASONING)\]/i.test(s)) {
+    s = s.replace(/\[(?:THOUGHT|THINK|THINKING|REASONING)\][\s\S]*?\[\/(?:THOUGHT|THINK|THINKING|REASONING)\]/gi, '');
+  }
   // 2.5 清理无标签裸思考前缀（如 "Thinking Process:\n1. ...\n\n中文正文"）
   s = s.replace(/^\s*(?:Thinking Process|Internal Reasoning|Thought Process)\s*:\s*\n[\s\S]*?\n\s*\n(?=[\u4e00-\u9fa5【「“\[\{])/i, '');
   // 3. 若存在 <payload>...</payload>，仅提取其内部内容（自动丢弃外层模拟 Linux 终端命令行噪音）；否则仅剥离残留标签
@@ -1344,7 +1423,7 @@ async function sendModuleChatCompletion(cfg, moduleKey, messages, overrides = {}
 function cleanupDeletedRouteRefs(cfg, { deletedEpId = '', deletedPresetId = '' } = {}) {
   if (!cfg || !cfg.moduleRouting || typeof cfg.moduleRouting !== 'object') return 0;
   let count = 0;
-  for (const key of ['taopi', 'card_mod', 'preset', 'diag']) {
+  for (const key of ['taopi', 'card_mod', 'preset', 'diag', 'memory']) {
     const slot = cfg.moduleRouting[key];
     if (!slot || typeof slot !== 'object') continue;
     if (deletedEpId && slot.api === `ep:${deletedEpId}`) {
@@ -1495,12 +1574,9 @@ ${summary}
 }
 
 function parseCasualRouterVerdict(rawText) {
-  const cleaned = String(rawText || '')
-    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
-    .replace(/<thought>[\s\S]*?<\/thought>/gi, ' ')
-    .trim();
+  const cleaned = stripAiThinkingAndWrappers(rawText).trim();
   if (!cleaned) return '';
-  const enMatches = cleaned.match(/(CHAT|WORK)/gi);
+  const enMatches = cleaned.match(/\b(CHAT|WORK)\b/gi);
   if (enMatches && enMatches.length > 0) {
     return enMatches[enMatches.length - 1].toUpperCase();
   }
@@ -1515,6 +1591,7 @@ async function decideCasualOrWorkRoute({
   cfg,
   moduleKey = 'preset',
   userText = '',
+  hasNewImages = false,
   hasAttachments = false,
   hasCheckedItems = false,
   lastAssistantMsg = null,
@@ -1526,17 +1603,16 @@ async function decideCasualOrWorkRoute({
     return { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false, route: null };
   }
   const clean = String(userText || '').trim();
-  if (!clean) {
-    return { mode: 'work', via: 'hard_rule', reason: '空指令兜底', casualActive: true, route: null };
+  if (!clean && !hasNewImages) {
+    return { mode: 'work', via: 'local_rule', reason: '空指令兜底', casualActive: true, route: null };
   }
-  if (hasAttachments || hasCheckedItems) {
-    return { mode: 'work', via: 'hard_rule', reason: hasAttachments ? '硬规则:带附件' : '硬规则:已勾选条目', casualActive: true, route: null };
+  // v1.9.10 意图优先：文件篮常驻附件、已勾选条目与工具常开状态绝不劫持纯闲聊；仅本轮新传图 / 命中工作意图 / 承接待办才走工作通道
+  if (hasNewImages) {
+    return { mode: 'work', via: 'local_rule', reason: '本轮附带图片', casualActive: true, route: null };
   }
   if (hardWorkRegex && hardWorkRegex.test(clean)) {
-    return { mode: 'work', via: 'hard_rule', reason: '硬规则:命中工作关键词', casualActive: true, route: null };
+    return { mode: 'work', via: 'local_rule', reason: '命中工作意图', casualActive: true, route: null };
   }
-  // v1.8.22 铁律：除统筹显式开启「🔧 工具」外，全工坊任何对话严禁一轮发多次请求！
-  // 彻底取消额外的模型语义判别请求，100% 走本地 0 请求智能规则分流
   const prevHasPendingWork = Boolean(
     lastAssistantMsg && lastAssistantMsg.role === 'assistant'
     && (
@@ -1547,9 +1623,9 @@ async function decideCasualOrWorkRoute({
     )
   );
   if (prevHasPendingWork && /^(?:行|好|好的|可以|就按|按刚才|按上面|继续|展开|改吧|执行|应用|来吧|嗯|ok|yes|同意|照做|就这样)/i.test(clean)) {
-    return { mode: 'work', via: 'hard_rule', reason: '硬规则:承接上轮待办', casualActive: true, route: null };
+    return { mode: 'work', via: 'local_rule', reason: '承接上轮待办', casualActive: true, route: null };
   }
-  return { mode: 'casual', via: 'local_rule', reason: '本地规则直通', casualActive: true, route: cr };
+  return { mode: 'casual', via: 'local_rule', reason: '闲聊分流', casualActive: true, route: cr };
 }
 
 
@@ -1628,10 +1704,7 @@ function buildPersonaMemoryCompressionMessages(personaName = '', existingCorePro
 }
 
 function parsePersonaCompressionJson(rawText) {
-  const cleaned = String(rawText || '')
-    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
-    .replace(/<thought>[\s\S]*?<\/thought>/gi, ' ')
-    .trim();
+  const cleaned = stripAiThinkingAndWrappers(rawText).trim();
   if (!cleaned) return null;
   let jsonStr = '';
   const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
