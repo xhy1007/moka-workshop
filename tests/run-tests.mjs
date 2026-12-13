@@ -19,7 +19,7 @@ assert.equal(fs.existsSync(jsPath), true, 'dist JS 必须存在');
 const pkg = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
 assert.equal(pkg.name, `幕后工坊${_curVer}`);
 assert.equal(pkg.id, 'st-waneng-assistant-137');
-assert.equal(pkg.button?.buttons?.[0]?.name, `🪄 幕后工坊${_curVer}`);
+assert.equal(pkg.button?.buttons?.[0]?.name, '🪄 幕后工坊');
 
 // 轻量 DOM 模拟器，用于验证脚本启动、菜单挂载、弹窗渲染、Tab 切换及老配置兼容
 class MockClassList {
@@ -431,7 +431,7 @@ vm.runInNewContext(code, sandbox, { filename: 'moka-workshop-dev.js' });
 const menuItem = mockDoc.getElementById('trtp_wn_ext_menu_item');
 assert.ok(menuItem, '必须在 #extensionsMenu 挂载 trtp_wn_ext_menu_item');
 assert.ok(menuItem.innerHTML.includes(`幕后工坊${_curVer}`), `菜单应显示名称 幕后工坊${_curVer}`);
-assert.ok(buttonHandlers.has(`btn:🪄 幕后工坊${_curVer}`), `应绑定酒馆助手按钮 🪄 幕后工坊${_curVer}`);
+assert.ok(buttonHandlers.has('btn:🪄 幕后工坊') && buttonHandlers.has(`btn:🪄 幕后工坊${_curVer}`), '应同时绑定固定按钮 🪄 幕后工坊 与版本兼容按钮');
 
 // 2. 点击打开弹窗，验证 5 个 Tab 与老版本兼容
 menuItem.click();

@@ -17,6 +17,7 @@ const MKW_JSDELIVR_TAGS_API_URL = `https://data.jsdelivr.com/v1/package/gh/${MKW
 const MKW_UPDATER_DB_NAME = 'ST_Moka_Updater_DB_v1';
 const MKW_UPDATER_DB_VER = 1;
 const MKW_UPDATER_STORE = 'bundles';
+const MKW_HOT_BOOT_HINT_KEY = 'st_mkw_hot_boot_ver_v1';
 
 const MKW_VERSION_MIRRORS = [
   `https://fastly.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@main/dist/version.json`,
@@ -29,6 +30,35 @@ const MKW_Updater = (() => {
   let latestCheck = null;
   let checkingPromise = null;
   let updatingFlag = false;
+
+  function readHotBootHint() {
+    try {
+      const host = typeof getTopWin === 'function' ? getTopWin() : window;
+      return String(host?.localStorage?.getItem(MKW_HOT_BOOT_HINT_KEY) || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  function writeHotBootHint(ver) {
+    try {
+      const host = typeof getTopWin === 'function' ? getTopWin() : window;
+      if (!host?.localStorage) return;
+      if (ver) host.localStorage.setItem(MKW_HOT_BOOT_HINT_KEY, String(ver).trim());
+      else host.localStorage.removeItem(MKW_HOT_BOOT_HINT_KEY);
+    } catch {}
+  }
+
+  function hasNewerCachedHotBoot() {
+    try {
+      const host = typeof getTopWin === 'function' ? getTopWin() : window;
+      if (host?.__MKW_HOT_BOOT_ACTIVE__ || host?.__MKW_TEST_MODE__) return false;
+      const hint = readHotBootHint();
+      return Boolean(hint && compareSemver(hint, EXT_VERSION) > 0);
+    } catch {
+      return false;
+    }
+  }
 
   function parseSemver(v) {
     const clean = String(v || '').trim().replace(/^v/i, '');
@@ -469,6 +499,7 @@ const MKW_Updater = (() => {
       }
       await idbPutBundle('active', newRec);
       await idbDeleteBundle('pending');
+      writeHotBootHint(info.remoteVersion);
 
       onProgress?.(100, `已原子更新至 v${info.remoteVersion}，刷新页面即可生效`);
       return { ok: true, version: info.remoteVersion };
@@ -485,8 +516,14 @@ const MKW_Updater = (() => {
       const host = typeof getTopWin === 'function' ? getTopWin() : window;
       if (host.__MKW_HOT_BOOT_ACTIVE__) return false;
       const active = await idbGetBundle('active');
-      if (!active || !active.code || !active.version) return false;
-      if (compareSemver(active.version, EXT_VERSION) <= 0) return false;
+      if (!active || !active.code || !active.version) {
+        writeHotBootHint('');
+        return false;
+      }
+      if (compareSemver(active.version, EXT_VERSION) <= 0) {
+        writeHotBootHint('');
+        return false;
+      }
 
       host.__MKW_HOT_BOOT_ACTIVE__ = active.version;
       try {
@@ -498,8 +535,10 @@ const MKW_Updater = (() => {
         const prev = await idbGetBundle('prev');
         if (prev && prev.code && compareSemver(prev.version, EXT_VERSION) > 0) {
           await idbPutBundle('active', prev);
+          writeHotBootHint(prev.version);
         } else {
           await idbDeleteBundle('active');
+          writeHotBootHint('');
         }
         return false;
       }
@@ -592,6 +631,7 @@ const MKW_Updater = (() => {
     checkForUpdate,
     performAtomicUpdate,
     downloadLatestJsonPackage,
+    hasNewerCachedHotBoot,
     tryHotBootCachedBundle,
     getLatestCheck: () => latestCheck,
     isUpdating: () => updatingFlag,

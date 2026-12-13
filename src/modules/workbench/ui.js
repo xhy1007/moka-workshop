@@ -475,6 +475,41 @@ function updateStreamBubbleFast(modal, msgIdx, partialText) {
   return true;
 }
 
+let _lastOpenUpdateCheckAt = 0;
+let _toastedUpdateVer = '';
+
+function maybeNotifyOrRecheckUpdateOnOpen() {
+  if (typeof MKW_Updater === 'undefined') return;
+  try {
+    const tw = getTopWin();
+    if (tw?.__MKW_TEST_MODE__) return;
+    const latest = MKW_Updater.getLatestCheck?.();
+    const toastIfNew = (info) => {
+      if (!info || !info.ok || !info.hasUpdate || !info.remoteVersion) return;
+      if (_toastedUpdateVer === info.remoteVersion) return;
+      _toastedUpdateVer = info.remoteVersion;
+      try { syncVersionBadgeUI(); } catch {}
+      showToast(`发现新版本 v${info.remoteVersion}，点击顶栏版本号可更新`, false, { duration: 4800 });
+    };
+    if (latest && latest.ok && latest.hasUpdate) {
+      toastIfNew(latest);
+      return;
+    }
+    const now = Date.now();
+    const fetchFn = tw?.fetch || globalThis.fetch;
+    if (typeof fetchFn !== 'function') return;
+    if (now - _lastOpenUpdateCheckAt < 10 * 60 * 1000 && latest && latest.ok) return;
+    _lastOpenUpdateCheckAt = now;
+    MKW_Updater.checkForUpdate({ force: false, timeoutMs: 4500 })
+      .then((res) => {
+        if (!res) return;
+        try { syncVersionBadgeUI(); } catch {}
+        if (res.ok && res.hasUpdate) toastIfNew(res);
+      })
+      .catch(() => {});
+  } catch {}
+}
+
 function openModal() {
   const _t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   ensureModalMounted();
@@ -487,6 +522,7 @@ function openModal() {
   md.classList.toggle('dark', resolveDarkTheme());
   syncViewportBox();
   bd.classList.add('open');
+  maybeNotifyOrRecheckUpdateOnOpen();
   const _tOpen = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
   const curCardKey = getChatSessionCardKey();
@@ -2372,6 +2408,9 @@ function bindModalEvents(modal) {
     verPop?.classList.toggle('open', willOpen);
     if (willOpen) renderVerPopoverBody();
   });
+  verPop?.addEventListener('click', (e) => {
+    e.stopPropagation();
+  });
   modal.querySelector('#tr_ver_pop_close')?.addEventListener('click', () => {
     verPop?.classList.remove('open');
   });
@@ -2386,6 +2425,9 @@ function bindModalEvents(modal) {
     e.stopPropagation();
     verPop?.classList.remove('open');
     aboutPop.classList.toggle('open');
+  });
+  aboutPop?.addEventListener('click', (e) => {
+    e.stopPropagation();
   });
   modal.querySelector('#tr_about_close')?.addEventListener('click', () => {
     aboutPop.classList.remove('open');

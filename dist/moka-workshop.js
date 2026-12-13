@@ -46,8 +46,8 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_NAME = '幕后工坊1.9.13';
-const EXT_VERSION = '1.9.13';
+const EXT_NAME = '幕后工坊1.9.14';
+const EXT_VERSION = '1.9.14';
 const STORAGE_KEY = 'st_tongren_taopi_cfg_v1';
 const SNAPSHOT_DB_NAME = 'ST_Tongren_Taopi_DB_v1';
 const SNAPSHOT_DB_VER = 3;
@@ -2408,6 +2408,7 @@ const MKW_JSDELIVR_TAGS_API_URL = `https://data.jsdelivr.com/v1/package/gh/${MKW
 const MKW_UPDATER_DB_NAME = 'ST_Moka_Updater_DB_v1';
 const MKW_UPDATER_DB_VER = 1;
 const MKW_UPDATER_STORE = 'bundles';
+const MKW_HOT_BOOT_HINT_KEY = 'st_mkw_hot_boot_ver_v1';
 
 const MKW_VERSION_MIRRORS = [
   `https://fastly.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@main/dist/version.json`,
@@ -2420,6 +2421,35 @@ const MKW_Updater = (() => {
   let latestCheck = null;
   let checkingPromise = null;
   let updatingFlag = false;
+
+  function readHotBootHint() {
+    try {
+      const host = typeof getTopWin === 'function' ? getTopWin() : window;
+      return String(host?.localStorage?.getItem(MKW_HOT_BOOT_HINT_KEY) || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  function writeHotBootHint(ver) {
+    try {
+      const host = typeof getTopWin === 'function' ? getTopWin() : window;
+      if (!host?.localStorage) return;
+      if (ver) host.localStorage.setItem(MKW_HOT_BOOT_HINT_KEY, String(ver).trim());
+      else host.localStorage.removeItem(MKW_HOT_BOOT_HINT_KEY);
+    } catch {}
+  }
+
+  function hasNewerCachedHotBoot() {
+    try {
+      const host = typeof getTopWin === 'function' ? getTopWin() : window;
+      if (host?.__MKW_HOT_BOOT_ACTIVE__ || host?.__MKW_TEST_MODE__) return false;
+      const hint = readHotBootHint();
+      return Boolean(hint && compareSemver(hint, EXT_VERSION) > 0);
+    } catch {
+      return false;
+    }
+  }
 
   function parseSemver(v) {
     const clean = String(v || '').trim().replace(/^v/i, '');
@@ -2860,6 +2890,7 @@ const MKW_Updater = (() => {
       }
       await idbPutBundle('active', newRec);
       await idbDeleteBundle('pending');
+      writeHotBootHint(info.remoteVersion);
 
       onProgress?.(100, `已原子更新至 v${info.remoteVersion}，刷新页面即可生效`);
       return { ok: true, version: info.remoteVersion };
@@ -2876,8 +2907,14 @@ const MKW_Updater = (() => {
       const host = typeof getTopWin === 'function' ? getTopWin() : window;
       if (host.__MKW_HOT_BOOT_ACTIVE__) return false;
       const active = await idbGetBundle('active');
-      if (!active || !active.code || !active.version) return false;
-      if (compareSemver(active.version, EXT_VERSION) <= 0) return false;
+      if (!active || !active.code || !active.version) {
+        writeHotBootHint('');
+        return false;
+      }
+      if (compareSemver(active.version, EXT_VERSION) <= 0) {
+        writeHotBootHint('');
+        return false;
+      }
 
       host.__MKW_HOT_BOOT_ACTIVE__ = active.version;
       try {
@@ -2889,8 +2926,10 @@ const MKW_Updater = (() => {
         const prev = await idbGetBundle('prev');
         if (prev && prev.code && compareSemver(prev.version, EXT_VERSION) > 0) {
           await idbPutBundle('active', prev);
+          writeHotBootHint(prev.version);
         } else {
           await idbDeleteBundle('active');
+          writeHotBootHint('');
         }
         return false;
       }
@@ -2983,6 +3022,7 @@ const MKW_Updater = (() => {
     checkForUpdate,
     performAtomicUpdate,
     downloadLatestJsonPackage,
+    hasNewerCachedHotBoot,
     tryHotBootCachedBundle,
     getLatestCheck: () => latestCheck,
     isUpdating: () => updatingFlag,
@@ -31852,6 +31892,41 @@ function updateStreamBubbleFast(modal, msgIdx, partialText) {
   return true;
 }
 
+let _lastOpenUpdateCheckAt = 0;
+let _toastedUpdateVer = '';
+
+function maybeNotifyOrRecheckUpdateOnOpen() {
+  if (typeof MKW_Updater === 'undefined') return;
+  try {
+    const tw = getTopWin();
+    if (tw?.__MKW_TEST_MODE__) return;
+    const latest = MKW_Updater.getLatestCheck?.();
+    const toastIfNew = (info) => {
+      if (!info || !info.ok || !info.hasUpdate || !info.remoteVersion) return;
+      if (_toastedUpdateVer === info.remoteVersion) return;
+      _toastedUpdateVer = info.remoteVersion;
+      try { syncVersionBadgeUI(); } catch {}
+      showToast(`发现新版本 v${info.remoteVersion}，点击顶栏版本号可更新`, false, { duration: 4800 });
+    };
+    if (latest && latest.ok && latest.hasUpdate) {
+      toastIfNew(latest);
+      return;
+    }
+    const now = Date.now();
+    const fetchFn = tw?.fetch || globalThis.fetch;
+    if (typeof fetchFn !== 'function') return;
+    if (now - _lastOpenUpdateCheckAt < 10 * 60 * 1000 && latest && latest.ok) return;
+    _lastOpenUpdateCheckAt = now;
+    MKW_Updater.checkForUpdate({ force: false, timeoutMs: 4500 })
+      .then((res) => {
+        if (!res) return;
+        try { syncVersionBadgeUI(); } catch {}
+        if (res.ok && res.hasUpdate) toastIfNew(res);
+      })
+      .catch(() => {});
+  } catch {}
+}
+
 function openModal() {
   const _t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   ensureModalMounted();
@@ -31864,6 +31939,7 @@ function openModal() {
   md.classList.toggle('dark', resolveDarkTheme());
   syncViewportBox();
   bd.classList.add('open');
+  maybeNotifyOrRecheckUpdateOnOpen();
   const _tOpen = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
   const curCardKey = getChatSessionCardKey();
@@ -33749,6 +33825,9 @@ function bindModalEvents(modal) {
     verPop?.classList.toggle('open', willOpen);
     if (willOpen) renderVerPopoverBody();
   });
+  verPop?.addEventListener('click', (e) => {
+    e.stopPropagation();
+  });
   modal.querySelector('#tr_ver_pop_close')?.addEventListener('click', () => {
     verPop?.classList.remove('open');
   });
@@ -33763,6 +33842,9 @@ function bindModalEvents(modal) {
     e.stopPropagation();
     verPop?.classList.remove('open');
     aboutPop.classList.toggle('open');
+  });
+  aboutPop?.addEventListener('click', (e) => {
+    e.stopPropagation();
   });
   modal.querySelector('#tr_about_close')?.addEventListener('click', () => {
     aboutPop.classList.remove('open');
@@ -39285,11 +39367,27 @@ function bindHelperScriptButton() {
     const gbe = typeof getButtonEvent === 'function' ? getButtonEvent : getTopWin()?.getButtonEvent;
     const eon = typeof eventOn === 'function' ? eventOn : getTopWin()?.eventOn;
     if (typeof gbe === 'function' && typeof eon === 'function') {
-      const evName = gbe(`🪄 ${EXT_NAME}`);
-      if (evName) {
-        helperBtnBound = true;
-        registerHelperEvent(eon, evName, () => { if (!disposed) toggleModal(); });
+      const candidateNames = new Set([
+        '🪄 幕后工坊',
+        `🪄 ${EXT_NAME}`,
+      ]);
+      // 兼容旧版带版本号的酒馆助手按钮（热更新后按钮名仍可能是旧版本号）
+      for (let p = 6; p <= 20; p++) {
+        candidateNames.add(`🪄 幕后工坊1.9.${p}`);
       }
+      const boundEvents = new Set();
+      let anyBound = false;
+      for (const btnName of candidateNames) {
+        try {
+          const evName = gbe(btnName);
+          if (evName && !boundEvents.has(evName)) {
+            boundEvents.add(evName);
+            anyBound = true;
+            registerHelperEvent(eon, evName, () => { if (!disposed) toggleModal(); });
+          }
+        } catch {}
+      }
+      if (anyBound) helperBtnBound = true;
     }
   } catch {}
 }
@@ -39346,13 +39444,8 @@ function scheduleSilentUpdateCheck() {
   }, 3500);
 }
 
-function boot() {
+function finishBoot() {
   if (disposed) return;
-  try {
-    if (typeof MKW_Updater !== 'undefined' && typeof MKW_Updater.tryHotBootCachedBundle === 'function') {
-      MKW_Updater.tryHotBootCachedBundle().catch(() => {});
-    }
-  } catch {}
   try { if (typeof MKW_DraftStore !== 'undefined') MKW_DraftStore.resetOnHostBoot(); } catch {}
   try { if (typeof loadConfigFromIDB === 'function') loadConfigFromIDB().catch(() => {}); } catch {}
   try { if (typeof registerDiagAssistantPlugin === 'function') registerDiagAssistantPlugin(); } catch (e) { console.warn(e); }
@@ -39386,6 +39479,28 @@ function boot() {
       obsTimeoutTimer = setTimeout(() => { obsTimeoutTimer = null; if (bootObs) { bootObs.disconnect(); bootObs = null; } }, 20000);
     }
   } catch {}
+}
+
+function boot() {
+  if (disposed) return;
+  try {
+    const canTryHotBoot = typeof MKW_Updater !== 'undefined'
+      && typeof MKW_Updater.hasNewerCachedHotBoot === 'function'
+      && MKW_Updater.hasNewerCachedHotBoot()
+      && typeof MKW_Updater.tryHotBootCachedBundle === 'function';
+    if (canTryHotBoot) {
+      MKW_Updater.tryHotBootCachedBundle()
+        .then((hotBooted) => {
+          if (hotBooted || disposed) return;
+          finishBoot();
+        })
+        .catch(() => {
+          if (!disposed) finishBoot();
+        });
+      return;
+    }
+  } catch {}
+  finishBoot();
 }
 
 try {

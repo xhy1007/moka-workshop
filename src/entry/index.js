@@ -360,11 +360,27 @@ function bindHelperScriptButton() {
     const gbe = typeof getButtonEvent === 'function' ? getButtonEvent : getTopWin()?.getButtonEvent;
     const eon = typeof eventOn === 'function' ? eventOn : getTopWin()?.eventOn;
     if (typeof gbe === 'function' && typeof eon === 'function') {
-      const evName = gbe(`🪄 ${EXT_NAME}`);
-      if (evName) {
-        helperBtnBound = true;
-        registerHelperEvent(eon, evName, () => { if (!disposed) toggleModal(); });
+      const candidateNames = new Set([
+        '🪄 幕后工坊',
+        `🪄 ${EXT_NAME}`,
+      ]);
+      // 兼容旧版带版本号的酒馆助手按钮（热更新后按钮名仍可能是旧版本号）
+      for (let p = 6; p <= 20; p++) {
+        candidateNames.add(`🪄 幕后工坊1.9.${p}`);
       }
+      const boundEvents = new Set();
+      let anyBound = false;
+      for (const btnName of candidateNames) {
+        try {
+          const evName = gbe(btnName);
+          if (evName && !boundEvents.has(evName)) {
+            boundEvents.add(evName);
+            anyBound = true;
+            registerHelperEvent(eon, evName, () => { if (!disposed) toggleModal(); });
+          }
+        } catch {}
+      }
+      if (anyBound) helperBtnBound = true;
     }
   } catch {}
 }
@@ -421,13 +437,8 @@ function scheduleSilentUpdateCheck() {
   }, 3500);
 }
 
-function boot() {
+function finishBoot() {
   if (disposed) return;
-  try {
-    if (typeof MKW_Updater !== 'undefined' && typeof MKW_Updater.tryHotBootCachedBundle === 'function') {
-      MKW_Updater.tryHotBootCachedBundle().catch(() => {});
-    }
-  } catch {}
   try { if (typeof MKW_DraftStore !== 'undefined') MKW_DraftStore.resetOnHostBoot(); } catch {}
   try { if (typeof loadConfigFromIDB === 'function') loadConfigFromIDB().catch(() => {}); } catch {}
   try { if (typeof registerDiagAssistantPlugin === 'function') registerDiagAssistantPlugin(); } catch (e) { console.warn(e); }
@@ -461,6 +472,28 @@ function boot() {
       obsTimeoutTimer = setTimeout(() => { obsTimeoutTimer = null; if (bootObs) { bootObs.disconnect(); bootObs = null; } }, 20000);
     }
   } catch {}
+}
+
+function boot() {
+  if (disposed) return;
+  try {
+    const canTryHotBoot = typeof MKW_Updater !== 'undefined'
+      && typeof MKW_Updater.hasNewerCachedHotBoot === 'function'
+      && MKW_Updater.hasNewerCachedHotBoot()
+      && typeof MKW_Updater.tryHotBootCachedBundle === 'function';
+    if (canTryHotBoot) {
+      MKW_Updater.tryHotBootCachedBundle()
+        .then((hotBooted) => {
+          if (hotBooted || disposed) return;
+          finishBoot();
+        })
+        .catch(() => {
+          if (!disposed) finishBoot();
+        });
+      return;
+    }
+  } catch {}
+  finishBoot();
 }
 
 try {

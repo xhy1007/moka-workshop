@@ -1,0 +1,12 @@
+{
+  "display_name": "幕后工坊",
+  "loading_order": 50,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "",
+  "author": "xhy1007",
+  "version": "1.9.14",
+  "homePage": "https://github.com/xhy1007/moka-workshop",
+  "auto_update": true
+}
