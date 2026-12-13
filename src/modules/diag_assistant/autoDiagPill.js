@@ -12,6 +12,33 @@ const MKW_AutoDiagPill = (function () {
   let onOpenCb = null;
   let resizeBound = false;
   let resizeHandler = null;
+  let cleanupDragListeners = null;
+
+  function safeStorageGet(key) {
+    try {
+      return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function safeStorageSet(key, val) {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(key, val);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function safeStorageRemove(key) {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(key);
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   function getHostWin() {
     return typeof getTopWin === 'function' ? getTopWin() : window;
@@ -23,7 +50,7 @@ const MKW_AutoDiagPill = (function () {
 
   function loadSavedPos() {
     try {
-      const raw = localStorage.getItem(POS_KEY);
+      const raw = safeStorageGet(POS_KEY);
       if (!raw) return null;
       const obj = JSON.parse(raw);
       if (!obj || typeof obj !== 'object') return null;
@@ -81,7 +108,7 @@ const MKW_AutoDiagPill = (function () {
       const maxY = Math.max(1, vh - pillH - minTop - 8);
       const xRatio = Math.max(0, Math.min(1, (left - 8) / maxX));
       const yRatio = Math.max(0, Math.min(1, (top - minTop) / maxY));
-      localStorage.setItem(POS_KEY, JSON.stringify({
+      safeStorageSet(POS_KEY, JSON.stringify({
         xRatio: Number(xRatio.toFixed(4)),
         yRatio: Number(yRatio.toFixed(4)),
         left: Math.round(left),
@@ -91,7 +118,7 @@ const MKW_AutoDiagPill = (function () {
   }
 
   function resetPos() {
-    try { localStorage.removeItem(POS_KEY); } catch {}
+    safeStorageRemove(POS_KEY);
     const pill = getHostDoc()?.getElementById(PILL_ID);
     if (pill) applyPosition(pill);
   }
@@ -191,8 +218,97 @@ const MKW_AutoDiagPill = (function () {
       }
     };
 
+    let hostDragBound = false;
+    let lastMoveEvt = null;
+
+    const onDragMove = (e) => {
+      if (pointerId === null) return;
+      if (e && e === lastMoveEvt) return;
+      if (e && e.pointerId !== undefined && e.pointerId !== pointerId) return;
+      lastMoveEvt = e || null;
+      const cx = Number(e.clientX) || 0;
+      const cy = Number(e.clientY) || 0;
+      const dx = cx - startX;
+      const dy = cy - startY;
+      if (!dragging) {
+        if (Math.hypot(dx, dy) > MOVE_TOLERANCE) {
+          clearLp();
+          unbindHostDragListeners();
+          pointerId = null;
+        }
+        return;
+      }
+      e.preventDefault?.();
+      const r = typeof pill.getBoundingClientRect === 'function' ? pill.getBoundingClientRect() : null;
+      const pw = (r && r.width > 20) ? r.width : 156;
+      const ph = (r && r.height > 16) ? r.height : 32;
+      const next = clampCoords(origLeft + dx, origTop + dy, pw, ph);
+      pill.style.left = `${next.left}px`;
+      pill.style.top = formatSafeTopCss(next.top);
+    };
+
+    const onDragUp = (e) => {
+      if (pointerId === null) return;
+      if (e && e.pointerId !== undefined && e.pointerId !== pointerId) return;
+      endDrag(true);
+    };
+
+    const onDragCancel = (e) => {
+      if (pointerId === null) return;
+      if (e && e.pointerId !== undefined && e.pointerId !== pointerId) return;
+      endDrag(false);
+    };
+
+    const onHostBlur = () => {
+      if (pointerId === null) return;
+      endDrag(false);
+    };
+
+    function bindHostDragListeners() {
+      if (hostDragBound) return;
+      hostDragBound = true;
+      const hostDoc = getHostDoc();
+      const hostWin = getHostWin();
+      try {
+        hostDoc?.addEventListener?.('pointermove', onDragMove, { passive: false });
+        hostDoc?.addEventListener?.('pointerup', onDragUp);
+        hostDoc?.addEventListener?.('pointercancel', onDragCancel);
+      } catch {}
+      try {
+        hostWin?.addEventListener?.('pointermove', onDragMove, { passive: false });
+        hostWin?.addEventListener?.('pointerup', onDragUp);
+        hostWin?.addEventListener?.('pointercancel', onDragCancel);
+        hostWin?.addEventListener?.('blur', onHostBlur);
+      } catch {}
+      cleanupDragListeners = () => endDrag(false);
+    }
+
+    function unbindHostDragListeners() {
+      if (!hostDragBound) return;
+      hostDragBound = false;
+      lastMoveEvt = null;
+      const hostDoc = getHostDoc();
+      const hostWin = getHostWin();
+      try {
+        hostDoc?.removeEventListener?.('pointermove', onDragMove);
+        hostDoc?.removeEventListener?.('pointerup', onDragUp);
+        hostDoc?.removeEventListener?.('pointercancel', onDragCancel);
+      } catch {}
+      try {
+        hostWin?.removeEventListener?.('pointermove', onDragMove);
+        hostWin?.removeEventListener?.('pointerup', onDragUp);
+        hostWin?.removeEventListener?.('pointercancel', onDragCancel);
+        hostWin?.removeEventListener?.('blur', onHostBlur);
+      } catch {}
+      cleanupDragListeners = null;
+    }
+
     const endDrag = (shouldSave) => {
       clearLp();
+      unbindHostDragListeners();
+      if (pointerId !== null) {
+        try { mainEl?.releasePointerCapture?.(pointerId); } catch {}
+      }
       if (dragging) {
         dragging = false;
         pill.classList.remove('is-dragging');
@@ -221,6 +337,7 @@ const MKW_AutoDiagPill = (function () {
         origTop = parseTopPx(pill.style.top) || (r?.top ?? 54);
         dragging = false;
         clearLp();
+        bindHostDragListeners();
         lpTimer = setTimeout(() => {
           lpTimer = null;
           dragging = true;
@@ -230,27 +347,9 @@ const MKW_AutoDiagPill = (function () {
         }, LONG_PRESS_MS);
       });
 
-      mainEl.addEventListener('pointermove', (e) => {
-        if (pointerId === null) return;
-        const cx = Number(e.clientX) || 0;
-        const cy = Number(e.clientY) || 0;
-        const dx = cx - startX;
-        const dy = cy - startY;
-        if (!dragging) {
-          if (Math.hypot(dx, dy) > MOVE_TOLERANCE) clearLp();
-          return;
-        }
-        e.preventDefault?.();
-        const r = typeof pill.getBoundingClientRect === 'function' ? pill.getBoundingClientRect() : null;
-        const pw = (r && r.width > 20) ? r.width : 156;
-        const ph = (r && r.height > 16) ? r.height : 32;
-        const next = clampCoords(origLeft + dx, origTop + dy, pw, ph);
-        pill.style.left = `${next.left}px`;
-        pill.style.top = formatSafeTopCss(next.top);
-      });
-
-      mainEl.addEventListener('pointerup', () => endDrag(true));
-      mainEl.addEventListener('pointercancel', () => endDrag(false));
+      mainEl.addEventListener('pointermove', onDragMove);
+      mainEl.addEventListener('pointerup', onDragUp);
+      mainEl.addEventListener('pointercancel', onDragCancel);
       mainEl.addEventListener('click', (e) => {
         e.stopPropagation();
         if (Date.now() < justDraggedUntil) return;
@@ -337,6 +436,10 @@ const MKW_AutoDiagPill = (function () {
       clearTimeout(hideTimer);
       hideTimer = null;
     }
+    if (typeof cleanupDragListeners === 'function') {
+      try { cleanupDragListeners(); } catch {}
+      cleanupDragListeners = null;
+    }
     currentState = 'idle';
     const pill = getHostDoc()?.getElementById(PILL_ID);
     if (pill) {
@@ -347,6 +450,10 @@ const MKW_AutoDiagPill = (function () {
   }
 
   function destroy() {
+    if (typeof cleanupDragListeners === 'function') {
+      try { cleanupDragListeners(); } catch {}
+      cleanupDragListeners = null;
+    }
     hide();
     const pill = getHostDoc()?.getElementById(PILL_ID);
     if (pill) pill.remove();

@@ -1244,7 +1244,7 @@ assert.ok(probeApi, '探针应成功挂载');
 
       probeApi.MKW_AutoDiag.updateSetting('autoApply', prevAutoApply);
       await probeApi.MKW_AutoDiag.clearHistory();
-      delete sandbox.fetch;
+      vm.runInContext('delete globalThis.fetch;', sandbox);
     }
 
     ctx.chat = prevChat;
@@ -1296,7 +1296,7 @@ assert.ok(probeApi, '探针应成功挂载');
   assert.equal(adInp2?.value, '帮我看看第5楼好感为什么没加', '切换页面重建 DOM 后自动诊断输入框内容必须完整保留');
 
   // 模拟酒馆关闭后重新加载页面 -> 应清空上一会话草稿
-  delete sandbox.__mkwDraftSessionInitialized;
+  vm.runInContext('delete globalThis.__mkwDraftSessionInitialized;', sandbox);
   probeApi.MKW_DraftStore.resetOnHostBoot();
   assert.equal(probeApi.MKW_DraftStore.get(curCardDraftKey), '', '酒馆重启重新加载后应清空旧草稿');
   assert.equal(probeApi.MKW_DraftStore.get('auto_diag_chat'), '', '酒馆重启重新加载后应清空自动诊断旧草稿');
@@ -1717,7 +1717,7 @@ assert.ok(probeApi, '探针应成功挂载');
     // H2. EJS 变量卡识别
     const ejsProfile = probeApi.MKW_VariableBridge.detectCardVariableProfile();
     assert.equal(ejsProfile.isVariableCard, true, 'H2: 存在 EjsTemplate.initialVariables 时应识别为变量卡');
-    delete sandbox.EjsTemplate;
+    vm.runInContext('delete globalThis.EjsTemplate;', sandbox);
 
     // H3. 口语整句零标点反扫（作品简称 + 完整作品名 + 书名号）
     const nat1 = probeApi.extractNaturalAtlasIntent('帮我给林晚套个明日方舟的银发兽耳娘');
@@ -1814,7 +1814,7 @@ assert.ok(probeApi, '探针应成功挂载');
     sandbox.EjsTemplate = { compileTemplate: () => {}, getSyntaxErrorInfo: () => '', refreshWorldInfo: async () => {} };
     const cntBeforeJ3 = extremeCaptured.length;
     await probeApi.runChatTurn(modalJ, '帮我加一条用 @@if 按楼层条件触发的提示词模板条目');
-    if (prevEjsJ3 === undefined) delete sandbox.EjsTemplate; else sandbox.EjsTemplate = prevEjsJ3;
+    if (prevEjsJ3 === undefined) vm.runInContext('delete globalThis.EjsTemplate;', sandbox); else sandbox.EjsTemplate = prevEjsJ3;
     assert.equal(extremeCaptured.length, cntBeforeJ3 + 1, 'J3: EJS 条件触发请求必须成功发包');
     const j3Sys = (extremeCaptured[extremeCaptured.length - 1]?.messages || []).filter((m) => m.role === 'system').map((m) => m.content).join('\n');
     assert.ok(j3Sys.includes('提示词模板（ST-Prompt-Template / EJS）按需联动与防崩规范'), 'J3: 提到 @@if/提示词模板时必须按需注入 EJS 规范');

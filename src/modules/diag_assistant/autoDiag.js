@@ -6,6 +6,23 @@ const MKW_AutoDiag = (function () {
   const DIAGNOSED_KEYS_STORAGE = 'mkw_auto_diag_done_keys_v1';
   const MAX_DIAGNOSED_KEYS = 80;
 
+  function safeStorageGet(key) {
+    try {
+      return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function safeStorageSet(key, val) {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(key, val);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   const DEFAULT_SETTINGS = {
     masterEnabled: false,
     enableMsgFix: true,
@@ -25,6 +42,7 @@ const MKW_AutoDiag = (function () {
   let isCompressingDiagMem = false;
   let loadedKey = '';
   let isBusy = false;
+  let diagReqToken = 0;
   let selfFixUntil = 0;
   let selfFixKey = '';
   let lastAutoFloorSig = '';
@@ -32,7 +50,7 @@ const MKW_AutoDiag = (function () {
 
   function loadPersistedDiagnosedKeys() {
     try {
-      const raw = localStorage.getItem(DIAGNOSED_KEYS_STORAGE);
+      const raw = safeStorageGet(DIAGNOSED_KEYS_STORAGE);
       if (!raw) return new Set();
       const arr = JSON.parse(raw);
       if (!Array.isArray(arr)) return new Set();
@@ -50,9 +68,7 @@ const MKW_AutoDiag = (function () {
       if (oldest === undefined) break;
       diagnosedFloorKeys.delete(oldest);
     }
-    try {
-      localStorage.setItem(DIAGNOSED_KEYS_STORAGE, JSON.stringify(Array.from(diagnosedFloorKeys)));
-    } catch {}
+    safeStorageSet(DIAGNOSED_KEYS_STORAGE, JSON.stringify(Array.from(diagnosedFloorKeys)));
   }
   let listenerBound = false;
   let onUpdateCb = null;
@@ -94,7 +110,7 @@ const MKW_AutoDiag = (function () {
 
   function loadSettings() {
     try {
-      const raw = localStorage.getItem(CFG_KEY);
+      const raw = safeStorageGet(CFG_KEY);
       if (!raw) return { ...DEFAULT_SETTINGS };
       const parsed = JSON.parse(raw);
       const merged = { ...DEFAULT_SETTINGS, ...parsed };
@@ -108,9 +124,7 @@ const MKW_AutoDiag = (function () {
   }
 
   function saveSettings() {
-    try {
-      localStorage.setItem(CFG_KEY, JSON.stringify(settings));
-    } catch {}
+    safeStorageSet(CFG_KEY, JSON.stringify(settings));
   }
 
   function getSettings() {
@@ -173,7 +187,7 @@ const MKW_AutoDiag = (function () {
 
   function getSelectedWbMap() {
     try {
-      const raw = localStorage.getItem(getDiagWbMapKey());
+      const raw = safeStorageGet(getDiagWbMapKey());
       const obj = raw ? JSON.parse(raw) : {};
       return (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
     } catch {
@@ -182,9 +196,7 @@ const MKW_AutoDiag = (function () {
   }
 
   function saveSelectedWbMap(mapObj) {
-    try {
-      localStorage.setItem(getDiagWbMapKey(), JSON.stringify(mapObj || {}));
-    } catch {}
+    safeStorageSet(getDiagWbMapKey(), JSON.stringify(mapObj || {}));
   }
 
   function countSelectedWbEntries() {
@@ -421,11 +433,11 @@ const MKW_AutoDiag = (function () {
   }
 
   function getCardPinNote() {
-    try { return String(localStorage.getItem(getCardPinNoteKey()) || ''); } catch { return ''; }
+    return String(safeStorageGet(getCardPinNoteKey()) || '');
   }
 
   function setCardPinNote(text) {
-    try { localStorage.setItem(getCardPinNoteKey(), String(text || '').trim().slice(0, 1200)); } catch {}
+    safeStorageSet(getCardPinNoteKey(), String(text || '').trim().slice(0, 1200));
   }
 
   function getHistory() {
@@ -1035,7 +1047,7 @@ const MKW_AutoDiag = (function () {
     selfFixKey = getFloorDedupeKey(typeof getSTContext === 'function' ? getSTContext() : null, floor);
     selfFixUntil = Date.now() + 1500;
     ctx.chat[floor].mes = nextMes;
-    refreshHostFloorUi(floor);
+    refreshHostFloorUi(floor, { save: true, onlyIfNotOpen: false, mesModified: true });
 
     item.msgApplied = true;
     item.msgSnap = { floor, origMes };
@@ -1301,10 +1313,15 @@ const MKW_AutoDiag = (function () {
   function cancelOrAbort({ silent = false } = {}) {
     autoRunToken += 1;
     clearPendingTimers();
-    const hadInFlight = Boolean(currentAbortCtrl);
+    const hadInFlight = Boolean(currentAbortCtrl || isBusy);
+    if (hadInFlight) {
+      diagReqToken += 1;
+      isBusy = false;
+    }
     if (currentAbortCtrl) {
       userAbortedFlag = true;
       try { currentAbortCtrl.abort(); } catch {}
+      currentAbortCtrl = null;
     }
     const floorToRefresh = activeAutoFloor;
     activeAutoFloor = -1;
@@ -1348,75 +1365,85 @@ const MKW_AutoDiag = (function () {
   }
 
   async function runDiagnosis({ userPrompt = '', targetFloor = -1, isAuto = false } = {}) {
-    await ensureSessionLoaded();
-    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
-    const inferredFloor = (!isAuto && targetFloor < 0 && userPrompt) ? parseFloorFromNaturalText(userPrompt, ctx?.chat) : -1;
-    const floor = findTargetAiFloor(inferredFloor >= 0 ? inferredFloor : targetFloor);
-    const profile = typeof MKW_VariableBridge !== 'undefined' && MKW_VariableBridge.detectCardVariableProfile
-      ? MKW_VariableBridge.detectCardVariableProfile()
-      : { isVariableCard: false, kind: 'text_card' };
-
-    const willRunMsg = Boolean(settings.enableMsgFix);
-    const willRunVar = Boolean(settings.enableVarFix && profile.isVariableCard);
-    if (isAuto) {
-      if (!settings.masterEnabled || !settings.autoTrigger) return { ok: false, skipped: true, reason: '自动诊断未开启' };
-      if (!profile.isVariableCard && settings.skipAutoOnTextCard) return { ok: false, skipped: true, reason: '纯文字卡已设为跳过自动诊断' };
-      if (!willRunMsg && !willRunVar) return { ok: false, skipped: true, reason: '无已开启的有效诊断轨道，已跳过' };
-    } else {
+    if (isBusy) {
+      return { ok: false, skipped: true, busy: true, reason: '诊断任务正在进行中' };
+    }
+    if (!isAuto && pendingTimers.length > 0) {
       // 手动入口（诊本楼/输入框/重跑）优先静默取消正在倒计时的自动任务，避免双请求撞车
-      if (pendingTimers.length > 0 && !isBusy) {
-        cancelOrAbort({ silent: true });
-      }
+      cancelOrAbort({ silent: true });
     }
-
-    if (floor >= 0 && ctx) {
-      markFloorDiagnosed(getFloorDedupeKey(ctx, floor));
-    }
-
-    if (userPrompt) {
-      history.push({
-        id: `du_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        role: 'user',
-        timestamp: Date.now(),
-        content: userPrompt
-      });
-      if (history.length > 120) {
-        const keepRawFrom = history.length - 40;
-        for (let i = 0; i < keepRawFrom; i++) {
-          if (history[i] && history[i].rawReply) history[i].rawReply = '';
-        }
-      }
-      await persistSession();
-      onUpdateCb?.();
-    }
-
-    const isCasualMode = isCasualDiagPrompt(userPrompt, isAuto);
-
-    if (floor < 0 && !isCasualMode) {
-      history.push({
-        id: `da_${Date.now()}`,
-        role: 'assistant',
-        timestamp: Date.now(),
-        isError: true,
-        content: '当前聊天还没有 AI 回复楼层可供诊断。'
-      });
-      await persistSession();
-      onUpdateCb?.();
-      return { ok: false };
-    }
-
     isBusy = true;
-    userAbortedFlag = false;
-    currentAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    onUpdateCb?.();
+    const reqToken = ++diagReqToken;
+    const isStaleReq = () => reqToken !== diagReqToken;
+    let abortCtrl = null;
 
     try {
+      await ensureSessionLoaded();
+      if (isStaleReq()) return { ok: false, aborted: true, stale: true, reason: '诊断请求已过期' };
+      const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+      const inferredFloor = (!isAuto && targetFloor < 0 && userPrompt) ? parseFloorFromNaturalText(userPrompt, ctx?.chat) : -1;
+      const floor = findTargetAiFloor(inferredFloor >= 0 ? inferredFloor : targetFloor);
+      const profile = typeof MKW_VariableBridge !== 'undefined' && MKW_VariableBridge.detectCardVariableProfile
+        ? MKW_VariableBridge.detectCardVariableProfile()
+        : { isVariableCard: false, kind: 'text_card' };
+
+      const willRunMsg = Boolean(settings.enableMsgFix);
+      const willRunVar = Boolean(settings.enableVarFix && profile.isVariableCard);
+      if (isAuto) {
+        if (!settings.masterEnabled || !settings.autoTrigger) return { ok: false, skipped: true, reason: '自动诊断未开启' };
+        if (!profile.isVariableCard && settings.skipAutoOnTextCard) return { ok: false, skipped: true, reason: '纯文字卡已设为跳过自动诊断' };
+        if (!willRunMsg && !willRunVar) return { ok: false, skipped: true, reason: '无已开启的有效诊断轨道，已跳过' };
+      }
+
+      if (floor >= 0 && ctx) {
+        markFloorDiagnosed(getFloorDedupeKey(ctx, floor));
+      }
+
+      if (userPrompt) {
+        history.push({
+          id: `du_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          role: 'user',
+          timestamp: Date.now(),
+          content: userPrompt
+        });
+        if (history.length > 120) {
+          const keepRawFrom = history.length - 40;
+          for (let i = 0; i < keepRawFrom; i++) {
+            if (history[i] && history[i].rawReply) history[i].rawReply = '';
+          }
+        }
+        await persistSession();
+        if (isStaleReq()) return { ok: false, aborted: true, stale: true, reason: '诊断请求已过期' };
+        onUpdateCb?.();
+      }
+
+      const isCasualMode = isCasualDiagPrompt(userPrompt, isAuto);
+
+      if (floor < 0 && !isCasualMode) {
+        history.push({
+          id: `da_${Date.now()}`,
+          role: 'assistant',
+          timestamp: Date.now(),
+          isError: true,
+          content: '当前聊天还没有 AI 回复楼层可供诊断。'
+        });
+        await persistSession();
+        onUpdateCb?.();
+        return { ok: false };
+      }
+
+      userAbortedFlag = false;
+      abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      currentAbortCtrl = abortCtrl;
+      onUpdateCb?.();
+
       const { systemPrompt, promptText } = isCasualMode
         ? {
             systemPrompt: '当前是玩家在「质检」对话框里与你的日常闲聊（并非下达诊断、查错或改数任务）。请完全以当前值班同事的现代白话自然聊天、接梗或聊工坊日常，可自然分 2~3 个短段回复、段间空一行（像微信连发两三条消息一样轻松）；严禁主动检查或汇报任何楼层正文、状态栏或变量数据，也不要输出 JSON。',
             promptText: userPrompt,
           }
         : await collectDiagContext(floor, userPrompt, [], isAuto);
+      if (isStaleReq()) return { ok: false, aborted: true, stale: true, reason: '诊断请求已过期' };
       let cfg = typeof loadConfig === 'function' ? loadConfig() : {};
       if ((!Array.isArray(cfg.llmPresets) || cfg.llmPresets.length === 0) && typeof loadConfigFromIDB === 'function') {
         try {
@@ -1561,6 +1588,7 @@ const MKW_AutoDiag = (function () {
             sendOpts.returnFull = true;
           }
           const resp = await sender(cfg, messages, sendOpts);
+          if (isStaleReq()) return { ok: false, aborted: true, stale: true, reason: '诊断请求已过期' };
           if (useDiagToolSink && resp && typeof resp === 'object' && Array.isArray(resp.toolCalls)) {
             const sinkCalls = resp.toolCalls.filter((tc) => tc && tc.function && tc.function.name === (typeof JB_TOOL_NAME !== 'undefined' ? JB_TOOL_NAME : 'display_stream'));
             const extracted = typeof jbExtractPayload === 'function'
@@ -1602,12 +1630,12 @@ const MKW_AutoDiag = (function () {
         }
       }
 
-      if (userAbortedFlag || currentAbortCtrl?.signal?.aborted) {
-        if (isAuto) {
+      if (isStaleReq() || userAbortedFlag || abortCtrl?.signal?.aborted || currentAbortCtrl?.signal?.aborted) {
+        if (!isStaleReq() && isAuto) {
           try { if (typeof MKW_VariableBridge !== 'undefined') MKW_VariableBridge.ensureFloorStatData?.(floor); } catch {}
           refreshHostFloorUi(floor, { save: false, onlyIfNotOpen: true });
         }
-        return { ok: false, aborted: true, reason: '已取消本次诊断' };
+        return { ok: false, aborted: true, stale: isStaleReq(), reason: isStaleReq() ? '诊断请求已过期' : '已取消本次诊断' };
       }
 
       if (!parsed) {
@@ -1760,11 +1788,13 @@ const MKW_AutoDiag = (function () {
       }
       return { ok: true, id: aiMsgId, diagResult: parsed };
     } finally {
-      currentAbortCtrl = null;
-      isBusy = false;
-      activeAutoFloor = -1;
-      activeAutoPhase = 'idle';
-      onUpdateCb?.();
+      if (reqToken === diagReqToken) {
+        currentAbortCtrl = null;
+        isBusy = false;
+        activeAutoFloor = -1;
+        activeAutoPhase = 'idle';
+        onUpdateCb?.();
+      }
     }
   }
 

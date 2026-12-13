@@ -133,18 +133,49 @@ let toastTimer = null;
 let vpResizeHandler = null;
 let workbenchPersonaUnsub = null;
 const workbenchCleanupFns = [];
+const workbenchPendingTimers = new Set();
+
+function scheduleWorkbenchTimer(fn, ms) {
+  const tid = setTimeout(() => {
+    workbenchPendingTimers.delete(tid);
+    try { fn(); } catch {}
+  }, ms);
+  workbenchPendingTimers.add(tid);
+  return tid;
+}
+
+function syncFloatOrbA11y() {
+  try {
+    const topDoc = getTopWin()?.document;
+    const orbEl = topDoc?.getElementById?.(FLOAT_ORB_ID);
+    if (!orbEl) return;
+    if (!orbEl.getAttribute('aria-label')) orbEl.setAttribute('aria-label', `${EXT_NAME}悬浮入口`);
+    if (!orbEl.getAttribute('title')) orbEl.setAttribute('title', `${EXT_NAME}（单点呼出，拖动可换侧或调高度）`);
+  } catch {}
+}
 
 function registerWorkbenchCleanup(fn) {
   if (typeof fn === 'function') workbenchCleanupFns.push(fn);
 }
 
 function disposeWorkbenchListeners() {
+  for (const tid of workbenchPendingTimers) {
+    try { clearTimeout(tid); } catch {}
+  }
+  workbenchPendingTimers.clear();
+  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  if (chatSaveTimer) { clearTimeout(chatSaveTimer); chatSaveTimer = null; }
+  if (_openIdleTimer) { clearTimeout(_openIdleTimer); _openIdleTimer = null; }
+  if (_openScrollTimer) { clearTimeout(_openScrollTimer); _openScrollTimer = null; }
+  if (_modalTabSwitchTimer) { clearTimeout(_modalTabSwitchTimer); _modalTabSwitchTimer = null; }
   while (workbenchCleanupFns.length > 0) {
     const fn = workbenchCleanupFns.pop();
     try { fn(); } catch {}
   }
   try {
+    delete window.__mkwOnConfigSaveFailed;
     const topWin = getTopWin();
+    if (topWin && topWin.__mkwOnConfigSaveFailed) delete topWin.__mkwOnConfigSaveFailed;
     if (vpResizeHandler && topWin) {
       topWin.removeEventListener('resize', vpResizeHandler);
       if (topWin.visualViewport) {
@@ -371,7 +402,7 @@ function scrollChatContainerToBottom(el, force = true) {
   } else {
     go();
   }
-  setTimeout(go, 80);
+  scheduleWorkbenchTimer(go, 80);
 }
 
 function scrollActiveDialogChatToBottom(modal, explicitTab = '') {
@@ -447,6 +478,7 @@ function updateStreamBubbleFast(modal, msgIdx, partialText) {
 function openModal() {
   const _t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   ensureModalMounted();
+  syncFloatOrbA11y();
   const _tMount = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const topDoc = getTopWin().document;
   const bd = topDoc.getElementById(BACKDROP_ID);
@@ -546,6 +578,7 @@ function openModal() {
         }
       }
       if (changed) {
+        saveConfig(cfg);
         markModalDirty();
         refreshAllViews();
       }
@@ -851,7 +884,7 @@ function ensureModalMounted() {
       <div class="tr-hd-top" title="按住此处拖动窗口">
         <div class="tr-title-wrap">
           <span class="tr-title">幕后工坊</span>
-          <span id="tr_ver_btn" class="tr-ver" role="button" tabindex="0" title="版本更新与快捷入口">v${EXT_VERSION}<span id="tr_ver_upd_tag" class="tr-ver-upd-tag" style="display:none;">更新</span></span>
+          <span id="tr_ver_btn" class="tr-ver" role="button" tabindex="0" title="版本更新与快捷入口" aria-label="版本更新与快捷入口">v${EXT_VERSION}<span id="tr_ver_upd_tag" class="tr-ver-upd-tag" style="display:none;">更新</span></span>
           <span class="tr-drag-hint">⠿ 可拖动/右下缩放</span>
         </div>
         <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">
@@ -1572,7 +1605,7 @@ function ensureModalMounted() {
   backdrop.appendChild(modal);
   (topDoc.documentElement || topDoc.body).appendChild(backdrop);
   // 性能优化：质检部门移出首次打开同步挂载路径，优先切到「质检」时按需挂载，或等首帧完全绘制空闲后静默挂载
-  setTimeout(() => {
+  scheduleWorkbenchTimer(() => {
     if (_diagMounted) return;
     const ric = getTopWin()?.requestIdleCallback;
     if (typeof ric === 'function') ric(() => ensureDiagMounted(modal), { timeout: 2500 });
@@ -1599,7 +1632,7 @@ function ensureModalMounted() {
       const tag = String(ev?.target?.tagName || '').toLowerCase();
       if (tag !== 'textarea' && tag !== 'input' && tag !== 'select') return;
       [180, 320, 520].forEach((ms) => {
-        setTimeout(() => {
+        scheduleWorkbenchTimer(() => {
           if (backdrop.classList.contains('open')) syncViewportBox();
         }, ms);
       });
@@ -3097,6 +3130,7 @@ function bindModalEvents(modal) {
         modal._editingEndpointId = cfg.endpoints[0].id;
         const resetCnt = typeof cleanupDeletedRouteRefs === 'function' ? cleanupDeletedRouteRefs(cfg, { deletedEpId: deletedId }) : 0;
         if (modal._syncRoutingDraftFromCfg) modal._syncRoutingDraftFromCfg();
+        if (modal._syncCasualDraftFromCfg) modal._syncCasualDraftFromCfg();
         saveConfig(cfg);
         renderSettingsTab(modal);
         showToast(resetCnt > 0 ? `🗑 已删除「${epName}」，${resetCnt} 个关联模块已回退全局` : `🗑 已删除 API 配置「${epName}」`);

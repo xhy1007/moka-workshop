@@ -462,9 +462,21 @@ function validateCardOperations(cardOps = []) {
     if (action === 'patch' && (!Array.isArray(op.patches) || op.patches.length === 0)) {
       errors.push('action=patch 缺少 patches 数组');
     }
-    if (target === 'regex' && action !== 'delete' && op.findRegex) {
-      const rxErr = testRegexSyntax(op.findRegex);
-      if (rxErr) errors.push(rxErr);
+    if (target === 'regex' && action !== 'delete') {
+      if (op.findRegex) {
+        const rxErr = testRegexSyntax(op.findRegex);
+        if (rxErr) errors.push(rxErr);
+      }
+      if (typeof op.replaceString === 'string' && op.replaceString.trim()) {
+        const danger = checkDangerousCode(op.replaceString);
+        if (danger) errors.push(danger);
+      }
+      if (Array.isArray(op.patches)) {
+        for (const p of op.patches) {
+          const danger = checkDangerousCode(String(p?.replace ?? p?.after ?? ''));
+          if (danger) { errors.push(danger); break; }
+        }
+      }
     }
     if (target === 'script' && action !== 'delete') {
       if (typeof op.content === 'string' && op.content.trim()) {
@@ -519,9 +531,21 @@ function validateGlobalOperations(globalOps = [], auth = {}) {
     }
 
     if (target === 'global_regex') {
-      if (action !== 'delete' && op.findRegex) {
-        const rxErr = testRegexSyntax(op.findRegex);
-        if (rxErr) errors.push(rxErr);
+      if (action !== 'delete') {
+        if (op.findRegex) {
+          const rxErr = testRegexSyntax(op.findRegex);
+          if (rxErr) errors.push(rxErr);
+        }
+        if (typeof op.replaceString === 'string' && op.replaceString.trim()) {
+          const danger = checkDangerousCode(op.replaceString);
+          if (danger) errors.push(danger);
+        }
+        if (Array.isArray(op.patches)) {
+          for (const p of op.patches) {
+            const danger = checkDangerousCode(String(p?.replace ?? p?.after ?? ''));
+            if (danger) { errors.push(danger); break; }
+          }
+        }
       }
       if (action !== 'create') {
         errors.push(`安全隔离：已禁止修改或删除已有全局正则「${name || id}」，仅保留只读分析与新建`);
@@ -574,9 +598,15 @@ function validateExportFiles(exportFiles = []) {
       const danger = checkDangerousCode(content);
       if (danger) errors.push(danger);
     }
-    if (ftype === 'regex_json' && f.findRegex) {
-      const rxErr = testRegexSyntax(f.findRegex);
-      if (rxErr) errors.push(rxErr);
+    if (ftype === 'regex_json') {
+      if (f.findRegex) {
+        const rxErr = testRegexSyntax(f.findRegex);
+        if (rxErr) errors.push(rxErr);
+      }
+      if (typeof f.replaceString === 'string' && f.replaceString.trim()) {
+        const danger = checkDangerousCode(f.replaceString);
+        if (danger) errors.push(danger);
+      }
     }
     return {
       ...f,

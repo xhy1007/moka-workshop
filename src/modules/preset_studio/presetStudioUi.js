@@ -31,6 +31,7 @@ const MKW_PresetStudioUi = (function () {
       host_card_regex: true,
       host_global_regex: false,
       host_preset_regex: false,
+      host_preset_script: false,
       host_card_script: false,
       host_global_script: false,
       host_git_plugin: false,
@@ -226,17 +227,30 @@ const MKW_PresetStudioUi = (function () {
             });
           });
         }
-        // 同步扫描当前活跃预设绑定的正则（只读，自动隐藏工坊自身）
+        // 同步扫描当前活跃预设绑定的正则与脚本（只读，自动隐藏工坊自身；兼容 TavernHelper 与 oai_settings 兜底）
         try {
           const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
-          const activeP = topWin?.TavernHelper?.getPreset?.('in_use');
+          const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+          let activeP = null;
+          try { activeP = topWin?.TavernHelper?.getPreset?.('in_use') || null; } catch {}
+          const oaiFallback = ctx?.chatCompletionSettings || topWin?.oai_settings || null;
+          const activeExt = activeP?.extensions && typeof activeP.extensions === 'object' ? activeP.extensions : null;
+          const oaiExt = oaiFallback?.extensions && typeof oaiFallback.extensions === 'object' ? oaiFallback.extensions : null;
+
+          const seenRx = new Set();
           const pRxList = [
-            ...(Array.isArray(activeP?.extensions?.SPreset?.RegexBinding?.regexes) ? activeP.extensions.SPreset.RegexBinding.regexes : []),
-            ...(Array.isArray(activeP?.extensions?.regex_scripts) ? activeP.extensions.regex_scripts : []),
+            ...(Array.isArray(activeExt?.SPreset?.RegexBinding?.regexes) ? activeExt.SPreset.RegexBinding.regexes : []),
+            ...(Array.isArray(activeExt?.regex_scripts) ? activeExt.regex_scripts : []),
+            ...(Array.isArray(oaiExt?.SPreset?.RegexBinding?.regexes) ? oaiExt.SPreset.RegexBinding.regexes : []),
+            ...(Array.isArray(oaiExt?.regex_scripts) ? oaiExt.regex_scripts : []),
           ];
           pRxList.forEach((r, idx) => {
+            if (!r || typeof r !== 'object') return;
             const nm = String(r?.scriptName || r?.name || `预设正则 #${idx + 1}`);
             if (isSelfWorkshop(nm, r?.id)) return;
+            const dedupKey = r?.id ? `id:${r.id}` : `nm:${nm}::${String(r?.findRegex || '')}`;
+            if (seenRx.has(dedupKey)) return;
+            seenRx.add(dedupKey);
             const content = JSON.stringify(r || {}, null, 2);
             items.push({
               uid: `preset_rx::${r?.id || idx}`,
@@ -247,6 +261,42 @@ const MKW_PresetStudioUi = (function () {
               enabled: !r?.disabled,
               content,
               filename: sanitizeAssetFilename(nm, '_预设正则.json'),
+              tokens: estTok(content),
+            });
+          });
+
+          let thPresetScripts = [];
+          try {
+            const s = topWin?.TavernHelper?.getScripts?.({ type: 'preset' });
+            if (Array.isArray(s)) thPresetScripts = s;
+          } catch {}
+          const seenSc = new Set();
+          const pScList = [
+            ...(Array.isArray(activeExt?.TavernHelper_scripts) ? activeExt.TavernHelper_scripts : []),
+            ...(Array.isArray(activeExt?.tavern_helper?.scripts) ? activeExt.tavern_helper.scripts : []),
+            ...(Array.isArray(oaiExt?.TavernHelper_scripts) ? oaiExt.TavernHelper_scripts : []),
+            ...(Array.isArray(oaiExt?.tavern_helper?.scripts) ? oaiExt.tavern_helper.scripts : []),
+            ...thPresetScripts,
+          ];
+          pScList.forEach((s, idx) => {
+            if (!s || typeof s !== 'object') return;
+            const nm = String(s?.name || s?.scriptName || `预设脚本 #${idx + 1}`);
+            if (isSelfWorkshop(nm, s?.id)) return;
+            const dedupKey = s?.id ? `id:${s.id}` : `nm:${nm}`;
+            if (seenSc.has(dedupKey)) return;
+            seenSc.add(dedupKey);
+            const hasCode = typeof s?.content === 'string' && s.content.trim();
+            const content = hasCode ? s.content : JSON.stringify(s || {}, null, 2);
+            const ext = hasCode ? '_预设脚本.js' : '_预设脚本.json';
+            items.push({
+              uid: `preset_sc::${s?.id || idx}`,
+              group: 'preset_script',
+              groupLabel: '预设绑定脚本',
+              kind: 'script',
+              name: nm,
+              enabled: s?.enabled !== undefined ? Boolean(s.enabled) : !s?.disabled,
+              content,
+              filename: sanitizeAssetFilename(nm, ext),
               tokens: estTok(content),
             });
           });
@@ -1302,6 +1352,7 @@ const MKW_PresetStudioUi = (function () {
         { key: 'card_regex', title: '🎭 角色卡局部正则' },
         { key: 'global_regex', title: '🌐 全局正则' },
         { key: 'preset_regex', title: '📑 预设绑定正则' },
+        { key: 'preset_script', title: '📜 预设绑定脚本' },
         { key: 'card_script', title: '📜 角色卡脚本' },
         { key: 'global_script', title: '⚙️ 全局脚本' },
         { key: 'git_plugin', title: '🧩 Git/第三方插件' },
@@ -3660,6 +3711,36 @@ const MKW_PresetStudioUi = (function () {
         snapPresetChatBottom();
       });
     }
+
+    // P1-14a：将 #mkw_ps_viewer 纳入 Esc 关闭层级（在 topWin 捕获阶段先于主面板 topDoc 监听拦截，优先关闭查看器而非主面板）
+    try {
+      const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+      const topDoc = topWin?.document || document;
+      const onViewerEscKeydown = (e) => {
+        if (e.key !== 'Escape') return;
+        if (e.isComposing || e.keyCode === 229) return;
+        if (!viewerState) return;
+        const viewerEl = container.querySelector('#mkw_ps_viewer');
+        if (!viewerEl || !viewerEl.isConnected) return;
+        if (container.offsetParent === null && !viewerEl.offsetParent) return;
+        const modalEl = container.closest?.('.tr-modal') || topDoc?.querySelector?.('.tr-modal');
+        if (modalEl) {
+          const higherOpen = modalEl.querySelector('.tr-sub-mask.open, .tr-about-pop.open, .tr-hd-more-pop.open, #tr_ver_pop.open, .mkw-ve-modal.open, #tr_alb_lb_mask.open, #tr_alb_sheet_mask.open, #tr_alb_picker_mask.open');
+          if (higherOpen) return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        viewerState = null;
+        render();
+      };
+      topWin.addEventListener('keydown', onViewerEscKeydown, true);
+      if (typeof registerWorkbenchCleanup === 'function') {
+        registerWorkbenchCleanup(() => {
+          try { topWin.removeEventListener('keydown', onViewerEscKeydown, true); } catch {}
+        });
+      }
+    } catch {}
 
     ensureSessionLoaded(true).then(() => {
       sessionReady = true;

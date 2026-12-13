@@ -573,7 +573,7 @@ const MKW_PresetTools = (() => {
     const out = {};
     const keys = Object.keys(val).slice(0, 60);
     for (const k of keys) {
-      if (/key|token|secret|password|passwd|auth|cookie|credential|webhook|bearer|private/i.test(k)) {
+      if (/key|token|secret|password|passwd|auth(?!or(?!iz))|cookie|credential|webhook|bearer|private/i.test(k)) {
         out[k] = '[REDACTED]';
       } else {
         out[k] = sanitizeSensitiveObj(val[k], depth + 1);
@@ -1092,7 +1092,11 @@ const MKW_PresetTools = (() => {
           resultText: JSON.stringify({
             validCount: validOps.length,
             blockedCount: blockedOps.length,
-            blockedDetails: blockedOps.map((b) => ({ action: b.op?.action, identifier: b.op?.identifier, reason: b.reason })),
+            blockedDetails: blockedOps.map((b) => ({
+              action: b?.action ?? b?.op?.action,
+              id: b?.id ?? b?.identifier ?? b?.op?.id ?? b?.op?.identifier,
+              reason: b?._blockReason ?? b?.reason,
+            })),
             appliedCount: sim?.appliedCount ?? validOps.length,
             resultingEntryCount: Array.isArray(sim?.entries) ? sim.entries.length : curEntries.length,
           }, null, 2),

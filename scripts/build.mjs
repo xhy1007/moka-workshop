@@ -10,14 +10,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 
-const VERSION = '1.9.10';
+const VERSION = '1.9.11';
 const REPO_OWNER = 'xhy1007';
 const REPO_NAME = 'moka-workshop';
 
 const CHANGELOG = [
-  '意图优先闲聊分流：彻底移除文件篮常驻附件与统筹工具常开的强制硬规则拦截；检测到闲聊时强制关闭工具循环（100% 单次请求）、剥离文件篮上下文并准确标为「闲聊」',
-  '弹性交接班与发信锁定：全工坊 10 位同事按性格在 ±12 分钟内弹性交接班（早到放上一班早撤、晚到由上一班多盯一会儿，全员口供一致），并锁定发信时当班人杜绝跨整点署名错位',
-  '自然首轮交接感：接班人首轮回复自动注入早到/晚到/准点交接语境，无论是接着干活还是纯闲聊都能顺滑过渡，下轮自动撤下绝不复读',
+  '稳定性与 P0 缺陷清零：修复预设草稿 applyOpsToDraftEntries 新版 patches/insertMode 兼容、拦截日志字段透出、HTTP 400 回退重试自动剥离不兼容 tools（保留内置破限 100% 不变）、ReDoS 思考标签线性扫描、以及 .tr-body 裁切 fixed 弹窗问题',
+  '存储与交互体验加固：修复 SSE 无 index/id 续传拼接、IndexedDB 写入顺序与回填 localStorage、彻底清理 10 人个人记忆内存缓存、质检楼层写回持久化与并发防重入锁、悬浮胶囊拖拽防卡死、图库最近阅读定位、以及全模块安全 localStorage 容错',
+  '开源仓库 CI 兼容修复：修复测试沙盒在 Node 20+ V8 vm 下的 delete 兼容问题，GitHub Actions 升级至 Node 22 LTS 并补全仓库根目录 AGPL-3.0 LICENSE',
 ];
 
 for (const rel of JS_MODULE_ORDER) {

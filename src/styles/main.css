@@ -72,6 +72,8 @@
   --tr-bd: #D7E0D9;
   --tr-bd-soft: #E0E8E1;
   --tr-tx: #1B2723;
+  --tr-text: var(--tr-tx);
+  --tr-txt: var(--tr-tx);
   --tr-sub: #3A4D46;
   --tr-muted: #5F726B;
   --tr-mut: #5F726B;
@@ -142,6 +144,8 @@
   --tr-bd: #24332E;
   --tr-bd-soft: #202E29;
   --tr-tx: #E9F0EC;
+  --tr-text: var(--tr-tx);
+  --tr-txt: var(--tr-tx);
   --tr-sub: #B7C7BF;
   --tr-muted: #83978F;
   --tr-mut: #83978F;
@@ -1731,9 +1735,9 @@
   z-index: 2147483641 !important;
 }
 
-/* v0.7.12 流畅度优化：隔离滚动重排，提升安卓 WebView 帧率 */
+/* v0.7.12 流畅度优化：隔离样式重算，避免 layout containment 困住内部 position:fixed 弹窗 */
 #trtp_wn_modal .tr-body {
-  contain: layout style;
+  contain: style;
 }
 #trtp_wn_modal .tr-alb-grid,
 #trtp_wn_modal .tr-alb-shelf-grid,

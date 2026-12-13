@@ -42,6 +42,7 @@ const albState = {
   sheetPhotoId: '',
   charSuggestions: [],
   eventsBound: false,
+  _cfg: null,
 };
 
 function albEsc(s) {
@@ -728,6 +729,7 @@ function renderUploadTagPicker(modal, cfg) {
 }
 
 async function renderAlbumTab(modal, cfg, showToast, copyFn) {
+  if (cfg && typeof cfg === 'object') albState._cfg = cfg;
   if (!albState.eventsBound) {
     bindAlbumEvents(modal, cfg, showToast, copyFn);
     albState.eventsBound = true;
@@ -1320,6 +1322,22 @@ async function renderLightboxFrame(modal) {
   if (total === 0 || albState.lightboxIdx < 0) return;
   const photo = albState.filteredPhotos[albState.lightboxIdx];
   if (!photo) return;
+
+  try {
+    const activeCfg = (albState._cfg && typeof albState._cfg === 'object')
+      ? albState._cfg
+      : (typeof loadConfig === 'function' ? loadConfig() : null);
+    if (albState.activeAlbumId && activeCfg && typeof activeCfg === 'object') {
+      activeCfg.albumLastRead = activeCfg.albumLastRead || {};
+      const framePage = Math.floor(albState.lightboxIdx / ALBUM_PAGE_SIZE) + 1;
+      activeCfg.albumLastRead[albState.activeAlbumId] = {
+        photoId: photo.id,
+        page: framePage || albState.page || 1,
+        updatedAt: Date.now(),
+      };
+      if (typeof saveConfig === 'function') saveConfig(activeCfg);
+    }
+  } catch {}
 
   const imgEl = albLbEl(modal, 'tr_alb_lb_img');
   const cntEl = albLbEl(modal, 'tr_alb_lb_counter');
@@ -1971,14 +1989,6 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
       const idx = albState.filteredPhotos.findIndex((x) => x.id === pid);
       if (idx >= 0) {
         albState.lightboxIdx = idx;
-  try {
-    const curP = albState.filteredPhotos?.[idx];
-    if (curP && albState.activeAlbumId && typeof cfg === 'object') {
-      cfg.albumLastRead = cfg.albumLastRead || {};
-      cfg.albumLastRead[albState.activeAlbumId] = { photoId: curP.id, page: albState.page || 1, updatedAt: Date.now() };
-      saveConfig(cfg);
-    }
-  } catch {}
         renderLightboxFrame(modal);
       } else {
         albLbEl(modal, 'tr_alb_lb_mask').classList.remove('open');

@@ -1060,15 +1060,13 @@ const MKW_PresetAi = (function () {
             if (typeof onToolProgress === 'function') {
               onToolProgress({ round: 0, maxRounds: maxToolRounds, phase: 'fallback', label: toolFallbackNote, trace: [] });
             }
-            if (jb.toolChannel && typeof getDisplayStreamTool === 'function') {
-              apiRequestCount += 1;
-              const fbRes = await sendFn(messages, { signal, tools: [getDisplayStreamTool()], returnFull: true, source: '统筹(降级单轮)' });
-              const fb = extractFromResObj(fbRes);
-              reply = fb.sinkText || fb.content;
-            } else {
-              apiRequestCount += 1;
-              reply = await sendFn(messages, { signal, source: '统筹(降级单轮)' });
-            }
+            // P0-02：仅在 HTTP 400/422 等接口拒绝工具 schema 的降级重试中剥离 tools 与 tool_choice，确保端点可恢复（正常首轮与内置破限完全不受影响）
+            apiRequestCount += 1;
+            const fbOpts = { signal, source: '统筹(降级单轮)' };
+            delete fbOpts.tools;
+            delete fbOpts.tool_choice;
+            const fbMsgs = jb.toolChannel ? coreMessages : messages;
+            reply = await sendFn(fbMsgs, fbOpts);
             break;
           }
           throw err;
@@ -1435,11 +1433,12 @@ const MKW_PresetAi = (function () {
           injection_order: op.injection_order !== undefined ? Number(op.injection_order) : 100,
           _dirty: true,
         };
-        const pos = String(op.position || 'bottom');
+        const anchorId = op.anchorId || op.afterId || op.beforeId || '';
+        const pos = String(op.insertMode || op.position || (op.afterId ? 'after' : (op.beforeId ? 'before' : 'bottom'))).toLowerCase();
         if (pos === 'top') {
           list.unshift(entry);
-        } else if ((pos === 'before' || pos === 'after') && op.anchorId) {
-          const idx = list.findIndex((x) => String(x.id) === String(op.anchorId));
+        } else if ((pos === 'before' || pos === 'after') && anchorId) {
+          const idx = list.findIndex((x) => String(x.id) === String(anchorId));
           if (idx !== -1) list.splice(pos === 'before' ? idx : idx + 1, 0, entry);
           else list.push(entry);
         } else {
@@ -1468,14 +1467,44 @@ const MKW_PresetAi = (function () {
       } else if (action === 'patch') {
         const target = list.find((x) => String(x.id) === String(op.id));
         if (target) {
-          const findStr = String(op.find || '');
-          const repStr = String(op.replace || '');
-          if (findStr && String(target.content || '').includes(findStr)) {
-            target.content = String(target.content).replace(findStr, repStr);
-            target._dirty = true;
-            appliedCount++;
-          } else {
+          const patchList = Array.isArray(op.patches) && op.patches.length > 0
+            ? op.patches
+            : ((op.find !== undefined || op.append !== undefined || op.prepend !== undefined)
+              ? [{ find: op.find ?? '', replace: op.replace ?? '', append: op.append, prepend: op.prepend }]
+              : []);
+          if (patchList.length === 0) {
             patchMisses.push(target.name || op.id);
+          } else {
+            let hitAny = false;
+            for (const pt of patchList) {
+              if (!pt || typeof pt !== 'object') continue;
+              if (typeof applyTolerantTextPatch === 'function') {
+                const res = applyTolerantTextPatch(String(target.content || ''), pt);
+                if (res?.hit) {
+                  target.content = res.text;
+                  target._dirty = true;
+                  hitAny = true;
+                } else {
+                  patchMisses.push(target.name || op.id);
+                }
+              } else {
+                const findStr = String(pt.find || '');
+                const repStr = String(pt.replace ?? '');
+                if (findStr && String(target.content || '').includes(findStr)) {
+                  target.content = String(target.content).replace(findStr, repStr);
+                  target._dirty = true;
+                  hitAny = true;
+                } else {
+                  patchMisses.push(target.name || op.id);
+                }
+              }
+            }
+            if (op.name !== undefined) {
+              target.name = String(op.name);
+              target._dirty = true;
+              hitAny = true;
+            }
+            if (hitAny) appliedCount++;
           }
         }
       } else if (action === 'move') {
@@ -1483,11 +1512,12 @@ const MKW_PresetAi = (function () {
         if (idx !== -1) {
           const [item] = list.splice(idx, 1);
           item._dirty = true;
-          const pos = String(op.position || 'top');
+          const anchorId = op.anchorId || op.afterId || op.beforeId || '';
+          const pos = String(op.insertMode || op.position || (op.afterId ? 'after' : (op.beforeId ? 'before' : 'top'))).toLowerCase();
           if (pos === 'top') list.unshift(item);
           else if (pos === 'bottom') list.push(item);
-          else if ((pos === 'before' || pos === 'after') && op.anchorId) {
-            const aIdx = list.findIndex((x) => String(x.id) === String(op.anchorId));
+          else if ((pos === 'before' || pos === 'after') && anchorId) {
+            const aIdx = list.findIndex((x) => String(x.id) === String(anchorId));
             if (aIdx !== -1) list.splice(pos === 'before' ? aIdx : aIdx + 1, 0, item);
             else list.push(item);
           } else {

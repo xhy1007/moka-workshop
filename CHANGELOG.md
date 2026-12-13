@@ -1,5 +1,10 @@
 # 更新日志（CHANGELOG）
 
+## v1.9.11 (2026-12-14)
+- **P0 核心修复**：修复统筹草稿 `applyOpsToDraftEntries` 对 `patches`/`insertMode` 的新格式支持及 `dry_run_preset_patch` 拦截详情字段透出；HTTP 400 不兼容回退重试时剥离 `tools`/`tool_choice`（正常请求与内置破限 100% 保持原样）；将思考标签未闭合检测替换为线性时间扫描杜绝 ReDoS；移除 `.tr-body` 的 `contain: layout` 避免困住 `position: fixed` 子弹窗。
+- **P1/P2 稳定性与体验加固**：兼容 SSE 省略 `index`/`id` 的工具调用续传分片；修复预设正则/脚本 `oai_settings` 与 `TavernHelper_scripts` 兜底及 `#mkw_ps_viewer` 的 Escape 关闭栈；修复 IDB 回填 `localStorage`、外挂库写盘顺序、删除 API 端点同步闲聊草稿、个人记忆彻底清理内存缓存、世界书变更刷新全局套皮缓存、数组导入图鉴保留 `traits`/`isSkin`；质检写回楼层补全持久参数并加 `isBusy` 并发锁与请求令牌；悬浮胶囊补充宿主级拖拽兜底监听；图库 `albumLastRead` 移至灯箱渲染处；补全 13 处裸 `localStorage` 异常捕获与卸载清理；修复 `auth(?!or(?!iz))` 脱敏误伤 `author` 与正则替换模板高危代码校验。
+- **CI 与开源仓库规范**：修复 `tests/run-tests.mjs` 在 Node 20+ 下的 `vm` 沙盒属性删除兼容问题，升级 `.github/workflows/release.yml` 至 Node 22 LTS，并在仓库根目录补全 `LICENSE`（AGPL-3.0）。
+
 ## v1.9.8 (2026-12-13)
 
 ### 七路全功能实测 P0/P1 全量修复与 CI 构建修复

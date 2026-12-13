@@ -4,7 +4,7 @@
  */
 (() => {
   'use strict';
-  const INLINE_CSS = "/* 同人套皮 v0.1.3 — 修复世界书列表折叠挤压 Bug、支持世界书区拖动调高、精简小号生成按钮 */\n\n#trtp_wn_toast {\n  position: fixed;\n  left: 50%;\n  top: calc(16px + max(env(safe-area-inset-top, 0px), var(--tt-inset-top, 0px)));\n  transform: translateX(-50%) translateY(-10px);\n  z-index: 2147483639;\n  background: #141C19;\n  color: #ffffff;\n  border: 1px solid rgba(255, 255, 255, 0.14);\n  border-radius: 999px;\n  padding: 8px 16px;\n  font-size: 12.5px;\n  font-weight: 600;\n  max-width: 90vw;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);\n  opacity: 0;\n  pointer-events: none;\n  transition: opacity 0.18s ease, transform 0.18s ease;\n}\n#trtp_wn_toast.err {\n  background: #dc2626;\n  border-color: #fca5a5;\n  white-space: normal;\n  border-radius: 14px;\n  line-height: 1.45;\n  text-align: center;\n  word-break: break-word;\n}\n#trtp_wn_toast.show {\n  opacity: 1;\n  transform: translateX(-50%) translateY(0);\n}\n#trtp_wn_toast.clickable {\n  pointer-events: auto;\n  cursor: pointer;\n  background: #285446;\n  border-color: rgba(255, 255, 255, 0.45);\n}\n#trtp_wn_toast.clickable.err {\n  background: #dc2626;\n  border-color: #fca5a5;\n}\n\n#trtp_wn_backdrop {\n  position: fixed !important;\n  inset: 0 !important;\n  width: 100vw !important;\n  height: 100vh !important;\n  height: 100dvh !important;\n  z-index: 2147483632 !important;\n  background: rgba(9, 11, 18, 0.52) !important;\n  display: none !important;\n  overflow: hidden !important;\n  overscroll-behavior: contain !important;\n}\n#trtp_wn_backdrop.open {\n  display: block !important;\n}\n\n#trtp_wn_modal {\n  /* 松烟暗金 · Quiet Luxury 日间（雾青宣纸） */\n  --tr-bg: #F2F5F2;\n  --tr-hd: #FAFBF9;\n  --tr-card: #FCFDFB;\n  --tr-soft: #E8EEE9;\n  --tr-soft-hover: #DCE5DD;\n  --tr-bd: #D7E0D9;\n  --tr-bd-soft: #E0E8E1;\n  --tr-tx: #1B2723;\n  --tr-sub: #3A4D46;\n  --tr-muted: #5F726B;\n  --tr-mut: #5F726B;\n  --tr-accent: #285446;\n  --tr-acc: #285446;\n  --tr-accent-soft: #E3EFEA;\n  --tr-accent-tx: #F5FAF8;\n  --tr-gold: #8D6A38;\n  --tr-ok: #20573E;\n  --tr-ok-bg: #E7F3EC;\n  --tr-ok-bd: #C1DFCE;\n  --tr-warn: #855E24;\n  --tr-warn-bg: #F8F1E3;\n  --tr-warn-bd: #E2CFA8;\n  --tr-err: #B43737;\n  --tr-input: #EFF4EF;\n  --tr-chat-bg: #EAEFE9;\n  --tr-chat-pattern: repeating-linear-gradient(\n    -45deg,\n    rgba(40, 84, 70, 0.032) 0px,\n    rgba(40, 84, 70, 0.032) 1px,\n    transparent 1px,\n    transparent 10px\n  );\n  --tr-user-bg: #285446;\n  --tr-user-tx: #F4FAF7;\n  --tr-user-bd: #21473B;\n  --tr-user-shadow: 0 4px 12px rgba(40, 84, 70, 0.18);\n  --tr-ai-bg: #FCFDFB;\n  --tr-ai-tx: #1F2D28;\n  --tr-ai-bd: #D8E2DA;\n  --tr-ai-bar: #B28C52;\n  --tr-ai-shadow: 0 2px 9px rgba(24, 44, 36, 0.05);\n\n  position: fixed !important;\n  left: 12px;\n  top: 24px;\n  width: calc(100vw - 24px);\n  height: calc(100vh - 48px);\n  height: calc(100dvh - 48px);\n  min-width: 280px !important;\n  min-height: 200px !important;\n  container-type: inline-size;\n  max-width: 100vw !important;\n  max-height: 100vh !important;\n  max-height: 100dvh !important;\n  background: var(--tr-bg) !important;\n  color: var(--tr-tx) !important;\n  border: 1px solid var(--tr-bd) !important;\n  border-radius: 16px !important;\n  display: flex !important;\n  flex-direction: column !important;\n  overflow: hidden !important;\n  box-sizing: border-box !important;\n  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.36) !important;\n  font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Noto Sans SC\", sans-serif;\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n#trtp_wn_modal.dark {\n  /* 松烟暗金 · Quiet Luxury 黑夜（墨绿鎏金） */\n  --tr-bg: #0F1513;\n  --tr-hd: #141C19;\n  --tr-card: #17211E;\n  --tr-soft: #1C2724;\n  --tr-soft-hover: #253430;\n  --tr-bd: #24332E;\n  --tr-bd-soft: #202E29;\n  --tr-tx: #E9F0EC;\n  --tr-sub: #B7C7BF;\n  --tr-muted: #83978F;\n  --tr-mut: #83978F;\n  --tr-accent: #C9A96E;\n  --tr-acc: #C9A96E;\n  --tr-accent-soft: #26251C;\n  --tr-accent-tx: #111815;\n  --tr-gold: #D7B980;\n  --tr-ok: #7FD1B2;\n  --tr-ok-bg: #142A23;\n  --tr-ok-bd: #254C3F;\n  --tr-warn: #DFC28B;\n  --tr-warn-bg: #292316;\n  --tr-warn-bd: #4A3D22;\n  --tr-err: #E57373;\n  --tr-input: #1B2622;\n  --tr-chat-bg: #0C1210;\n  --tr-chat-pattern: repeating-linear-gradient(\n    -45deg,\n    rgba(201, 169, 110, 0.036) 0px,\n    rgba(201, 169, 110, 0.036) 1px,\n    transparent 1px,\n    transparent 10px\n  );\n  --tr-user-bg: #1F3D34;\n  --tr-user-tx: #EAF6F1;\n  --tr-user-bd: #305C4F;\n  --tr-user-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);\n  --tr-ai-bg: #16201D;\n  --tr-ai-tx: #E2EBE7;\n  --tr-ai-bd: #253530;\n  --tr-ai-bar: #C9A96E;\n  --tr-ai-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);\n}\n\n#trtp_wn_modal * {\n  box-sizing: border-box;\n}\n\n#trtp_wn_modal .tr-hd {\n  flex: 0 0 auto;\n  background: var(--tr-card);\n  border-bottom: 1px solid var(--tr-bd);\n  padding: 10px 14px 0;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n#trtp_wn_modal .tr-hd-top {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  cursor: move;\n  user-select: none;\n  touch-action: none;\n  padding: 2px 0;\n  flex-wrap: nowrap;\n}\n\n#trtp_wn_modal .tr-title-wrap {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  overflow: hidden;\n}\n\n#trtp_wn_modal .tr-drag-hint {\n  font-size: 11px;\n  color: var(--tr-muted);\n  opacity: 0.75;\n  white-space: nowrap;\n}\n@media (max-width: 520px) {\n  #trtp_wn_modal .tr-drag-hint {\n    display: none;\n  }\n}\n\n#trtp_wn_modal .tr-title {\n  font-size: 15px;\n  font-weight: 800;\n  white-space: nowrap;\n}\n\n#trtp_wn_modal .tr-ver {\n  font-size: 10.5px;\n  color: var(--tr-muted);\n  background: var(--tr-soft);\n  padding: 2px 7px;\n  border-radius: 999px;\n  white-space: nowrap;\n}\n\n#trtp_wn_modal .tr-tabs {\n  display: grid;\n  grid-template-columns: repeat(6, minmax(0, 1fr));\n  gap: 2px;\n}\n\n#trtp_wn_modal .tr-tab {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 2px;\n  border: none;\n  border-bottom: 2.5px solid transparent;\n  background: transparent;\n  color: var(--tr-muted);\n  font-size: 10.5px;\n  line-height: 1.15;\n  font-weight: 700;\n  padding: 5px 2px 6px;\n  cursor: pointer;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n#trtp_wn_modal .tr-tab .tr-tab-ico {\n  font-size: 15px;\n  line-height: 1;\n}\n#trtp_wn_modal .tr-mini-bar {\n  background: var(--tr-card);\n  border: 1px solid var(--tr-bd);\n  border-radius: 10px;\n  overflow: hidden;\n  display: flex;\n  flex-direction: column;\n}\n#trtp_wn_modal .tr-mini-fold {\n  border-bottom: 1px solid var(--tr-bd);\n}\n#trtp_wn_modal .tr-mini-fold:last-child {\n  border-bottom: none;\n}\n#trtp_wn_modal .tr-mini-fold > summary {\n  cursor: pointer;\n  font-weight: 700;\n  font-size: 11.5px;\n  line-height: 1.25;\n  padding: 5px 8px;\n  user-select: none;\n  list-style: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 5px;\n}\n#trtp_wn_modal .tr-mini-fold > summary::-webkit-details-marker {\n  display: none;\n}\n#trtp_wn_modal .tr-mini-fold > summary::after {\n  content: '▾';\n  font-size: 11px;\n  color: var(--tr-muted);\n  flex-shrink: 0;\n  transition: transform .15s;\n}\n#trtp_wn_modal .tr-mini-fold[open] > summary::after {\n  transform: rotate(180deg);\n}\n#trtp_wn_modal .tr-mini-fold-body {\n  padding: 6px 7px 7px;\n  border-top: 1px dashed var(--tr-bd);\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n#trtp_wn_modal .tr-tab.active {\n  color: var(--tr-accent);\n  border-bottom-color: var(--tr-accent);\n}\n\n#trtp_wn_modal .tr-body {\n  flex: 1 1 0%;\n  min-height: 0;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  overscroll-behavior: contain;\n  padding: 12px 12px 28px;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n#trtp_wn_modal .tr-resize-handle {\n  position: absolute;\n  left: 0;\n  right: auto;\n  bottom: 0;\n  width: 22px;\n  height: 22px;\n  z-index: 20;\n  cursor: nesw-resize;\n  touch-action: none;\n  display: flex;\n  align-items: flex-end;\n  justify-content: flex-start;\n  padding: 4px;\n  user-select: none;\n}\n#trtp_wn_modal .tr-resize-handle::after {\n  content: \"\";\n  width: 12px;\n  height: 12px;\n  border-left: 3px solid var(--tr-muted);\n  border-bottom: 3px solid var(--tr-muted);\n  border-radius: 0 0 0 4px;\n  opacity: 0.72;\n}\n#trtp_wn_modal .tr-resize-handle:active::after {\n  border-color: var(--tr-accent);\n  opacity: 1;\n}\n\n#trtp_wn_modal .tr-v-resizer {\n  height: 14px;\n  margin-top: -2px;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  cursor: ns-resize;\n  touch-action: none;\n  user-select: none;\n}\n#trtp_wn_modal .tr-v-resizer::after {\n  content: \"\";\n  width: 44px;\n  height: 4px;\n  border-radius: 999px;\n  background: var(--tr-bd);\n  transition: background 0.15s ease, width 0.15s ease;\n}\n#trtp_wn_modal .tr-v-resizer:hover::after,\n#trtp_wn_modal .tr-v-resizer:active::after {\n  background: var(--tr-accent);\n  width: 60px;\n}\n\n#trtp_wn_modal .tr-pane {\n  display: none;\n  flex-direction: column;\n  gap: 10px;\n}\n#trtp_wn_modal .tr-pane.active {\n  display: flex;\n}\n\n#trtp_wn_modal .tr-card {\n  background: var(--tr-card);\n  border: 1px solid var(--tr-bd);\n  border-radius: 12px;\n  padding: 12px;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n#trtp_wn_modal .tr-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n#trtp_wn_modal .tr-grid-2 {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 8px;\n}\n@media (max-width: 560px) {\n  #trtp_wn_modal .tr-grid-2 {\n    grid-template-columns: 1fr;\n  }\n}\n\n#trtp_wn_modal .tr-label {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  font-size: 12px;\n  color: var(--tr-muted);\n  min-width: 0;\n  flex: 1;\n}\n\n#trtp_wn_modal .tr-chk {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 12.5px;\n  color: var(--tr-tx);\n  cursor: pointer;\n}\n\n#trtp_wn_modal .tr-input,\n#trtp_wn_modal .tr-select,\n#trtp_wn_modal .tr-textarea {\n  width: 100%;\n  background: var(--tr-input);\n  color: var(--tr-tx);\n  border: 1px solid var(--tr-bd);\n  border-radius: 9px;\n  padding: 8px 10px;\n  font-size: 13px;\n  outline: none;\n}\n#trtp_wn_modal .tr-input:focus,\n#trtp_wn_modal .tr-select:focus,\n#trtp_wn_modal .tr-textarea:focus {\n  border-color: var(--tr-accent);\n}\n#trtp_wn_modal .tr-textarea {\n  min-height: 54px;\n  resize: none;\n  font-family: inherit;\n}\n\n#trtp_wn_modal .tr-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 4px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  padding: 7px 12px;\n  font-size: 12.5px;\n  font-weight: 700;\n  cursor: pointer;\n  background: var(--tr-accent);\n  color: var(--tr-accent-tx);\n  white-space: nowrap;\n}\n#trtp_wn_modal .tr-btn.sec {\n  background: var(--tr-soft);\n  color: var(--tr-tx);\n  border-color: var(--tr-bd);\n}\n#trtp_wn_modal .tr-btn.ok {\n  background: var(--tr-ok);\n  color: #ffffff;\n}\n#trtp_wn_modal .tr-btn.warn {\n  background: var(--tr-warn);\n  color: #ffffff;\n}\n#trtp_wn_modal .tr-btn.danger {\n  background: var(--tr-err);\n  color: #ffffff;\n}\n#trtp_wn_modal .tr-btn.sm {\n  padding: 5px 9px;\n  font-size: 12px;\n}\n#trtp_wn_modal .tr-btn.xs {\n  padding: 4px 8px;\n  font-size: 11.5px;\n  border-radius: 8px;\n}\n#trtp_wn_modal .tr-btn:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n#trtp_wn_modal .mkw-ad-mini-btn:disabled,\n.mkw-ad-mini-btn:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n#trtp_wn_modal .mkw-ad-mini-btn:disabled:hover,\n.mkw-ad-mini-btn:disabled:hover {\n  border-color: var(--tr-bd, #dfe3ee);\n}\n\n#trtp_wn_modal .tr-muted {\n  font-size: 11.5px;\n  color: var(--tr-muted);\n}\n\n#trtp_wn_modal .tr-pill {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  font-size: 11px;\n  font-weight: 600;\n  padding: 2px 8px;\n  border-radius: 999px;\n  background: var(--tr-soft);\n  color: var(--tr-tx);\n  border: 1px solid var(--tr-bd);\n}\n#trtp_wn_modal .tr-pill.ok {\n  color: var(--tr-ok);\n  border-color: rgba(5, 150, 105, 0.4);\n}\n#trtp_wn_modal .tr-pill.warn {\n  color: var(--tr-warn);\n  border-color: rgba(217, 119, 6, 0.45);\n}\n#trtp_wn_modal .tr-pill.err {\n  color: var(--tr-err);\n  border-color: rgba(220, 38, 38, 0.45);\n}\n\n/* 世界书扫描与条目树（单层滚动 + 紧凑单行布局，杜绝嵌套滚动回弹与UI过宽） */\n#trtp_wn_modal .tr-wb-list {\n  display: block;\n  height: 205px;\n  min-height: 100px;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  padding: 3px;\n  border: 1px solid var(--tr-bd);\n  border-radius: 8px;\n  background: var(--tr-bg);\n}\n#trtp_wn_modal .tr-wb-item {\n  display: block;\n  margin-bottom: 4px;\n  border: 1px solid var(--tr-bd);\n  border-radius: 7px;\n  background: var(--tr-card);\n  overflow: hidden;\n}\n#trtp_wn_modal .tr-wb-item:last-child {\n  margin-bottom: 0;\n}\n#trtp_wn_modal .tr-wb-item.checked {\n  border-color: var(--tr-accent);\n}\n#trtp_wn_modal .tr-wb-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 4px;\n  padding: 5px 7px;\n}\n#trtp_wn_modal .tr-wb-head-left {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n  flex: 1;\n}\n#trtp_wn_modal .tr-wb-head-left input[type=\"checkbox\"] {\n  margin: 0;\n  flex-shrink: 0;\n}\n#trtp_wn_modal .tr-wb-name {\n  font-size: 11.5px;\n  font-weight: 700;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n#trtp_wn_modal .tr-wb-badge {\n  font-size: 10px;\n  padding: 1px 6px;\n}\n#trtp_wn_modal .tr-wb-exp-btn {\n  padding: 2px 6px;\n  font-size: 10.5px;\n}\n#trtp_wn_modal .tr-wb-entries {\n  display: block;\n  border-top: 1px dashed var(--tr-bd);\n  padding: 4px 6px 5px 10px;\n  background: var(--tr-bg);\n}\n#trtp_wn_modal .tr-wb-entries-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 4px;\n  margin-bottom: 4px;\n}\n#trtp_wn_modal .tr-wb-entry-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 4px;\n  font-size: 11.5px;\n  padding: 3px 5px;\n  margin-bottom: 3px;\n  border-radius: 6px;\n  background: var(--tr-card);\n  border: 1px solid var(--tr-bd);\n}\n#trtp_wn_modal .tr-wb-entry-row:last-child {\n  margin-bottom: 0;\n}\n#trtp_wn_modal .tr-wb-entry-row.disabled {\n  opacity: 0.58;\n}\n#trtp_wn_modal .tr-wb-entry-lbl {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n  flex: 1;\n  cursor: pointer;\n}\n#trtp_wn_modal .tr-wb-entry-lbl input[type=\"checkbox\"] {\n  margin: 0;\n  flex-shrink: 0;\n}\n#trtp_wn_modal .tr-wb-entry-idx {\n  font-size: 10.5px;\n  color: var(--tr-muted);\n  min-width: 18px;\n  flex-shrink: 0;\n}\n#trtp_wn_modal .tr-wb-entry-title {\n  font-weight: 600;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  min-width: 0;\n  flex: 1;\n}\n#trtp_wn_modal .tr-wb-off-tag {\n  font-size: 9.5px;\n  font-weight: 500;\n  padding: 0 3px;\n  border-radius: 3px;\n  background: rgba(120, 120, 140, 0.16);\n  color: var(--tr-muted);\n  margin-left: 2px;\n}\n#trtp_wn_modal .tr-wb-entry-len {\n  font-size: 10px;\n  color: var(--tr-muted);\n  flex-shrink: 0;\n}\n#trtp_wn_modal .tr-wb-edit-btn {\n  padding: 1px 5px;\n  font-size: 10.5px;\n  flex-shrink: 0;\n}\n\n#trtp_wn_modal .tr-chat-log {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  min-height: 110px;\n  height: 240px;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  padding: 8px;\n  border-radius: 10px;\n  background: var(--tr-bg);\n  border: 1px solid var(--tr-bd);\n}\n\n#trtp_wn_modal .tr-msg {\n  flex: 0 0 auto;\n  padding: 9px 11px;\n  border-radius: 10px;\n  font-size: 12.5px;\n  line-height: 1.55;\n  word-break: break-word;\n  border: 1px solid var(--tr-bd);\n}\n#trtp_wn_modal .tr-msg-body {\n  white-space: pre-wrap;\n  word-break: break-word;\n}\n#trtp_wn_modal .tr-json-fold {\n  margin-top: 7px;\n  border: 1px solid var(--tr-bd);\n  border-radius: 8px;\n  padding: 6px 8px;\n  background: var(--tr-bg);\n}\n#trtp_wn_modal .tr-json-fold summary {\n  cursor: pointer;\n  font-size: 11.5px;\n  font-weight: 700;\n  color: var(--tr-muted);\n}\n#trtp_wn_modal .tr-msg.user {\n  background: var(--tr-accent-soft);\n  border-color: var(--tr-accent);\n  align-self: flex-end;\n  max-width: 92%;\n}\n#trtp_wn_modal .tr-msg.assistant {\n  background: var(--tr-card);\n  align-self: stretch;\n}\n#trtp_wn_modal .tr-msg-role {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--tr-muted);\n  margin-bottom: 5px;\n  display: flex;\n  justify-content: space-between;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n#trtp_wn_modal .tr-msg-ops {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  flex-wrap: wrap;\n  gap: 6px;\n  margin-top: 8px;\n  padding-top: 7px;\n  border-top: 1px dashed var(--tr-bd);\n}\n\n#trtp_wn_modal .tr-sub-mask {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  box-sizing: border-box;\n  z-index: 2147483635;\n  background: rgba(9, 11, 18, 0.65);\n  display: none;\n  align-items: center;\n  justify-content: center;\n  padding: 12px;\n  overflow: hidden;\n}\n#trtp_wn_modal .tr-sub-mask.open {\n  display: flex;\n}\n#trtp_wn_modal .tr-sub-sheet {\n  width: 100%;\n  max-width: 720px;\n  max-height: 86vh;\n  max-height: 86dvh;\n  background: var(--tr-card);\n  color: var(--tr-tx);\n  border: 1px solid var(--tr-bd);\n  border-radius: 14px;\n  padding: 14px;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  overflow: hidden;\n}\n#trtp_wn_modal .tr-sub-scroll {\n  flex: 1 1 0%;\n  min-height: 0;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n#trtp_wn_modal .tr-op-card {\n  flex: 0 0 auto;\n  border: 1px solid var(--tr-bd);\n  border-radius: 10px;\n  padding: 10px;\n  background: var(--tr-bg);\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n#trtp_wn_modal .tr-pre {\n  margin: 0;\n  padding: 8px;\n  border-radius: 8px;\n  background: var(--tr-card);\n  border: 1px solid var(--tr-bd);\n  font-size: 11.5px;\n  white-space: pre-wrap;\n  word-break: break-word;\n  max-height: 180px;\n  overflow-y: auto;\n}\n#trtp_wn_modal .tr-diff-del {\n  background: rgba(220, 38, 38, 0.14);\n  color: var(--tr-err);\n  padding: 4px 6px;\n  border-radius: 6px;\n  font-size: 11.5px;\n  white-space: pre-wrap;\n  word-break: break-word;\n}\n#trtp_wn_modal .tr-diff-add {\n  background: rgba(5, 150, 105, 0.14);\n  color: var(--tr-ok);\n  padding: 4px 6px;\n  border-radius: 6px;\n  font-size: 11.5px;\n  white-space: pre-wrap;\n  word-break: break-word;\n}\n\n/* 双工作模式 & 子模式切换样式 (v0.1.6) */\n#trtp_wn_modal .tr-mode-switch {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 8px;\n}\n#trtp_wn_modal .tr-mode-btn {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 3px;\n  padding: 10px 11px;\n  border-radius: 11px;\n  border: 1.5px solid var(--tr-bd);\n  background: var(--tr-bg);\n  color: var(--tr-tx);\n  cursor: pointer;\n  text-align: left;\n  transition: border-color 0.15s ease, background 0.15s ease;\n}\n#trtp_wn_modal .tr-mode-btn .tr-mode-title {\n  font-size: 13px;\n  font-weight: 800;\n}\n#trtp_wn_modal .tr-mode-btn .tr-mode-desc {\n  font-size: 11px;\n  color: var(--tr-muted);\n  line-height: 1.35;\n}\n#trtp_wn_modal .tr-mode-btn.active {\n  border-color: var(--tr-accent);\n  background: var(--tr-accent-soft);\n}\n#trtp_wn_modal .tr-mode-btn.active .tr-mode-title {\n  color: var(--tr-accent);\n}\n\n#trtp_wn_modal .tr-submode-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding-top: 8px;\n  border-top: 1px dashed var(--tr-bd);\n}\n#trtp_wn_modal .tr-submode-bar {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 7px;\n}\n#trtp_wn_modal .tr-submode-btn {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 2px;\n  padding: 8px 10px;\n  border-radius: 9px;\n  border: 1px solid var(--tr-bd);\n  background: var(--tr-soft);\n  color: var(--tr-tx);\n  cursor: pointer;\n  text-align: left;\n}\n#trtp_wn_modal .tr-submode-btn .tr-submode-title {\n  font-size: 12.5px;\n  font-weight: 700;\n}\n#trtp_wn_modal .tr-submode-btn .tr-submode-desc {\n  font-size: 11px;\n  color: var(--tr-muted);\n  line-height: 1.3;\n}\n#trtp_wn_modal .tr-submode-btn.active {\n  border-color: var(--tr-accent);\n  background: var(--tr-accent-soft);\n}\n#trtp_wn_modal .tr-submode-btn.active .tr-submode-title {\n  color: var(--tr-accent);\n}\n\n#trtp_wn_modal .tr-empty-box {\n  padding: 22px 14px;\n  border: 1.5px dashed var(--tr-bd);\n  border-radius: 12px;\n  background: var(--tr-bg);\n  text-align: center;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 6px;\n}\n\n/* 通用对话消息交互（复制 / 编辑 / 重试 / 失败提示）v0.1.7 */\n#trtp_wn_modal .tr-msg.error {\n  background: rgba(220, 38, 38, 0.08);\n  border-color: rgba(220, 38, 38, 0.42);\n  color: var(--tr-tx);\n  align-self: stretch;\n}\n#trtp_wn_modal .tr-msg-head-acts {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n}\n#trtp_wn_modal .tr-msg-mini-btn {\n  border: 1px solid var(--tr-bd);\n  background: var(--tr-soft);\n  color: var(--tr-tx);\n  border-radius: 6px;\n  padding: 2px 6px;\n  font-size: 11px;\n  font-weight: 600;\n  cursor: pointer;\n  line-height: 1.35;\n}\n#trtp_wn_modal .tr-msg-mini-btn:hover {\n  border-color: var(--tr-accent);\n  color: var(--tr-accent);\n}\n#trtp_wn_modal .tr-msg-mini-btn:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n#trtp_wn_modal .tr-msg-edit-box {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  margin-top: 4px;\n}\n#trtp_wn_modal .tr-msg-edit-ta {\n  width: 100%;\n  min-height: 70px;\n  background: var(--tr-input);\n  color: var(--tr-tx);\n  border: 1px solid var(--tr-accent);\n  border-radius: 8px;\n  padding: 7px 9px;\n  font-size: 12.5px;\n  font-family: inherit;\n  resize: vertical;\n  outline: none;\n}\n\n/* 对话框底部常驻刷新提醒栏 (v0.1.8) */\n#trtp_wn_modal .tr-refresh-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding-top: 7px;\n  margin-top: 2px;\n  border-top: 1px dashed var(--tr-bd);\n}\n#trtp_wn_modal .tr-refresh-tip {\n  font-size: 11px;\n  color: var(--tr-muted);\n  line-height: 1.35;\n}\n\n/* 专家模式提醒条 & 崩溃恢复横幅 (v0.2.0) */\n#trtp_wn_modal .tr-crash-banner {\n  padding: 10px 12px;\n  border-radius: 11px;\n  border: 1.5px solid var(--tr-err);\n  background: rgba(220, 38, 38, 0.12);\n  color: var(--tr-tx);\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n#trtp_wn_modal .tr-warn-banner {\n  padding: 8px 11px;\n  border-radius: 10px;\n  border: 1px solid rgba(217, 119, 6, 0.55);\n  background: rgba(217, 119, 6, 0.1);\n  color: var(--tr-tx);\n  font-size: 12px;\n  line-height: 1.45;\n}\n#trtp_wn_modal .tr-origin-item {\n  padding: 8px 10px;\n  border: 1px solid var(--tr-bd);\n  border-radius: 9px;\n  background: var(--tr-bg);\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n\n/* 专家模式状态栏/美化实时沙盒预览 (v0.3.0) */\n#trtp_wn_modal .tr-preview-fold {\n  margin-top: 7px;\n  border: 1px solid rgba(5, 150, 105, 0.45);\n  border-radius: 8px;\n  padding: 6px 8px;\n  background: var(--tr-bg);\n}\n#trtp_wn_modal .tr-preview-fold summary {\n  cursor: pointer;\n  font-size: 11.5px;\n  font-weight: 700;\n  color: var(--tr-ok);\n}\n#trtp_wn_modal .tr-sandbox-frame {\n  width: 100%;\n  min-height: 180px;\n  max-height: 360px;\n  border: 1px solid var(--tr-bd);\n  border-radius: 8px;\n  margin-top: 6px;\n  background: #ffffff;\n}\n#trtp_wn_modal.dark .tr-sandbox-frame {\n  background: #141824;\n}\n\n/* 单行三段式模式胶囊 & 中控台快捷配方 (v0.3.1) */\n#trtp_wn_modal .tr-seg-3 {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 5px;\n  padding: 4px;\n  border-radius: 11px;\n  background: var(--tr-bg);\n  border: 1px solid var(--tr-bd);\n}\n#trtp_wn_modal .tr-seg-btn {\n  border: 1px solid transparent;\n  border-radius: 8px;\n  background: transparent;\n  color: var(--tr-muted);\n  font-size: 12px;\n  font-weight: 700;\n  padding: 7px 4px;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: all 0.15s ease;\n}\n#trtp_wn_modal .tr-seg-btn.active {\n  background: var(--tr-accent);\n  color: var(--tr-accent-tx);\n  box-shadow: 0 2px 8px rgba(40, 84, 70, 0.24);\n}\n#trtp_wn_modal .tr-mode-tip {\n  font-size: 11.5px;\n  color: var(--tr-muted);\n  line-height: 1.4;\n  padding: 6px 9px;\n  border-radius: 8px;\n  background: var(--tr-bg);\n  border: 1px solid var(--tr-bd);\n}\n#trtp_wn_modal .tr-recipe-grid {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 6px;\n}\n#trtp_wn_modal .tr-recipe-btn {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 2px;\n  padding: 8px 9px;\n  border-radius: 9px;\n  border: 1px solid var(--tr-bd);\n  background: var(--tr-bg);\n  color: var(--tr-tx);\n  cursor: pointer;\n  text-align: left;\n}\n#trtp_wn_modal .tr-recipe-btn:hover {\n  border-color: var(--tr-accent);\n}\n#trtp_wn_modal .tr-recipe-btn strong {\n  font-size: 12px;\n}\n#trtp_wn_modal .tr-recipe-btn span {\n  font-size: 10.5px;\n  color: var(--tr-muted);\n  line-height: 1.3;\n}\n\n/* 顶栏「关于」下拉信息面板 (v0.3.3) */\n#trtp_wn_modal .tr-hd {\n  position: relative;\n}\n#trtp_wn_modal .tr-about-pop {\n  position: absolute;\n  top: 44px;\n  right: 16px;\n  left: 16px;\n  max-width: 380px;\n  max-height: min(66vh, 470px);\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  margin-left: auto;\n  z-index: 40;\n  background: var(--tr-card);\n  color: var(--tr-tx);\n  border: 1.5px solid var(--tr-accent);\n  border-radius: 11px;\n  padding: 9px 10px;\n  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.34);\n  display: none;\n  flex-direction: column;\n  gap: 6px;\n  font-size: 11.5px;\n  line-height: 1.48;\n}\n#trtp_wn_modal .tr-about-guide {\n  border: 1px solid var(--tr-bd);\n  border-radius: 8px;\n  background: var(--tr-bg);\n  padding: 5px 8px;\n}\n#trtp_wn_modal .tr-about-guide > summary {\n  cursor: pointer;\n  font-weight: 700;\n  font-size: 11.5px;\n  color: var(--tr-tx);\n  list-style: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n}\n#trtp_wn_modal .tr-about-guide > summary::-webkit-details-marker {\n  display: none;\n}\n#trtp_wn_modal .tr-about-guide > summary::after {\n  content: '▾';\n  font-size: 10px;\n  color: var(--tr-muted);\n  flex-shrink: 0;\n}\n#trtp_wn_modal .tr-about-guide[open] > summary::after {\n  content: '▴';\n}\n#trtp_wn_modal .tr-about-guide-body {\n  margin-top: 5px;\n  padding-top: 5px;\n  border-top: 1px dashed var(--tr-bd);\n  font-size: 11px;\n  line-height: 1.52;\n  color: var(--tr-sub);\n}\n#trtp_wn_modal .tr-about-pop.open {\n  display: flex;\n}\n#trtp_wn_modal .tr-about-notice {\n  padding: 7px 8px;\n  border-radius: 8px;\n  background: rgba(217, 119, 6, 0.12);\n  border: 1px solid rgba(217, 119, 6, 0.45);\n  color: var(--tr-tx);\n  font-size: 11px;\n  line-height: 1.48;\n}\n\n/* 独立角色卡相册模块样式 (v0.4.0) */\n#trtp_wn_modal .tr-alb-chip-bar {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  align-items: center;\n}\n#trtp_wn_modal .tr-alb-chip-group {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n}\n#trtp_wn_modal .tr-alb-chip {\n  border: 1px solid var(--tr-bd);\n  background: var(--tr-bg);\n  color: var(--tr-tx);\n  border-radius: 999px;\n  padding: 3px 9px;\n  font-size: 11.5px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n}\n#trtp_wn_modal .tr-alb-chip.active {\n  background: var(--tr-accent);\n  color: var(--tr-accent-tx);\n  border-color: var(--tr-accent);\n}\n#trtp_wn_modal .tr-alb-chip-del {\n  border: 1px solid rgba(220, 38, 38, 0.45);\n  background: rgba(220, 38, 38, 0.14);\n  color: var(--tr-err);\n  border-radius: 999px;\n  width: 20px;\n  height: 20px;\n  font-size: 10px;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  padding: 0;\n}\n#trtp_wn_modal .tr-alb-grid {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 6px;\n}\n@media (min-width: 640px) {\n  #trtp_wn_modal .tr-alb-grid {\n    grid-template-columns: repeat(4, minmax(0, 1fr));\n  }\n}\n#trtp_wn_modal .tr-alb-tile {\n  position: relative;\n  aspect-ratio: 3 / 4;\n  border-radius: 11px;\n  overflow: hidden;\n  border: 1px solid var(--tr-bd);\n  background: var(--tr-bg);\n  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);\n  cursor: pointer;\n  user-select: none;\n  -webkit-touch-callout: none;\n}\n#trtp_wn_modal .tr-alb-tile.selected {\n  border-color: var(--tr-accent);\n  box-shadow: 0 0 0 2px rgba(40, 84, 70, 0.35);\n}\n#trtp_wn_modal .tr-alb-thumb {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n  transition: filter 0.18s ease;\n}\n#trtp_wn_modal .tr-alb-thumb.blurred {\n  filter: blur(18px) brightness(0.75);\n  transform: scale(1.08);\n}\n@media (hover: none), (max-width: 768px) {\n  #trtp_wn_modal .tr-alb-thumb.blurred {\n    filter: none;\n    transform: none;\n    opacity: 0.06;\n  }\n  #trtp_wn_modal .tr-alb-nsfw-veil {\n    background: rgba(18, 22, 26, 0.84);\n  }\n}\n#trtp_wn_modal .tr-alb-nsfw-veil {\n  position: absolute;\n  inset: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 22px;\n  pointer-events: none;\n  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);\n}\n#trtp_wn_modal .tr-alb-tile-top {\n  position: absolute;\n  top: 4px;\n  left: 4px;\n  right: 4px;\n  display: flex;\n  justify-content: space-between;\n  align-items: flex-start;\n  pointer-events: none;\n}\n#trtp_wn_modal .tr-alb-badge {\n  font-size: 9px;\n  font-weight: 700;\n  padding: 2px 6px;\n  border-radius: 6px;\n  background: rgba(15, 17, 23, 0.72);\n  /* 网页版酒馆去全屏模糊以显著提升帧率 */\n  color: #ffffff;\n}\n#trtp_wn_modal .tr-alb-badge.nsfw {\n  background: rgba(225, 29, 72, 0.82);\n}\n#trtp_wn_modal .tr-alb-badge.tr-alb-cur-badge {\n  background: var(--tr-accent);\n  writing-mode: vertical-rl;\n  text-orientation: upright;\n  font-size: 8px;\n  line-height: 1.1;\n  letter-spacing: 1px;\n  padding: 4px 2.5px;\n  border-radius: 5px;\n}\n#trtp_wn_modal .tr-alb-cover-dot {\n  position: absolute;\n  left: 5px;\n  bottom: 5px;\n  font-size: 9px;\n  font-weight: 700;\n  padding: 2px 6px;\n  border-radius: 5px;\n  background: rgba(15, 17, 23, 0.72);\n  /* 网页版酒馆去全屏模糊以显著提升帧率 */\n  color: #f3f4f8;\n  pointer-events: none;\n}\n#trtp_wn_modal .tr-alb-fav-dot {\n  font-size: 12px;\n  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);\n}\n#trtp_wn_modal .tr-alb-sel-mark {\n  position: absolute;\n  top: 50%;\n  left: 50%;\n  transform: translate(-50%, -50%);\n  font-size: 24px;\n  color: #ffffff;\n  background: rgba(40, 84, 70, 0.88);\n  border-radius: 8px;\n  padding: 2px 8px;\n  pointer-events: none;\n}\n#trtp_wn_modal .tr-alb-tile-char {\n  position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  padding: 2px 5px;\n  font-size: 10px;\n  font-weight: 700;\n  color: #ffffff;\n  background: linear-gradient(transparent, rgba(0, 0, 0, 0.78));\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  pointer-events: none;\n}\n#tr_alb_lb_mask {\n  position: fixed !important;\n  inset: 0 !important;\n  width: 100vw !important;\n  height: 100vh !important;\n  height: 100dvh !important;\n  z-index: 2147483645 !important;\n  background: rgba(5, 7, 12, 0.95) !important;\n  display: none !important;\n  align-items: center !important;\n  justify-content: center !important;\n  padding: 0 !important;\n  margin: 0 !important;\n  box-sizing: border-box !important;\n  overflow: hidden !important;\n}\n#tr_alb_lb_mask.open {\n  display: flex !important;\n}\n#tr_alb_lb_mask .tr-alb-lb-wrap,\n#trtp_wn_modal .tr-alb-lb-wrap {\n  width: 100%;\n  height: 100%;\n  max-height: 100vh;\n  max-height: 100dvh;\n  box-sizing: border-box;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  padding: max(10px, env(safe-area-inset-top, 10px)) 10px max(10px, env(safe-area-inset-bottom, 10px));\n  gap: 8px;\n  overflow: hidden;\n}\n#tr_alb_lb_mask .tr-alb-lb-top,\n#trtp_wn_modal .tr-alb-lb-top {\n  flex: 0 0 auto;\n  display: flex;\n  justify-content: space-between;\n  align-items: center;\n  gap: 8px;\n}\n#tr_alb_lb_mask .tr-alb-lb-stage,\n#trtp_wn_modal .tr-alb-lb-stage {\n  flex: 1 1 0%;\n  min-height: 0;\n  width: 100%;\n  position: relative;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n  touch-action: none;\n}\n#tr_alb_lb_mask .tr-alb-lb-img,\n#trtp_wn_modal .tr-alb-lb-img {\n  max-width: 100%;\n  max-height: 100%;\n  width: auto;\n  height: auto;\n  object-fit: contain;\n  border-radius: 8px;\n  transition: transform 0.2s ease;\n  cursor: zoom-in;\n  display: block;\n  user-select: none;\n}\n#tr_alb_lb_mask .tr-alb-lb-nav {\n  position: absolute;\n  top: 50%;\n  transform: translateY(-50%);\n  width: 36px;\n  height: 52px;\n  border-radius: 10px;\n  border: 1px solid rgba(255,255,255,0.22);\n  background: rgba(15, 20, 32, 0.65);\n  color: #fff;\n  font-size: 22px;\n  cursor: pointer;\n  z-index: 3;\n}\n#tr_alb_lb_mask .tr-alb-lb-nav.left { left: 8px; }\n#tr_alb_lb_mask .tr-alb-lb-nav.right { right: 8px; }\n#tr_alb_lb_mask .tr-alb-lb-bottom {\n  flex: 0 0 auto;\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n#trtp_wn_modal .tr-alb-lb-img.zoomed {\n  max-width: none;\n  max-height: none;\n  width: 175%;\n  cursor: zoom-out;\n}\n#trtp_wn_modal .tr-alb-lb-nav {\n  position: absolute;\n  top: 50%;\n  transform: translateY(-50%);\n  width: 32px;\n  height: 48px;\n  border-radius: 10px;\n  border: 1px solid rgba(255, 255, 255, 0.12);\n  background: rgba(15, 17, 23, 0.18);\n  color: rgba(255, 255, 255, 0.65);\n  font-size: 22px;\n  cursor: pointer;\n  z-index: 5;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n#trtp_wn_modal #tr_alb_sheet_mask {\n  z-index: 2147483638 !important;\n}\n#trtp_wn_modal .tr-alb-lb-nav.left { left: 4px; }\n#trtp_wn_modal .tr-alb-lb-nav.right { right: 4px; }\n#trtp_wn_modal .tr-alb-lb-bottom {\n  flex: 0 0 auto;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  padding: 6px 8px;\n  border-radius: 8px;\n  background: rgba(255, 255, 255, 0.08);\n}\n\n#trtp_wn_modal #tr_alb_picker_mask {\n  z-index: 2147483640 !important;\n}\n#trtp_wn_modal .tr-alb-scroll-box {\n  max-height: 155px;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  padding: 2px 0;\n}\n#trtp_wn_modal .tr-alb-pick-btn {\n  width: 100%;\n  text-align: left;\n  padding: 9px 11px;\n  border-radius: 9px;\n  border: 1px solid var(--tr-bd);\n  background: var(--tr-bg);\n  color: var(--tr-tx);\n  font-size: 12.5px;\n  font-weight: 600;\n  cursor: pointer;\n  display: flex;\n  justify-content: space-between;\n  align-items: center;\n}\n#trtp_wn_modal .tr-alb-pick-btn:active,\n#trtp_wn_modal .tr-alb-pick-btn.active {\n  border-color: var(--tr-accent);\n  background: var(--tr-accent-soft);\n}\n\n/* 相册封面书架视图样式 (v0.4.4) */\n#trtp_wn_modal .tr-alb-shelf-grid {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 8px;\n}\n@media (min-width: 640px) {\n  #trtp_wn_modal .tr-alb-shelf-grid {\n    grid-template-columns: repeat(3, minmax(0, 1fr));\n  }\n}\n#trtp_wn_modal .tr-alb-cover-card {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  border: none;\n  background: transparent;\n  box-shadow: none;\n  cursor: pointer;\n  user-select: none;\n  transition: transform 0.12s ease;\n}\n#trtp_wn_modal .tr-alb-cover-card:active {\n  transform: scale(0.98);\n}\n#trtp_wn_modal .tr-alb-cover-media {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 3 / 4;\n  border-radius: 12px;\n  border: 1px solid var(--tr-bd);\n  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.14);\n  overflow: hidden;\n  background: linear-gradient(145deg, rgba(40, 84, 70, 0.22), rgba(99, 102, 241, 0.18), rgba(15, 23, 42, 0.65));\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n#trtp_wn_modal .tr-alb-cover-placeholder {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  color: var(--tr-muted);\n  font-size: 11.5px;\n  text-align: center;\n  padding: 10px;\n}\n#trtp_wn_modal .tr-alb-cover-placeholder span.ico {\n  font-size: 32px;\n  opacity: 0.82;\n}\n#trtp_wn_modal .tr-alb-cover-foot {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 5px;\n  padding: 6px 2px 2px;\n  background: transparent;\n  border-top: none;\n  min-width: 0;\n}\n#trtp_wn_modal .tr-alb-cover-meta {\n  min-width: 0;\n  flex: 1;\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n#trtp_wn_modal .tr-alb-cover-sub {\n  font-size: 10px;\n  color: var(--tr-muted);\n}\n#trtp_wn_modal .tr-alb-more-btn {\n  border: none;\n  background: rgba(128, 134, 154, 0.12);\n  color: var(--tr-muted);\n  border-radius: 6px;\n  width: 22px;\n  height: 22px;\n  font-size: 13px;\n  line-height: 1;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex-shrink: 0;\n  padding: 0;\n}\n#trtp_wn_modal .tr-alb-sticky-card {\n  position: static;\n}\n#trtp_wn_modal .tr-alb-cover-name {\n  display: block;\n  font-size: 11.5px;\n  font-weight: 600;\n  color: var(--tr-tx);\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  min-width: 0;\n  line-height: 1.3;\n}\n\n/* 5 顶栏页签移动端单行紧凑排布 (v0.5.2) */\n#trtp_wn_modal .tr-tabs {\n  flex-wrap: nowrap !important;\n  gap: 2px;\n  padding: 0 4px;\n}\n#trtp_wn_modal .tr-tab {\n  flex: 1 1 0%;\n  min-width: 0;\n  padding: 8px 3px !important;\n  font-size: 11.5px !important;\n  white-space: nowrap;\n  text-align: center;\n}\n\n/* 可视化 LLM 预设条目卡片管理器 (v0.5.5) */\n#trtp_wn_modal .tr-llme-list {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n  max-height: 360px;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  padding-right: 2px;\n}\n#trtp_wn_modal .tr-llme-card {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 9px 10px;\n  border-radius: 10px;\n  border: 1px solid var(--tr-bd);\n  border-left: 3.5px solid #8b5cf6;\n  background: var(--tr-bg);\n}\n#trtp_wn_modal .tr-llme-card.role-user { border-left-color: #3b82f6; }\n#trtp_wn_modal .tr-llme-card.role-assistant { border-left-color: #10b981; }\n#trtp_wn_modal .tr-llme-card.is-core {\n  border-left-color: var(--tr-accent);\n  background: var(--tr-accent-soft);\n  border-color: var(--tr-accent);\n}\n#trtp_wn_modal .tr-llme-card.is-disabled { opacity: 0.52; }\n#trtp_wn_modal .tr-llme-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n#trtp_wn_modal .tr-llme-badge {\n  flex: 0 0 auto;\n  font-size: 10px;\n  font-weight: 800;\n  padding: 2px 6px;\n  border-radius: 5px;\n  color: #ffffff;\n  background: #7c3aed;\n  letter-spacing: 0.3px;\n}\n#trtp_wn_modal .tr-llme-badge.role-user { background: #2563eb; }\n#trtp_wn_modal .tr-llme-badge.role-assistant { background: #285446; }\n#trtp_wn_modal .tr-llme-badge.is-core { background: var(--tr-accent); }\n#trtp_wn_modal .tr-llme-title {\n  flex: 1 1 0%;\n  min-width: 0;\n  font-size: 12.5px;\n  font-weight: 700;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n#trtp_wn_modal .tr-llme-foot {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n}\n#trtp_wn_modal .tr-llme-prev {\n  flex: 1 1 0%;\n  min-width: 0;\n  font-size: 11px;\n  color: var(--tr-muted);\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n#trtp_wn_modal .tr-llme-acts {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-shrink: 0;\n}\n#trtp_wn_modal #tr_llme_edit_mask {\n  z-index: 2147483641 !important;\n}\n\n/* v0.7.12 流畅度优化：隔离滚动重排，提升安卓 WebView 帧率 */\n#trtp_wn_modal .tr-body {\n  contain: layout style;\n}\n#trtp_wn_modal .tr-alb-grid,\n#trtp_wn_modal .tr-alb-shelf-grid,\n#trtp_wn_modal .tr-chat-log,\n#trtp_wn_modal .tr-wb-list {\n  contain: layout style;\n  -webkit-overflow-scrolling: touch;\n}\n\n/* 1.2.1 对话工作台全高铺满（自动诊断 + 角色卡改造，去除中间隔离） */\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active,\n#trtp_wn_modal .tr-pane[data-pane=\"preset\"].active,\n#trtp_wn_modal .tr-pane[data-pane=\"diag\"].active {\n  flex: 1 1 0%;\n  min-height: 0;\n  height: 100%;\n}\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active > .tr-card:last-child {\n  flex: 1 1 0%;\n  min-height: 0;\n  background: transparent;\n  border: none;\n  padding: 0;\n  gap: 6px;\n}\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_chat_log {\n  flex: 1 1 0%;\n  min-height: 120px;\n  height: auto !important;\n  border: none;\n  background: transparent;\n  padding: 4px 2px;\n}\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_chat_resizer,\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_input_resizer {\n  display: none !important;\n}\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active {\n  gap: 6px;\n}\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_user_input {\n  min-height: 38px;\n  max-height: 96px;\n  height: auto !important;\n  border-radius: 10px;\n  padding: 6px 9px;\n  font-size: 12.5px;\n}\n#trtp_wn_modal #mkw_diag_mount {\n  flex: 1 1 0%;\n  min-height: 0;\n  height: 100%;\n}\n\n/* 1.2.5 角色卡改造去留白 + 桌面/手机双端通用响应式适配 */\n#trtp_wn_modal .tr-msg.user {\n  padding: 8px 11px 7px;\n}\n#trtp_wn_modal .tr-msg.user .tr-msg-ops {\n  margin-top: 5px;\n}\n@media (max-width: 600px) {\n  #trtp_wn_modal .tr-body {\n    padding: 8px 9px 10px;\n    gap: 8px;\n  }\n  #trtp_wn_modal .tr-msg {\n    max-width: 96%;\n  }\n  #trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_user_input {\n    min-height: 42px;\n  }\n}\n@media (min-width: 768px) {\n  #trtp_wn_modal .tr-msg.user {\n    max-width: 74%;\n  }\n  #trtp_wn_modal .tr-msg.assistant {\n    max-width: 88%;\n  }\n  #trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_user_input {\n    min-height: 60px;\n    max-height: 140px;\n  }\n}\n\n.tr-mem-notice{text-align:center;font-size:11px;color:var(--tr-mut,#64748b);padding:2px 8px;opacity:.85;user-select:none;}\n.tr-sub-details{border:1px solid var(--tr-bd,#e2e8f0);border-radius:10px;padding:7px 10px;background:var(--tr-bg,#f8fafc);}\n.tr-sub-details summary{cursor:pointer;font-weight:700;font-size:12px;}\n\n/* v1.4.25 mobile perf */\n@media (max-width: 768px) {\n  #trtp_wn_backdrop,\n  #trtp_wn_modal,\n  #trtp_wn_modal * {\n    backdrop-filter: none !important;\n    -webkit-backdrop-filter: none !important;\n  }\n  #trtp_wn_modal {\n    box-shadow: 0 4px 14px rgba(15, 28, 22, 0.22) !important;\n  }\n}\n\n/* v1.6.5 网页版原生酒馆重排隔离性能优化 */\n#tr_chat_log, #tr_wb_list, #mkw_ps_chat, #mkw_ps_wb_list, #mkw_ps_host_list, #mkw_ps_ext_list, #mkw_ps_basket_list, #mkw_ad_chat_box {\n  contain: layout style;\n}\n\n/* =========================================================================\n   v1.6.6 松烟暗金（Quiet Luxury）高定主题 + iPhone iOS / 电脑网页版双端适配\n   ========================================================================= */\n#trtp_wn_modal {\n  border-radius: 18px !important;\n  box-shadow: 0 18px 46px rgba(15, 28, 22, 0.24) !important;\n  -webkit-tap-highlight-color: transparent;\n}\n#trtp_wn_modal.dark {\n  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.62) !important;\n}\n#trtp_wn_modal button,\n#trtp_wn_modal summary,\n#trtp_wn_modal .tr-tab {\n  -webkit-tap-highlight-color: transparent;\n  touch-action: manipulation;\n}\n#trtp_wn_modal .tr-hd {\n  background: var(--tr-hd);\n  border-bottom: 1px solid var(--tr-bd-soft);\n  padding: 11px 14px 0;\n}\n#trtp_wn_modal .tr-title {\n  font-family: \"Songti SC\", \"Noto Serif SC\", Georgia, serif;\n  font-size: 15.5px;\n  font-weight: 700;\n  letter-spacing: 0.02em;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n#trtp_wn_modal .tr-brand-mark {\n  width: 22px;\n  height: 22px;\n  border-radius: 7px;\n  background: var(--tr-accent-soft);\n  color: var(--tr-accent);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex-shrink: 0;\n}\n#trtp_wn_modal .tr-tab {\n  border-bottom: 2.5px solid transparent;\n  transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;\n  gap: 3px;\n}\n#trtp_wn_modal .tr-tab .tr-tab-ico {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 17px;\n  height: 17px;\n  opacity: 0.84;\n}\n#trtp_wn_modal .tr-tab.active .tr-tab-ico {\n  opacity: 1;\n}\n#trtp_wn_modal .tr-btn {\n  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;\n}\n#trtp_wn_modal .tr-btn.sec {\n  background: var(--tr-soft);\n  border-color: var(--tr-bd);\n}\n#trtp_wn_modal .tr-card {\n  background: var(--tr-card);\n  border-color: var(--tr-bd);\n  border-radius: 13px;\n  box-shadow: var(--tr-ai-shadow);\n}\n\n/* 对话背景暗织斜纹（统筹 + 策划统一） */\n#trtp_wn_modal .tr-chat-log,\n#trtp_wn_modal #mkw_ps_chat,\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_chat_log {\n  background-color: var(--tr-chat-bg) !important;\n  background-image: var(--tr-chat-pattern) !important;\n  border: 1px solid var(--tr-bd-soft) !important;\n  border-radius: 13px !important;\n  padding: 12px 10px !important;\n}\n\n/* 松烟暗金高定气泡（用户：深松绿实色；AI：宣纸/松烟卡 + 古铜鎏金左侧竖线） */\n#trtp_wn_modal .tr-msg {\n  border-radius: 15px;\n  padding: 10px 13px;\n  font-size: 13px;\n  line-height: 1.6;\n}\n#trtp_wn_modal .tr-msg.user {\n  background: var(--tr-user-bg) !important;\n  color: var(--tr-user-tx) !important;\n  border: 1px solid var(--tr-user-bd) !important;\n  border-radius: 15px 15px 4px 15px !important;\n  box-shadow: var(--tr-user-shadow);\n  align-self: flex-end;\n  max-width: 86%;\n}\n#trtp_wn_modal .tr-msg.user .tr-msg-role {\n  color: rgba(244, 250, 247, 0.78);\n}\n#trtp_wn_modal .tr-msg.user .tr-msg-ops {\n  border-top-color: rgba(255, 255, 255, 0.18);\n}\n#trtp_wn_modal .tr-msg.user .tr-msg-mini-btn {\n  background: rgba(255, 255, 255, 0.13);\n  border-color: rgba(255, 255, 255, 0.24);\n  color: #F4FAF7;\n}\n#trtp_wn_modal .tr-msg.user .tr-msg-mini-btn:hover {\n  background: rgba(255, 255, 255, 0.22);\n  border-color: rgba(255, 255, 255, 0.45);\n  color: #FFFFFF;\n}\n#trtp_wn_modal .tr-msg.user .mkw-ps-msg-att {\n  background: rgba(255, 255, 255, 0.16) !important;\n  border-color: rgba(255, 255, 255, 0.26) !important;\n  color: #F4FAF7 !important;\n}\n#trtp_wn_modal .tr-msg.assistant,\n#trtp_wn_modal .tr-msg.ai {\n  background: var(--tr-ai-bg) !important;\n  color: var(--tr-ai-tx) !important;\n  border: 1px solid var(--tr-ai-bd) !important;\n  border-left: 3px solid var(--tr-ai-bar) !important;\n  border-radius: 4px 15px 15px 15px !important;\n  box-shadow: var(--tr-ai-shadow);\n  align-self: flex-start;\n  width: 96%;\n}\n#trtp_wn_modal .tr-msg.error,\n#trtp_wn_modal .tr-msg.err {\n  border-left: 3px solid var(--tr-err) !important;\n}\n\n/* 优雅自定义滚动条（电脑网页版 Chrome / Edge / Safari） */\n#trtp_wn_modal .tr-body,\n#trtp_wn_modal .tr-chat-log,\n#trtp_wn_modal #mkw_ps_chat,\n#trtp_wn_modal .tr-wb-list,\n#trtp_wn_modal .tr-llme-list,\n#trtp_wn_modal .tr-sub-scroll,\n#trtp_wn_modal .mkw-ad-chat,\n#trtp_wn_modal .mkw-ve-body {\n  scrollbar-width: thin;\n  scrollbar-color: var(--tr-bd) transparent;\n}\n#trtp_wn_modal ::-webkit-scrollbar {\n  width: 6px;\n  height: 6px;\n}\n#trtp_wn_modal ::-webkit-scrollbar-track {\n  background: transparent;\n}\n#trtp_wn_modal ::-webkit-scrollbar-thumb {\n  background: var(--tr-bd);\n  border-radius: 999px;\n}\n#trtp_wn_modal ::-webkit-scrollbar-thumb:hover {\n  background: var(--tr-muted);\n}\n\n/* 苹果手机 iOS Safari / WebKit 专项适配：防聚焦自动放大 + 安全区留白 + 触控手感 */\n@supports (-webkit-touch-callout: none) {\n  #trtp_wn_modal#trtp_wn_modal input[type=\"text\"],\n  #trtp_wn_modal#trtp_wn_modal input[type=\"search\"],\n  #trtp_wn_modal#trtp_wn_modal input[type=\"url\"],\n  #trtp_wn_modal#trtp_wn_modal input[type=\"password\"],\n  #trtp_wn_modal#trtp_wn_modal input[type=\"number\"],\n  #trtp_wn_modal#trtp_wn_modal textarea,\n  #trtp_wn_modal#trtp_wn_modal select,\n  #trtp_wn_modal#trtp_wn_modal .tr-input,\n  #trtp_wn_modal#trtp_wn_modal .tr-select,\n  #trtp_wn_modal#trtp_wn_modal .tr-textarea,\n  #trtp_wn_modal#trtp_wn_modal #mkw_ps_input,\n  #trtp_wn_modal#trtp_wn_modal #tr_user_input,\n  #trtp_wn_modal#trtp_wn_modal #tr_user_input.tr-textarea,\n  #trtp_wn_modal#trtp_wn_modal .mkw-ad-textarea,\n  #trtp_wn_modal#trtp_wn_modal.tr-short-win #tr_user_input,\n  #trtp_wn_modal#trtp_wn_modal.tr-short-win #tr_user_input.tr-textarea,\n  #trtp_wn_modal#trtp_wn_modal.tr-short-win #mkw_ps_input,\n  #trtp_wn_modal#trtp_wn_modal.tr-short-win .mkw-ad-textarea {\n    font-size: 16px !important;\n    line-height: 1.42 !important;\n  }\n  #trtp_wn_modal .tr-body {\n    padding-bottom: max(14px, env(safe-area-inset-bottom, 0px)) !important;\n  }\n}\n\n@media (pointer: coarse) {\n  #trtp_wn_modal .tr-hd-top .tr-btn.xs {\n    min-height: 28px;\n    padding: 4px 9px;\n  }\n  #trtp_wn_modal .tr-tab {\n    min-height: 44px;\n  }\n}\n\n/* 电脑网页版桌面端专项适配（悬停反馈 + 横向紧凑顶栏 + 舒展阅读间距） */\n@media (hover: hover) and (pointer: fine) {\n  #trtp_wn_modal .tr-tab:hover {\n    color: var(--tr-tx);\n    background: var(--tr-soft);\n    border-radius: 8px 8px 0 0;\n  }\n  #trtp_wn_modal .tr-btn.sec:hover:not(:disabled) {\n    background: var(--tr-soft-hover);\n    border-color: var(--tr-accent);\n  }\n  #trtp_wn_modal .tr-btn:not(.sec):hover:not(:disabled) {\n    opacity: 0.92;\n  }\n  #trtp_wn_modal .tr-resize-handle:hover::after {\n    border-color: var(--tr-accent);\n    opacity: 1;\n  }\n}\n\n@media (min-width: 768px) {\n  #trtp_wn_modal .tr-hd {\n    padding: 12px 18px 0;\n  }\n  #trtp_wn_modal .tr-tabs {\n    gap: 6px;\n    padding: 0 2px;\n  }\n  #trtp_wn_modal .tr-tab {\n    flex-direction: row;\n    gap: 5px;\n    padding: 9px 6px !important;\n    font-size: 12.5px !important;\n  }\n  #trtp_wn_modal .tr-body {\n    padding: 14px 18px 18px;\n    gap: 12px;\n  }\n  #trtp_wn_modal .tr-chat-log,\n  #trtp_wn_modal #mkw_ps_chat,\n  #trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_chat_log {\n    padding: 16px 18px !important;\n    gap: 11px;\n  }\n  #trtp_wn_modal .tr-msg.user {\n    max-width: 70%;\n  }\n  #trtp_wn_modal .tr-msg.assistant,\n  #trtp_wn_modal .tr-msg.ai {\n    width: auto;\n    max-width: 86%;\n  }\n}\n\n/* v1.6.7 防止原生酒馆全局表单样式覆盖暗色模式输入框底色 */\n#trtp_wn_modal .tr-input,\n#trtp_wn_modal .tr-select,\n#trtp_wn_modal .tr-textarea {\n  background-color: var(--tr-input) !important;\n  color: var(--tr-tx) !important;\n}\n\n/* v1.6.8 顶栏版本号缩小防遮挡 + 更紧凑标题排版 */\n#trtp_wn_modal .tr-title-wrap {\n  gap: 5px;\n  overflow: visible;\n  flex-shrink: 0;\n}\n#trtp_wn_modal .tr-title {\n  font-size: 15px;\n}\n#trtp_wn_modal .tr-ver {\n  font-size: 9.5px !important;\n  padding: 1px 5px !important;\n  line-height: 1.35;\n  flex-shrink: 0;\n  letter-spacing: 0;\n}\n\n\n/* v1.8.0 气泡外挂极简纯文字操作栏（全对话框统一） */\n#trtp_wn_modal .tr-msg-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  width: 100%;\n  margin-bottom: 6px;\n}\n#trtp_wn_modal .tr-msg-wrap.user {\n  align-items: flex-end;\n}\n#trtp_wn_modal .tr-msg-wrap.ai,\n#trtp_wn_modal .tr-msg-wrap.assistant {\n  align-items: stretch;\n}\n#trtp_wn_modal .tr-msg-wrap > .tr-msg {\n  margin-bottom: 0 !important;\n}\n#trtp_wn_modal .tr-msg-ext-ops {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n  padding: 0 3px;\n}\n#trtp_wn_modal .tr-msg-wrap.user .tr-msg-ext-ops {\n  justify-content: flex-end;\n}\n#trtp_wn_modal .tr-msg-wrap.ai .tr-msg-ext-ops,\n#trtp_wn_modal .tr-msg-wrap.assistant .tr-msg-ext-ops {\n  justify-content: space-between;\n}\n#trtp_wn_modal .tr-msg-ext-ops .tr-msg-ext-btns {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n}\n#trtp_wn_modal .tr-msg-ext-ops .tr-msg-mini-btn {\n  padding: 1px 6px !important;\n  font-size: 10px !important;\n  line-height: 1.35 !important;\n  border-radius: 5px !important;\n  border: 1px solid var(--tr-bd-soft, var(--tr-bd)) !important;\n  background: transparent !important;\n  color: var(--tr-muted) !important;\n  font-weight: 500 !important;\n  min-height: 0 !important;\n  height: auto !important;\n  box-shadow: none !important;\n}\n#trtp_wn_modal .tr-msg-ext-ops .tr-msg-mini-btn:hover {\n  color: var(--tr-accent) !important;\n  border-color: var(--tr-accent) !important;\n  background: var(--tr-soft) !important;\n}\n\n\n/* ==================== v1.8.8 第二阶段：双端响应式布局（短屏 / 窄窗 / 宽窗双栏 / 触控热区） ==================== */\n#tr_hd_more_btn { display: none !important; }\n.tr-hd-more-pop {\n  display: none;\n  position: absolute;\n  top: 40px;\n  right: 8px;\n  z-index: 90;\n  min-width: 136px;\n  padding: 6px;\n  border-radius: 10px;\n  background: var(--tr-card, #fff);\n  border: 1px solid var(--tr-bd, rgba(0,0,0,0.14));\n  box-shadow: 0 8px 24px rgba(0,0,0,0.22);\n  flex-direction: column;\n  gap: 4px;\n}\n.tr-hd-more-pop.open { display: flex; }\n.tr-hd-more-pop .tr-btn { width: 100%; justify-content: flex-start; text-align: left; }\n\n/* 电脑窄窗 (≤400px，含 290px)：顶栏固定保留关闭与「更多」按钮，绝不裁切关闭键 */\n#trtp_wn_modal.tr-narrow-win .tr-hd-top {\n  gap: 4px;\n  min-width: 0;\n}\n#trtp_wn_modal.tr-narrow-win .tr-title-wrap {\n  min-width: 0;\n  flex: 1 1 auto;\n  overflow: hidden;\n}\n#trtp_wn_modal.tr-narrow-win .tr-title {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n#trtp_wn_modal.tr-narrow-win .tr-drag-hint,\n#trtp_wn_modal.tr-narrow-win .tr-ver,\n#trtp_wn_modal.tr-narrow-win #tr_about_btn,\n#trtp_wn_modal.tr-narrow-win #tr_reset_rect_btn,\n#trtp_wn_modal.tr-narrow-win #tr_theme_btn {\n  display: none !important;\n}\n#trtp_wn_modal.tr-narrow-win #tr_hd_more_btn {\n  display: inline-flex !important;\n  flex-shrink: 0;\n}\n#trtp_wn_modal.tr-narrow-win #tr_close_btn {\n  flex-shrink: 0;\n}\n\n/* 手机短屏 / 软键盘弹起 (可视高度 ≤440px，含 390×320)：压缩顶栏，消息区弹性收缩，输入与发送键钉在可视区底部 */\n#trtp_wn_modal.tr-short-win .tr-hd {\n  padding: 2px 8px 0 !important;\n  gap: 2px !important;\n}\n#trtp_wn_modal.tr-short-win .tr-pane[data-pane=\"chat\"] > .tr-card > .tr-row:first-child {\n  gap: 4px !important;\n  flex-wrap: nowrap !important;\n  font-size: 11px !important;\n  min-height: 22px !important;\n}\n#trtp_wn_modal.tr-short-win .tr-pane[data-pane=\"chat\"] > .tr-card > .tr-row:first-child strong {\n  display: none !important;\n}\n#trtp_wn_modal.tr-short-win .tr-hd-top {\n  min-height: 24px !important;\n  padding: 2px 0 !important;\n  gap: 4px !important;\n}\n#trtp_wn_modal.tr-short-win .tr-drag-hint {\n  display: none !important;\n}\n#trtp_wn_modal.tr-short-win .tr-tabs {\n  margin-top: 2px !important;\n  gap: 2px !important;\n  padding-bottom: 2px !important;\n}\n#trtp_wn_modal.tr-short-win .tr-tab {\n  padding: 3px 2px !important;\n  font-size: 11px !important;\n  min-height: 26px !important;\n}\n#trtp_wn_modal.tr-short-win .tr-body {\n  padding: 3px 6px !important;\n  min-height: 0 !important;\n  flex: 1 1 0% !important;\n  display: flex !important;\n  flex-direction: column !important;\n  overflow: hidden !important;\n}\n#trtp_wn_modal.tr-short-win .tr-pane.active {\n  padding: 4px 6px !important;\n  gap: 4px !important;\n  display: flex !important;\n  flex-direction: column !important;\n  height: 100% !important;\n  min-height: 0 !important;\n  overflow: hidden !important;\n}\n#trtp_wn_modal.tr-short-win .tr-pane[data-pane=\"chat\"] > .tr-mini-bar {\n  display: flex !important;\n  flex-direction: row !important;\n  flex-wrap: wrap !important;\n  max-height: 56px !important;\n  overflow-y: auto !important;\n  flex-shrink: 0 !important;\n  gap: 4px !important;\n}\n#trtp_wn_modal.tr-short-win .tr-pane[data-pane=\"chat\"] > .tr-mini-bar > details {\n  flex: 1 1 45% !important;\n  min-width: 0 !important;\n}\n#trtp_wn_modal.tr-short-win .tr-pane[data-pane=\"chat\"] > .tr-mini-bar summary {\n  padding: 3px 6px !important;\n  font-size: 11px !important;\n}\n#trtp_wn_modal.tr-short-win .tr-pane[data-pane=\"chat\"] > .tr-card {\n  flex: 1 1 0% !important;\n  min-height: 0 !important;\n  display: flex !important;\n  flex-direction: column !important;\n  padding: 4px 6px !important;\n  gap: 3px !important;\n  overflow: hidden !important;\n}\n#trtp_wn_modal.tr-short-win #tr_chat_log {\n  flex: 1 1 0% !important;\n  min-height: 24px !important;\n  max-height: none !important;\n  height: 0 !important;\n  overflow-y: auto !important;\n}\n#trtp_wn_modal.tr-short-win #tr_user_input,\n#trtp_wn_modal.tr-short-win #tr_user_input.tr-textarea {\n  min-height: 28px !important;\n  max-height: 34px !important;\n  height: 30px !important;\n  line-height: 1.25 !important;\n  padding: 4px 8px !important;\n  flex-shrink: 0 !important;\n  font-size: 12px !important;\n}\n#trtp_wn_modal.tr-short-win #tr_chat_resizer,\n#trtp_wn_modal.tr-short-win #tr_input_resizer {\n  display: none !important;\n}\n#trtp_wn_modal.tr-short-win #tr_send_btn,\n#trtp_wn_modal.tr-short-win #tr_stop_btn,\n#trtp_wn_modal.tr-short-win #mkw_ps_send,\n#trtp_wn_modal.tr-short-win #mkw_ad_send {\n  min-height: 30px !important;\n  height: 30px !important;\n  padding: 0 12px !important;\n}\n/* 统筹 & 质检在短屏下同样约束抽屉高度、保障输入框可达 */\n#trtp_wn_modal.tr-short-win #mkw_ps_chat,\n#trtp_wn_modal.tr-short-win #mkw_ad_chat_box {\n  flex: 1 1 32px !important;\n  min-height: 32px !important;\n}\n#trtp_wn_modal.tr-short-win #mkw_ps_drawer_box,\n#trtp_wn_modal.tr-short-win .mkw-ad-cfg-body {\n  max-height: 88px !important;\n  overflow-y: auto !important;\n}\n\n/* 电脑宽窗 (≥720px 且高度 ≥460px)：策划工作台启用「左选资料 + 右对话」双栏布局 */\n#trtp_wn_modal.tr-wide-win .tr-pane[data-pane=\"chat\"].active {\n  display: grid !important;\n  grid-template-columns: 264px minmax(0, 1fr);\n  grid-template-rows: auto minmax(0, 1fr);\n  gap: 10px;\n  height: 100%;\n  overflow: hidden;\n  align-items: stretch;\n}\n#trtp_wn_modal.tr-wide-win .tr-pane[data-pane=\"chat\"].active > #tr_crash_banner {\n  grid-column: 1 / -1;\n}\n#trtp_wn_modal.tr-wide-win .tr-pane[data-pane=\"chat\"].active > .tr-mini-bar {\n  grid-column: 1;\n  grid-row: 2;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  overflow-y: auto;\n  max-height: 100%;\n  padding-right: 2px;\n}\n#trtp_wn_modal.tr-wide-win .tr-pane[data-pane=\"chat\"].active > .tr-card {\n  grid-column: 2;\n  grid-row: 2;\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  height: 100%;\n  overflow: hidden;\n}\n#trtp_wn_modal.tr-wide-win .tr-pane[data-pane=\"chat\"].active #tr_chat_log {\n  flex: 1 1 0%;\n  min-height: 120px;\n  max-height: none;\n  height: auto;\n}\n\n/* 手机端统一三部门主要发送/停止触控热区 (44×44px，短屏模式除外) */\n@media (pointer: coarse), (max-width: 640px) {\n  #trtp_wn_modal:not(.tr-short-win) #tr_send_btn,\n  #trtp_wn_modal:not(.tr-short-win) #tr_stop_btn,\n  #trtp_wn_modal:not(.tr-short-win) #mkw_ps_send,\n  #trtp_wn_modal:not(.tr-short-win) #mkw_ps_stop,\n  #trtp_wn_modal:not(.tr-short-win) #mkw_ad_send,\n  #trtp_wn_modal:not(.tr-short-win) #mkw_ad_stop {\n    min-height: 44px;\n    min-width: 44px;\n    padding-left: 14px;\n    padding-right: 14px;\n  }\n}\n\n@container (max-width: 420px) {\n  .tr-hd-top { gap: 4px !important; min-width: 0 !important; }\n  .tr-title-wrap { min-width: 0 !important; flex: 1 1 auto !important; overflow: hidden !important; }\n  .tr-title { overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important; }\n  .tr-drag-hint { display: none !important; }\n  #tr_about_btn, #tr_reset_rect_btn, #tr_theme_btn, #tr_close_btn { padding-left: 6px !important; padding-right: 6px !important; flex-shrink: 0 !important; }\n}\n\n@container (max-width: 320px) {\n  .tr-ver, #tr_about_btn, #tr_reset_rect_btn, #tr_theme_btn { display: none !important; }\n  #tr_hd_more_btn { display: inline-flex !important; flex-shrink: 0 !important; }\n}\n\n/* v1.8.25 运维页顶层折叠卡片统一单行等高 */\n.tr-pane[data-pane=\"settings\"] > details.tr-card > summary {\n  min-height: 28px;\n  line-height: 28px;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n/* === v1.9.6 顶部版本号入口、顶栏浮层与三入口贴边半球悬浮球 === */\n#trtp_wn_modal .tr-ver {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  cursor: pointer;\n  user-select: none;\n  border: none;\n  padding: 2px 6px;\n  transition: background 0.16s ease, color 0.16s ease;\n}\n#trtp_wn_modal .tr-ver:hover {\n  filter: brightness(0.96);\n}\n#trtp_wn_modal .tr-ver.has-update {\n  background: rgba(16, 185, 129, 0.14);\n  color: var(--tr-tx);\n}\n#trtp_wn_modal .tr-ver-upd-tag {\n  font-size: 9.5px;\n  font-weight: 700;\n  color: #059669;\n  line-height: 1;\n  letter-spacing: 0;\n}\n#trtp_wn_modal.dark .tr-ver.has-update {\n  background: rgba(52, 211, 153, 0.16);\n}\n#trtp_wn_modal.dark .tr-ver-upd-tag {\n  color: #34d399;\n}\n\n#trtp_wn_modal .tr-ver-pop {\n  display: none;\n  position: absolute;\n  top: 48px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: 40;\n  width: min(296px, calc(100% - 24px));\n  background: var(--tr-card);\n  border: 1px solid var(--tr-bd);\n  border-radius: 13px;\n  padding: 11px 12px;\n  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22);\n  flex-direction: column;\n  gap: 8px;\n}\n#trtp_wn_modal .tr-ver-pop.open {\n  display: flex;\n}\n#trtp_wn_modal .tr-ver-pop-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n}\n#trtp_wn_modal .tr-ver-pop-badge {\n  font-size: 11px;\n  padding: 1px 7px;\n  border-radius: 999px;\n  background: var(--tr-soft);\n  color: var(--tr-muted);\n}\n#trtp_wn_modal .tr-ver-pop-badge.has-new {\n  background: rgba(16, 185, 129, 0.15);\n  color: #059669;\n  font-weight: 600;\n}\n#trtp_wn_modal.dark .tr-ver-pop-badge.has-new {\n  color: #34d399;\n}\n#trtp_wn_modal .tr-ver-subtabs {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 4px;\n  background: var(--tr-soft);\n  padding: 3px;\n  border-radius: 9px;\n}\n#trtp_wn_modal .tr-ver-subtab {\n  border: none;\n  background: transparent;\n  color: var(--tr-muted);\n  font-size: 11.5px;\n  font-weight: 600;\n  padding: 4px 6px;\n  border-radius: 7px;\n  cursor: pointer;\n}\n#trtp_wn_modal .tr-ver-subtab.active {\n  background: var(--tr-card);\n  color: var(--tr-tx);\n  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);\n}\n#trtp_wn_modal .tr-ver-log {\n  background: var(--tr-soft);\n  border-radius: 9px;\n  padding: 8px 10px;\n  font-size: 11.5px;\n  line-height: 1.5;\n  color: var(--tr-tx);\n}\n#trtp_wn_modal .tr-ver-log-sub {\n  color: var(--tr-muted);\n  margin-top: 3px;\n  white-space: pre-line;\n}\n#trtp_wn_modal .tr-ver-prog {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n#trtp_wn_modal .tr-ver-prog-bar {\n  height: 5px;\n  border-radius: 999px;\n  background: var(--tr-soft);\n  overflow: hidden;\n}\n#trtp_wn_modal .tr-ver-prog-fill {\n  height: 100%;\n  width: 0%;\n  background: #10b981;\n  border-radius: 999px;\n  transition: width 0.22s ease;\n}\n#trtp_wn_modal .tr-ver-btn-grid {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 8px;\n}\n#trtp_wn_modal .tr-ver-btn-grid .tr-btn {\n  height: 30px;\n  min-height: 30px;\n  padding: 0 8px;\n  font-size: 11.5px;\n  width: 100%;\n  justify-content: center;\n  white-space: nowrap;\n}\n#trtp_wn_modal .tr-entry-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n#trtp_wn_modal .tr-entry-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 7px 9px;\n  background: var(--tr-soft);\n  border-radius: 9px;\n  cursor: pointer;\n  user-select: none;\n}\n#trtp_wn_modal .tr-entry-name {\n  font-size: 12px;\n  font-weight: 600;\n  color: var(--tr-tx);\n}\n#trtp_wn_modal .tr-entry-desc {\n  font-size: 11px;\n  color: var(--tr-muted);\n}\n#trtp_wn_modal .tr-entry-sw {\n  width: 32px;\n  height: 18px;\n  border-radius: 999px;\n  background: rgba(128, 128, 128, 0.35);\n  position: relative;\n  flex-shrink: 0;\n  transition: background 0.16s ease;\n}\n#trtp_wn_modal .tr-entry-sw.on {\n  background: var(--tr-accent);\n}\n#trtp_wn_modal .tr-entry-sw::after {\n  content: '';\n  position: absolute;\n  top: 3px;\n  left: 3px;\n  width: 12px;\n  height: 12px;\n  border-radius: 999px;\n  background: #fff;\n  transition: transform 0.16s ease;\n}\n#trtp_wn_modal .tr-entry-sw.on::after {\n  transform: translateX(14px);\n}\n#trtp_wn_modal .tr-entry-guard {\n  display: none;\n  font-size: 11px;\n  padding: 5px 8px;\n  border-radius: 7px;\n  background: rgba(220, 38, 38, 0.12);\n  color: #dc2626;\n}\n#trtp_wn_modal .tr-entry-guard.show {\n  display: block;\n}\n\n/* 方案 A · 松烟竖耳悬浮签（手账侧边拉耳） */\n.trtp-float-orb {\n  position: fixed;\n  z-index: 9990;\n  width: 22px;\n  height: 50px;\n  border-radius: 10px 0 0 10px;\n  background: linear-gradient(180deg, #254A3E 0%, #1B362D 100%);\n  color: #DFC28C;\n  border: 1px solid rgba(196, 162, 101, 0.58);\n  box-shadow: -2px 4px 14px rgba(15, 31, 26, 0.28);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  cursor: grab;\n  user-select: none;\n  touch-action: none;\n  opacity: 0.9;\n  transition: border-radius 0.2s ease, opacity 0.2s ease, left 0.2s ease, top 0.2s ease, transform 0.16s ease;\n}\n.trtp-float-orb:hover {\n  opacity: 1;\n}\n.trtp-float-orb-ico {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  pointer-events: none;\n}\n.trtp-float-orb-dot {\n  width: 2px;\n  height: 10px;\n  border-radius: 999px;\n  background: rgba(223, 194, 140, 0.58);\n}\n.trtp-float-orb.is-dragging {\n  cursor: grabbing;\n  transition: none;\n  opacity: 1;\n  border-radius: 10px;\n}\n.trtp-float-orb.dock-right {\n  border-radius: 10px 0 0 10px;\n  border-right: none;\n  box-shadow: -2px 4px 14px rgba(15, 31, 26, 0.28);\n}\n.trtp-float-orb.dock-left {\n  border-radius: 0 10px 10px 0;\n  border-left: none;\n  box-shadow: 2px 4px 14px rgba(15, 31, 26, 0.28);\n}\n/* ===== src/modules/diag_assistant/style.css ===== */\n.mkw-mod-diag {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  color: var(--tr-tx, #141824);\n  min-width: 0;\n}\n.mkw-diag-head {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  border-bottom: 1px solid var(--tr-bd, #dfe3ee);\n  padding-bottom: 8px;\n}\n.mkw-diag-subtabs {\n  display: flex;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n.mkw-diag-subtab {\n  padding: 6px 12px;\n  border-radius: 999px;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-soft, #eef0f6);\n  color: var(--tr-tx, #141824);\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n}\n.mkw-diag-subtab.is-active {\n  background: var(--tr-accent, #285446);\n  border-color: var(--tr-accent, #285446);\n  color: var(--tr-accent-tx, #ffffff);\n}\n.mkw-diag-actions {\n  display: flex;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n.mkw-btn {\n  padding: 5px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-soft, #eef0f6);\n  color: var(--tr-tx, #141824);\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n}\n.mkw-btn:disabled { opacity: 0.45; cursor: not-allowed; }\n.mkw-btn.is-on, .mkw-btn-primary {\n  background: var(--tr-accent, #285446);\n  border-color: var(--tr-accent, #285446);\n  color: var(--tr-accent-tx, #ffffff);\n}\n.mkw-btn-danger {\n  background: var(--tr-err, #dc2626);\n  border-color: var(--tr-err, #dc2626);\n  color: #ffffff;\n}\n.mkw-input, .mkw-select {\n  background: var(--tr-input, #ffffff);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 8px;\n  color: var(--tr-tx, #141824);\n  padding: 6px 8px;\n  font-size: 12.5px;\n  box-sizing: border-box;\n}\n.mkw-num { width: 72px !important; min-width: 64px; flex: 0 0 72px; text-align: center; }\n.mkw-range { flex: 1 1 80px; min-width: 70px; accent-color: var(--tr-accent, #285446); }\n.mkw-muted-line { font-size: 12px; color: var(--tr-muted, #646c80); }\n.mkw-muted-xs { font-size: 11px; color: var(--tr-muted, #646c80); }\n\n.mkw-scan-meta-bar {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 10px;\n  font-size: 12px;\n  color: var(--tr-tx, #141824);\n  padding: 8px 10px;\n  background: var(--tr-soft, #eef0f6);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 8px;\n  margin-bottom: 8px;\n}\n.mkw-conflict-ok {\n  padding: 9px 12px;\n  border-radius: 8px;\n  font-size: 12px;\n  background: rgba(16, 185, 129, 0.12);\n  border: 1px solid rgba(16, 185, 129, 0.4);\n  color: var(--tr-ok, #059669);\n  margin-bottom: 8px;\n}\n.mkw-conflict-box {\n  border-radius: 10px;\n  border: 1px solid rgba(217, 119, 6, 0.45);\n  background: rgba(245, 158, 11, 0.1);\n  padding: 8px 10px;\n  margin-bottom: 8px;\n}\n.mkw-conflict-summary { cursor: pointer; font-size: 12px; color: var(--tr-warn, #d97706); font-weight: 600; }\n.mkw-conflict-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }\n.mkw-conflict-item {\n  padding: 7px 9px;\n  border-radius: 8px;\n  background: var(--tr-card, #ffffff);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-left: 3px solid var(--tr-warn, #d97706);\n  font-size: 12px;\n  color: var(--tr-tx, #141824);\n}\n.mkw-conflict-item.is-high { border-left-color: var(--tr-err, #dc2626); }\n.mkw-conflict-title { font-weight: 700; margin-bottom: 2px; }\n.mkw-conflict-detail { color: var(--tr-muted, #646c80); font-size: 11px; line-height: 1.5; }\n\n.mkw-scan-master {\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 10px;\n  background: var(--tr-card, #ffffff);\n  overflow: hidden;\n}\n.mkw-scan-master-head {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: space-between;\n  align-items: center;\n  gap: 6px;\n  padding: 10px 12px;\n  cursor: pointer;\n  background: var(--tr-soft, #eef0f6);\n  color: var(--tr-tx, #141824);\n  font-size: 12.5px;\n}\n.mkw-scan-groups { display: flex; flex-direction: column; gap: 8px; padding: 8px; }\n.mkw-scan-group {\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 10px;\n  background: var(--tr-card, #ffffff);\n  overflow: hidden;\n}\n.mkw-scan-group-head {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: space-between;\n  align-items: center;\n  gap: 6px;\n  padding: 8px 10px;\n  cursor: pointer;\n  font-size: 12px;\n  color: var(--tr-tx, #141824);\n  background: var(--tr-soft, #eef0f6);\n}\n.mkw-scan-group-title { min-width: 0; overflow-wrap: anywhere; }\n.mkw-scan-group-stat { font-size: 11px; color: var(--tr-muted, #646c80); flex-shrink: 0; }\n.mkw-scan-group-body { padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; }\n\n/* 手机端优先：名称占满第一行，徽章状态占第二行，彻底解决名字竖排成一列 */\n.mkw-scan-item {\n  display: flex;\n  flex-direction: column;\n  align-items: stretch;\n  gap: 5px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  background: var(--tr-soft, #eef0f6);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  color: var(--tr-tx, #141824);\n  font-size: 12px;\n}\n.mkw-scan-item.is-locked { border-color: rgba(217, 119, 6, 0.45); }\n.mkw-scan-check { display: flex; align-items: flex-start; gap: 7px; cursor: pointer; min-width: 0; width: 100%; }\n.mkw-scan-name { font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; word-break: normal; }\n.mkw-ext-lock-icon { font-size: 12px; flex-shrink: 0; margin-top: 1px; }\n.mkw-scan-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-left: 20px; }\n.mkw-pill { padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 600; }\n.mkw-pill.is-on { background: rgba(16, 185, 129, 0.16); color: var(--tr-ok, #059669); }\n.mkw-pill.is-off { background: rgba(100, 116, 139, 0.18); color: var(--tr-muted, #646c80); }\n.mkw-pill.is-tag { background: rgba(99, 102, 241, 0.16); color: #6366f1; }\n\n@media (min-width: 640px) {\n  .mkw-scan-item { flex-direction: row; align-items: center; justify-content: space-between; }\n  .mkw-scan-check { flex: 1; }\n  .mkw-scan-meta { padding-left: 0; flex-shrink: 0; }\n}\n\n.mkw-icon-btn {\n  width: 26px;\n  height: 26px;\n  flex-shrink: 0;\n  border-radius: 999px;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-card, #ffffff);\n  color: var(--tr-tx, #141824);\n  font-size: 11px;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n}\n.mkw-icon-btn.is-locked { border-color: rgba(217, 119, 6, 0.65); background: rgba(245, 158, 11, 0.16); }\n\n.mkw-ve-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  position: relative;\n  min-width: 0;\n  flex: 1 1 0%;\n  min-height: 0;\n  height: 100%;\n  overflow: hidden;\n}\n.mkw-ve-toolbar { display: flex; gap: 6px; flex-wrap: nowrap; align-items: center; flex-shrink: 0; }\n.mkw-ve-toolbar .mkw-input { flex: 1; min-width: 0; }\n.mkw-ve-toolbar .mkw-btn { flex-shrink: 0; white-space: nowrap; }\n.mkw-ve-tabs { display: flex; gap: 6px; overflow-x: auto; border-bottom: 1px solid var(--tr-bd, #dfe3ee); padding-bottom: 4px; flex-shrink: 0; }\n.mkw-ve-tab {\n  padding: 5px 10px;\n  background: transparent;\n  border: none;\n  border-bottom: 2px solid transparent;\n  color: var(--tr-muted, #646c80);\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n}\n.mkw-ve-tab.is-active { color: var(--tr-tx, #141824); border-bottom-color: var(--tr-accent, #285446); }\n.mkw-dot-warn { display: inline-block; width: 6px; height: 6px; border-radius: 999px; background: var(--tr-warn, #d97706); margin-left: 4px; }\n.mkw-ve-body { flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 4px; padding-right: 4px; }\n.mkw-tree-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  padding: 5px 6px;\n  border-radius: 8px;\n}\n.mkw-tree-row:hover { background: var(--tr-soft, #eef0f6); }\n.mkw-tree-toggle { background: transparent; border: none; color: var(--tr-tx, #141824); font-size: 12.5px; cursor: pointer; text-align: left; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }\n.mkw-qty-badge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 700; background: rgba(99, 102, 241, 0.16); color: #6366f1; }\n.mkw-tree-children { margin-left: 8px; padding-left: 8px; border-left: 1px solid var(--tr-bd, #dfe3ee); display: flex; flex-direction: column; gap: 4px; }\n\n/* 变量叶子行：手机端双层布局（上行字段名+锁删，下行全宽输入框/滑杆），宽屏单行 */\n.mkw-tree-leaf {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  padding: 6px 8px;\n  border-radius: 8px;\n  background: rgba(148, 163, 184, 0.05);\n}\n.mkw-tree-leaf.is-dirty { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(217, 119, 6, 0.35); }\n.mkw-leaf-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.mkw-leaf-key { font-size: 12px; font-weight: 600; color: var(--tr-tx, #141824); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.mkw-leaf-val { width: 100%; display: flex; align-items: center; gap: 6px; min-width: 0; }\n.mkw-leaf-val .mkw-input, .mkw-leaf-val .mkw-select { flex: 1; min-width: 0; width: 100%; }\n.mkw-tree-actions { display: flex; gap: 4px; flex-shrink: 0; }\n\n@media (min-width: 640px) {\n  .mkw-tree-leaf { flex-direction: row; align-items: center; }\n  .mkw-leaf-head { flex: 0 0 150px; }\n  .mkw-leaf-val { flex: 1; }\n}\n\n.mkw-ve-footer {\n  flex-shrink: 0;\n  display: flex;\n  justify-content: space-between;\n  align-items: center;\n  gap: 8px;\n  padding: 8px 34px 10px 4px;\n  border-top: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-card, #ffffff);\n  position: relative;\n  z-index: 25;\n}\n.mkw-diag-empty { text-align: center; padding: 24px 12px; border: 1px dashed var(--tr-bd, #dfe3ee); border-radius: 10px; color: var(--tr-tx, #141824); }\n.mkw-mod-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }\n.mkw-mod-card { padding: 10px; border-radius: 10px; background: var(--tr-soft, #eef0f6); border: 1px solid var(--tr-bd, #dfe3ee); color: var(--tr-tx, #141824); }\n.mkw-ve-modal {\n  position: fixed;\n  inset: 0;\n  background: rgba(0, 0, 0, 0.58);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 16px;\n  z-index: 2147483645;\n}\n.mkw-ve-modal-card {\n  width: 100%;\n  max-width: 380px;\n  background: var(--tr-card, #ffffff);\n  color: var(--tr-tx, #141824);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 12px;\n  padding: 14px;\n  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);\n}\n\n/* ===== 1.1.1 预设管理高质感 UI 升级 ===== */\n.mkw-pm-header-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 8px 12px;\n  border-radius: 10px;\n  background: var(--tr-soft, #eef0f6);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  font-size: 12px;\n}\n.mkw-pm-card {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding: 10px 12px;\n  border-radius: 12px;\n  background: var(--tr-card, #ffffff);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);\n  transition: border-color 0.15s ease, box-shadow 0.15s ease;\n}\n.mkw-pm-card:hover {\n  border-color: rgba(40, 84, 70, 0.35);\n  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);\n}\n.mkw-pm-row1 {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n.mkw-pm-title-wrap {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  flex: 1;\n}\n.mkw-pm-idx {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--tr-muted, #646c80);\n  background: var(--tr-soft, #eef0f6);\n  padding: 1px 6px;\n  border-radius: 6px;\n  flex-shrink: 0;\n}\n.mkw-pm-title {\n  font-size: 13px;\n  font-weight: 700;\n  color: var(--tr-tx, #141824);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.mkw-pm-right {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-shrink: 0;\n}\n.mkw-pm-row2 {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n.mkw-role-pill {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 2px 8px;\n  border-radius: 6px;\n  background: var(--tr-soft, #eef0f6);\n  color: var(--tr-muted, #646c80);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  text-transform: capitalize;\n}\n.mkw-role-pill.is-user { color: #2563eb; background: rgba(37, 99, 235, 0.08); border-color: rgba(37, 99, 235, 0.22); }\n.mkw-role-pill.is-assistant { color: #9333ea; background: rgba(147, 51, 234, 0.08); border-color: rgba(147, 51, 234, 0.22); }\n\n/* iOS 风格滑动拨片开关 */\n.mkw-switch {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  width: 38px;\n  height: 22px;\n  border-radius: 999px;\n  border: none;\n  padding: 2px;\n  cursor: pointer;\n  background: rgba(148, 163, 184, 0.38);\n  transition: background 0.2s ease, box-shadow 0.2s ease;\n  flex-shrink: 0;\n}\n.mkw-switch.is-on {\n  background: linear-gradient(135deg, #10b981, #059669);\n  box-shadow: 0 2px 6px rgba(16, 185, 129, 0.35);\n}\n.mkw-switch-thumb {\n  width: 18px;\n  height: 18px;\n  border-radius: 50%;\n  background: #ffffff;\n  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);\n  transform: translateX(0);\n  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);\n}\n.mkw-switch.is-on .mkw-switch-thumb {\n  transform: translateX(16px);\n}\n\n/* 质感细线 SVG 图标组 */\n.mkw-ico-group {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n}\n.mkw-ico-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 26px;\n  height: 26px;\n  border-radius: 7px;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-soft, #eef0f6);\n  color: var(--tr-tx, #141824);\n  cursor: pointer;\n  padding: 0;\n  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;\n}\n.mkw-ico-btn:hover:not(:disabled) {\n  background: var(--tr-card, #ffffff);\n  border-color: rgba(40, 84, 70, 0.45);\n  color: var(--tr-accent, #285446);\n}\n.mkw-ico-btn:active:not(:disabled) { transform: scale(0.94); }\n.mkw-ico-btn:disabled { opacity: 0.35; cursor: not-allowed; }\n.mkw-ico-btn.is-danger:hover:not(:disabled) {\n  border-color: rgba(220, 38, 38, 0.45);\n  color: #dc2626;\n}\n\n/* 质感主按钮与分段器 */\n.mkw-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 4px;\n  border-radius: 9px;\n  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);\n  transition: all 0.15s ease;\n}\n.mkw-btn:active:not(:disabled) { transform: scale(0.97); }\n.mkw-btn-primary {\n  background: var(--tr-accent, #285446);\n  border-color: var(--tr-accent, #285446);\n  color: var(--tr-accent-tx, #F5FAF8);\n  box-shadow: 0 3px 10px rgba(40, 84, 70, 0.24);\n}\n.mkw-seg-group {\n  display: inline-flex;\n  padding: 2px;\n  border-radius: 9px;\n  background: var(--tr-soft, #eef0f6);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  gap: 2px;\n}\n.mkw-seg-btn {\n  padding: 4px 10px;\n  border-radius: 7px;\n  border: none;\n  background: transparent;\n  color: var(--tr-muted, #646c80);\n  font-size: 11.5px;\n  font-weight: 600;\n  cursor: pointer;\n  transition: all 0.15s ease;\n}\n.mkw-seg-btn.is-active {\n  background: var(--tr-card, #ffffff);\n  color: var(--tr-tx, #141824);\n  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);\n}\n\n/* 紧凑三段式弹窗（固定头尾，绝不顶穿屏幕） */\n.mkw-ve-modal-card.is-compact {\n  max-width: 370px;\n  max-height: 76vh;\n  padding: 0;\n  display: flex;\n  flex-direction: column;\n  overflow: hidden;\n  border-radius: 14px;\n}\n.mkw-modal-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 12px 14px;\n  border-bottom: 1px solid var(--tr-bd, #dfe3ee);\n  flex-shrink: 0;\n}\n.mkw-modal-body {\n  padding: 12px 14px;\n  overflow-y: auto;\n  flex: 1 1 auto;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n.mkw-modal-foot {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n  padding: 10px 14px;\n  border-top: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-soft, #eef0f6);\n  flex-shrink: 0;\n}\n\n/* ===== 1.2.1 全高自动诊断对话框与原地下拉设置样式 ===== */\n.mkw-mod-diag {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  flex: 1 1 0%;\n  min-height: 0;\n  height: 100%;\n}\n#mkw_diag_body {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 0%;\n  min-height: 0;\n  overflow-y: auto;\n}\n.mkw-ad-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  flex: 1 1 0%;\n  min-height: 0;\n  height: 100%;\n}\n.mkw-ad-cfg-card {\n  flex-shrink: 0;\n  border-radius: 12px;\n  background: var(--tr-card, #ffffff);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);\n  overflow: hidden;\n}\n.mkw-ad-cfg-bar {\n  display: flex;\n  align-items: center;\n  justify-content: flex-start;\n  gap: 8px;\n  padding: 6px 10px;\n}\n.mkw-ad-cfg-head {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 2px;\n  cursor: pointer;\n  font-size: 12.5px;\n  font-weight: 700;\n  color: var(--tr-tx, #141824);\n  background: transparent;\n  border: none;\n  text-align: left;\n}\n.mkw-ad-cfg-body {\n  padding: 6px 12px 10px;\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n  max-height: 46vh;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  overscroll-behavior: contain;\n  border-top: 1px solid var(--tr-bd, #dfe3ee);\n}\n.mkw-ad-row {\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  font-size: 12px;\n  color: var(--tr-tx, #141824);\n}\n.mkw-ad-subdrawer {\n  flex-shrink: 0;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 9px;\n  background: var(--tr-soft, #eef0f6);\n  overflow: hidden;\n}\n.mkw-ad-subhead {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 6px 9px;\n  font-size: 11.5px;\n  font-weight: 700;\n  color: var(--tr-tx, #141824);\n  background: transparent;\n  border: none;\n  cursor: pointer;\n  text-align: left;\n}\n.mkw-ad-subbody {\n  padding: 6px 9px 8px;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  border-top: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-card, #ffffff);\n}\n.mkw-ad-wb-list {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  max-height: 200px;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  overscroll-behavior: contain;\n}\n.mkw-ad-wb-book {\n  flex-shrink: 0;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 8px;\n  overflow: hidden;\n  background: var(--tr-soft, #eef0f6);\n}\n.mkw-ad-wb-book-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 5px 8px;\n}\n.mkw-ad-wb-book-btn {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  background: transparent;\n  border: none;\n  color: var(--tr-tx, #141824);\n  font-size: 11.5px;\n  font-weight: 600;\n  cursor: pointer;\n  padding: 0;\n  text-align: left;\n}\n.mkw-ad-wb-book-btn span:first-child {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.mkw-ad-wb-entries {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  padding: 6px 8px 8px;\n  background: var(--tr-card, #ffffff);\n  border-top: 1px solid var(--tr-bd, #dfe3ee);\n  max-height: 160px;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  overscroll-behavior: contain;\n}\n.mkw-ad-wb-entry {\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 30px;\n  font-size: 12px;\n  color: var(--tr-tx, #141824);\n  cursor: pointer;\n  padding: 3px 2px;\n}\n.mkw-ad-wb-book-chk,\n.mkw-ad-wb-entry-chk {\n  width: 16px;\n  height: 16px;\n  flex-shrink: 0;\n  accent-color: var(--tr-accent, #285446);\n  cursor: pointer;\n}\n.mkw-ad-chat {\n  flex: 1 1 0%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  padding: 4px 2px;\n}\n.mkw-ad-empty-fill {\n  flex: 1 1 0%;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  text-align: center;\n  padding: 20px 14px;\n  color: var(--tr-muted, #646c80);\n}\n.mkw-ad-msg-user {\n  align-self: flex-end;\n  max-width: 86%;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-end;\n  gap: 3px;\n}\n.mkw-ad-bubble-user {\n  padding: 8px 11px;\n  border-radius: 12px 12px 3px 12px;\n  background: var(--tr-soft, #eef0f6);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  color: var(--tr-tx, #141824);\n  font-size: 12.5px;\n  line-height: 1.45;\n  word-break: break-word;\n}\n.mkw-ad-msg-ai {\n  align-self: flex-start;\n  width: 94%;\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n.mkw-ad-card {\n  padding: 10px 11px;\n  border-radius: 12px;\n  background: var(--tr-card, #ffffff);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n.mkw-ad-track {\n  padding: 7px 9px;\n  border-radius: 9px;\n  font-size: 12px;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-soft, #eef0f6);\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n.mkw-ad-track.is-ok {\n  background: rgba(16, 185, 129, 0.09);\n  border-color: rgba(16, 185, 129, 0.32);\n}\n.mkw-ad-time {\n  font-size: 10.5px;\n  color: var(--tr-muted, #646c80);\n}\n.mkw-ad-input-bar {\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 5px 7px;\n  border-radius: 999px;\n  background: var(--tr-card, #ffffff);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);\n}\n.mkw-ad-quick-btn {\n  flex-shrink: 0;\n  border-radius: 999px !important;\n  padding: 5px 10px !important;\n  font-size: 11.5px !important;\n  font-weight: 700 !important;\n}\n.mkw-ad-input-bar input {\n  flex: 1;\n  min-width: 0;\n  border: none;\n  background: transparent;\n  color: var(--tr-tx, #141824);\n  font-size: 12.5px;\n  outline: none;\n  padding: 4px 6px;\n}\n.mkw-ad-wb-book-stat {\n  white-space: nowrap;\n  flex-shrink: 0;\n}\n\n/* 1.2.4 开关问号说明与全正文渲染样式 */\n.mkw-ad-row-wrap {\n  flex-shrink: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n.mkw-ad-row-lbl {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n.mkw-ad-help-btn {\n  width: 16px;\n  height: 16px;\n  border-radius: 50%;\n  border: 1px solid var(--tr-bd, #cfd5e4);\n  background: var(--tr-soft, #eef0f6);\n  color: var(--tr-muted, #646c80);\n  font-size: 10.5px;\n  font-weight: 700;\n  line-height: 1;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex-shrink: 0;\n  padding: 0;\n}\n.mkw-ad-help-btn.is-open {\n  background: var(--tr-accent, #285446);\n  border-color: var(--tr-accent, #285446);\n  color: #ffffff;\n}\n.mkw-ad-help-tip {\n  font-size: 11px;\n  line-height: 1.45;\n  color: var(--tr-muted, #646c80);\n  background: var(--tr-soft, #eef0f6);\n  border-left: 2.5px solid var(--tr-accent, #285446);\n  border-radius: 6px;\n  padding: 5px 8px;\n}\n.mkw-ad-prose {\n  font-size: 12px;\n  line-height: 1.55;\n  color: var(--tr-tx, #141824);\n  white-space: pre-wrap;\n  word-break: break-word;\n  background: var(--tr-soft, #eef0f6);\n  border-radius: 8px;\n  padding: 7px 9px;\n}\n.mkw-ad-details {\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 8px;\n  padding: 4px 8px;\n  background: var(--tr-soft, #eef0f6);\n  font-size: 11px;\n}\n.mkw-ad-details summary {\n  cursor: pointer;\n  font-weight: 600;\n  color: var(--tr-muted, #646c80);\n  user-select: none;\n}\n.mkw-ad-detail-pre {\n  margin: 6px 0 2px;\n  white-space: pre-wrap;\n  word-break: break-word;\n  font-size: 11px;\n  line-height: 1.45;\n  max-height: 180px;\n  overflow-y: auto;\n  color: var(--tr-tx, #141824);\n}\n\n/* 1.2.5 双端适配（手机 + 桌面）与防挤压操作栏样式 */\n.mkw-ad-track-row {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 8px;\n}\n.mkw-ad-track-txt {\n  flex: 1 1 auto;\n  min-width: 0;\n  line-height: 1.5;\n  word-break: break-word;\n}\n.mkw-ad-track-act {\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n}\n.mkw-ad-act-btn {\n  white-space: nowrap !important;\n  flex-shrink: 0 !important;\n  padding: 3px 10px !important;\n  font-size: 11px !important;\n  line-height: 1.35 !important;\n  border-radius: 999px !important;\n}\n.mkw-ad-foot-ops {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n.mkw-ad-ops-grp,\n.mkw-ad-meta-row {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  flex-wrap: wrap;\n}\n.mkw-ad-mini-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  padding: 2px 7px;\n  border-radius: 999px;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-soft, #eef0f6);\n  color: var(--tr-tx, #141824);\n  font-size: 11px;\n  line-height: 1.35;\n  white-space: nowrap;\n  cursor: pointer;\n}\n.mkw-ad-mini-btn:hover {\n  border-color: var(--tr-accent, #285446);\n}\n@media (max-width: 600px) {\n  .mkw-ad-track-row {\n    flex-direction: column;\n    gap: 6px;\n  }\n  .mkw-ad-track-act {\n    width: 100%;\n    justify-content: flex-end;\n  }\n  .mkw-ad-msg-ai {\n    width: 100%;\n  }\n  .mkw-ad-msg-user {\n    max-width: 90%;\n  }\n  .mkw-ad-cfg-body {\n    max-height: 44vh;\n  }\n}\n@media (min-width: 768px) {\n  .mkw-ad-msg-ai {\n    max-width: 86%;\n  }\n  .mkw-ad-msg-user {\n    max-width: 72%;\n  }\n  .mkw-ad-cfg-body {\n    max-height: 52vh;\n  }\n  .mkw-ad-wb-list {\n    max-height: 240px;\n  }\n}\n\n/* 1.2.6 后台自动诊断灵动悬浮胶囊（非阻塞 + 长按拖动 + 多态渐变） */\n.mkw-ad-track.is-err {\n  background: rgba(220, 38, 38, 0.08);\n  border-color: rgba(220, 38, 38, 0.3);\n}\n@keyframes mkwAdPillSpin {\n  to { transform: rotate(360deg); }\n}\n@keyframes mkwAdPillPulse {\n  0%, 100% { transform: scale(0.85); opacity: 0.7; }\n  50% { transform: scale(1.15); opacity: 1; }\n}\n.mkw-ad-pill {\n  position: fixed;\n  top: 54px;\n  left: 50%;\n  z-index: 2147483630;\n  display: inline-flex;\n  align-items: center;\n  gap: 0;\n  height: 31px;\n  max-width: calc(100vw - 16px);\n  padding: 0 5px 0 11px;\n  border-radius: 999px;\n  background: rgba(20, 28, 25, 0.94);\n  /* 网页版酒馆去全屏模糊以提升流畅度 */\n  border: 1px solid rgba(255, 255, 255, 0.16);\n  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28), 0 1px 3px rgba(0, 0, 0, 0.16);\n  color: #f8fafc;\n  font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"PingFang SC\", \"Microsoft YaHei\", sans-serif;\n  font-size: 12px;\n  font-weight: 600;\n  line-height: 1;\n  user-select: none;\n  -webkit-user-select: none;\n  touch-action: none;\n  opacity: 1;\n  transform: scale(1);\n  transition: opacity 0.22s ease, transform 0.18s ease, background-color 0.22s ease, border-color 0.22s ease, box-shadow 0.2s ease;\n}\n.mkw-ad-pill.is-hidden {\n  opacity: 0;\n  pointer-events: none;\n  transform: scale(0.92);\n}\n.mkw-ad-pill.is-dragging {\n  transform: scale(1.06);\n  border-color: rgba(201, 169, 110, 0.85);\n  box-shadow: 0 10px 28px rgba(40, 84, 70, 0.36), 0 0 0 2px rgba(201, 169, 110, 0.32);\n  cursor: grabbing;\n}\n.mkw-ad-pill.is-success {\n  background: rgba(5, 150, 105, 0.92);\n  border-color: rgba(167, 243, 208, 0.38);\n  padding-right: 12px;\n}\n.mkw-ad-pill.is-cancelled {\n  background: rgba(71, 85, 105, 0.92);\n  border-color: rgba(226, 232, 240, 0.26);\n  padding-right: 12px;\n}\n.mkw-ad-pill.is-error {\n  background: rgba(220, 38, 38, 0.92);\n  border-color: rgba(254, 202, 202, 0.38);\n  padding-right: 12px;\n}\n.mkw-ad-pill-main {\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  height: 100%;\n  cursor: grab;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n.mkw-ad-pill.is-dragging .mkw-ad-pill-main {\n  cursor: grabbing;\n}\n.mkw-ad-pill-ico {\n  width: 13px;\n  height: 13px;\n  flex-shrink: 0;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 11px;\n  font-weight: 800;\n}\n.mkw-ad-pill.is-countdown .mkw-ad-pill-ico {\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  background: #C9A96E;\n  box-shadow: 0 0 8px rgba(201, 169, 110, 0.85);\n  animation: mkwAdPillPulse 1s ease-in-out infinite;\n}\n.mkw-ad-pill.is-running .mkw-ad-pill-ico {\n  width: 12px;\n  height: 12px;\n  border-radius: 50%;\n  border: 2px solid rgba(255, 255, 255, 0.22);\n  border-top-color: #C9A96E;\n  animation: mkwAdPillSpin 0.8s linear infinite;\n}\n.mkw-ad-pill-txt {\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  letter-spacing: 0.2px;\n}\n.mkw-ad-pill-sep {\n  width: 1px;\n  height: 13px;\n  background: rgba(255, 255, 255, 0.2);\n  margin: 0 3px 0 8px;\n  flex-shrink: 0;\n}\n.mkw-ad-pill-x {\n  width: 24px;\n  height: 24px;\n  border: none;\n  border-radius: 999px;\n  background: transparent;\n  color: rgba(248, 250, 252, 0.82);\n  font-size: 11.5px;\n  font-weight: 700;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  padding: 0;\n  flex-shrink: 0;\n  transition: background-color 0.15s ease, color 0.15s ease;\n}\n.mkw-ad-pill-x:hover,\n.mkw-ad-pill-x:active {\n  background: rgba(255, 255, 255, 0.16);\n  color: #ffffff;\n}\n\n/* 1.2.8 总开关与接管提醒条样式 */\n.mkw-ad-master-box {\n  flex-shrink: 0;\n  padding: 7px 9px;\n  border-radius: 9px;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-soft, #eef0f6);\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n.mkw-ad-master-box.is-on {\n  border-color: var(--tr-accent, #285446);\n  background: var(--tr-accent-soft, #E3EFEA);\n}\n.mkw-ad-master-tip {\n  font-size: 11px;\n  line-height: 1.45;\n  color: var(--tr-warn, #b45309);\n  background: rgba(245, 158, 11, 0.12);\n  border-left: 2.5px solid #f59e0b;\n  border-radius: 6px;\n  padding: 5px 8px;\n}\n\n/* 1.2.9 自动诊断全宽自适应多行输入盒（手机/桌面双端适配） */\n.mkw-ad-input-box {\n  flex-shrink: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 8px 10px 7px;\n  border-radius: 14px;\n  background: var(--tr-card, #ffffff);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);\n  transition: border-color 0.15s ease, box-shadow 0.15s ease;\n}\n.mkw-ad-input-box:focus-within {\n  border-color: var(--tr-accent, #285446);\n  box-shadow: 0 2px 12px rgba(40, 84, 70, 0.12);\n}\n.mkw-ad-textarea {\n  width: 100%;\n  min-height: 36px;\n  max-height: 116px;\n  border: none;\n  background: transparent;\n  color: var(--tr-tx, #141824);\n  font-family: inherit;\n  font-size: 13px;\n  line-height: 1.5;\n  outline: none;\n  resize: none;\n  overflow-y: auto;\n  padding: 2px 2px;\n  box-sizing: border-box;\n  word-break: break-word;\n}\n.mkw-ad-input-actions {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n.mkw-ad-send-btn {\n  border-radius: 999px !important;\n  padding: 5px 12px !important;\n  font-size: 11.5px !important;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  white-space: nowrap;\n}\n@media (max-width: 600px) {\n  .mkw-ad-input-box {\n    padding: 7px 9px 6px;\n    border-radius: 12px;\n  }\n  .mkw-ad-textarea {\n    font-size: 13.5px;\n    max-height: 104px;\n  }\n}\n@media (min-width: 768px) {\n  .mkw-ad-textarea {\n    font-size: 13px;\n    max-height: 128px;\n  }\n}\n\n.mkw-ad-mem-notice{text-align:center;font-size:11px;color:var(--tr-mut,#64748b);padding:2px 8px;opacity:.85;user-select:none;}\n\n/* v1.4.25 mobile perf */\n@media (max-width: 768px) {\n  .mkw-ad-float-pill {\n    backdrop-filter: none !important;\n    -webkit-backdrop-filter: none !important;\n  }\n}\n\n/* ===== v1.6.6 质检区松烟暗金高定气泡、背景底纹与双端适配 ===== */\n.mkw-ad-chat {\n  background-color: var(--tr-chat-bg, #EAEFE9);\n  background-image: var(--tr-chat-pattern, none);\n  border: 1px solid var(--tr-bd-soft, var(--tr-bd, #D7E0D9));\n  border-radius: 13px;\n  padding: 12px 10px;\n}\n.mkw-ad-bubble-user {\n  padding: 9px 13px;\n  border-radius: 15px 15px 4px 15px;\n  background: var(--tr-user-bg, #285446);\n  border: 1px solid var(--tr-user-bd, #21473B);\n  color: var(--tr-user-tx, #F4FAF7);\n  box-shadow: var(--tr-user-shadow, 0 4px 12px rgba(40, 84, 70, 0.18));\n  font-size: 13px;\n  line-height: 1.55;\n}\n.mkw-ad-card {\n  padding: 11px 13px;\n  border-radius: 4px 15px 15px 15px;\n  background: var(--tr-ai-bg, var(--tr-card, #FCFDFB));\n  border: 1px solid var(--tr-ai-bd, var(--tr-bd, #D8E2DA));\n  border-left: 3px solid var(--tr-ai-bar, #B28C52);\n  color: var(--tr-ai-tx, var(--tr-tx, #1F2D28));\n  box-shadow: var(--tr-ai-shadow, 0 2px 9px rgba(24, 44, 36, 0.05));\n}\n.mkw-ad-prose {\n  background: var(--tr-soft, #E8EEE9);\n  border: 1px solid var(--tr-bd-soft, transparent);\n  border-radius: 10px;\n  padding: 9px 11px;\n  font-size: 12.5px;\n  line-height: 1.6;\n}\n.mkw-ad-track.is-ok {\n  background: var(--tr-ok-bg, #E7F3EC);\n  border-color: var(--tr-ok-bd, #C1DFCE);\n  color: var(--tr-ok, #20573E);\n}\n.mkw-ad-input-box {\n  background: var(--tr-hd, var(--tr-card, #FAFBF9));\n  border: 1px solid var(--tr-bd, #D7E0D9);\n  border-radius: 14px;\n}\n.mkw-ad-pill {\n  top: max(54px, calc(12px + env(safe-area-inset-top, 0px)));\n}\n@media (min-width: 768px) {\n  .mkw-ad-chat {\n    padding: 16px 18px;\n    gap: 12px;\n  }\n}\n\n/* v1.6.7 质检顶栏按钮收窄缩小 + 修复暗色模式下酒馆原生 textarea 强制白底 */\n.mkw-diag-head {\n  padding-bottom: 6px;\n}\n.mkw-diag-subtabs {\n  gap: 5px;\n}\n.mkw-diag-subtab {\n  padding: 3px 9px;\n  font-size: 11.5px;\n  line-height: 1.3;\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n}\n.mkw-subtab-arrow {\n  font-size: 10px;\n  opacity: 0.85;\n}\n.mkw-ad-cfg-bar {\n  gap: 6px;\n  padding: 5px 9px;\n}\n#trtp_wn_modal .mkw-ad-textarea {\n  background: transparent !important;\n  background-color: transparent !important;\n  color: var(--tr-tx) !important;\n  border: none !important;\n  box-shadow: none !important;\n}\n#trtp_wn_modal .mkw-ad-textarea::placeholder {\n  color: var(--tr-muted) !important;\n  opacity: 0.82;\n}\n\n\n/* v1.8.0 质检气泡外挂极简纯文字操作栏 */\n.mkw-ad-msg-ai {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n.mkw-ad-foot-ops {\n  padding: 0 3px;\n}\n.mkw-ad-meta-row {\n  justify-content: flex-end;\n  padding: 0 3px;\n}\n.mkw-ad-mini-btn {\n  padding: 1px 6px !important;\n  font-size: 10px !important;\n  line-height: 1.35 !important;\n  border-radius: 5px !important;\n  border: 1px solid var(--tr-bd-soft, var(--tr-bd, #dfe3ee)) !important;\n  background: transparent !important;\n  color: var(--tr-muted, #6b7280) !important;\n  font-weight: 500 !important;\n  min-height: 0 !important;\n  height: auto !important;\n  box-shadow: none !important;\n}\n.mkw-ad-mini-btn:hover {\n  color: var(--tr-accent, #285446) !important;\n  border-color: var(--tr-accent, #285446) !important;\n  background: var(--tr-soft, #eef0f6) !important;\n}";
+  const INLINE_CSS = "/* 同人套皮 v0.1.3 — 修复世界书列表折叠挤压 Bug、支持世界书区拖动调高、精简小号生成按钮 */\n\n#trtp_wn_toast {\n  position: fixed;\n  left: 50%;\n  top: calc(16px + max(env(safe-area-inset-top, 0px), var(--tt-inset-top, 0px)));\n  transform: translateX(-50%) translateY(-10px);\n  z-index: 2147483639;\n  background: #141C19;\n  color: #ffffff;\n  border: 1px solid rgba(255, 255, 255, 0.14);\n  border-radius: 999px;\n  padding: 8px 16px;\n  font-size: 12.5px;\n  font-weight: 600;\n  max-width: 90vw;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);\n  opacity: 0;\n  pointer-events: none;\n  transition: opacity 0.18s ease, transform 0.18s ease;\n}\n#trtp_wn_toast.err {\n  background: #dc2626;\n  border-color: #fca5a5;\n  white-space: normal;\n  border-radius: 14px;\n  line-height: 1.45;\n  text-align: center;\n  word-break: break-word;\n}\n#trtp_wn_toast.show {\n  opacity: 1;\n  transform: translateX(-50%) translateY(0);\n}\n#trtp_wn_toast.clickable {\n  pointer-events: auto;\n  cursor: pointer;\n  background: #285446;\n  border-color: rgba(255, 255, 255, 0.45);\n}\n#trtp_wn_toast.clickable.err {\n  background: #dc2626;\n  border-color: #fca5a5;\n}\n\n#trtp_wn_backdrop {\n  position: fixed !important;\n  inset: 0 !important;\n  width: 100vw !important;\n  height: 100vh !important;\n  height: 100dvh !important;\n  z-index: 2147483632 !important;\n  background: rgba(9, 11, 18, 0.52) !important;\n  display: none !important;\n  overflow: hidden !important;\n  overscroll-behavior: contain !important;\n}\n#trtp_wn_backdrop.open {\n  display: block !important;\n}\n\n#trtp_wn_modal {\n  /* 松烟暗金 · Quiet Luxury 日间（雾青宣纸） */\n  --tr-bg: #F2F5F2;\n  --tr-hd: #FAFBF9;\n  --tr-card: #FCFDFB;\n  --tr-soft: #E8EEE9;\n  --tr-soft-hover: #DCE5DD;\n  --tr-bd: #D7E0D9;\n  --tr-bd-soft: #E0E8E1;\n  --tr-tx: #1B2723;\n  --tr-text: var(--tr-tx);\n  --tr-txt: var(--tr-tx);\n  --tr-sub: #3A4D46;\n  --tr-muted: #5F726B;\n  --tr-mut: #5F726B;\n  --tr-accent: #285446;\n  --tr-acc: #285446;\n  --tr-accent-soft: #E3EFEA;\n  --tr-accent-tx: #F5FAF8;\n  --tr-gold: #8D6A38;\n  --tr-ok: #20573E;\n  --tr-ok-bg: #E7F3EC;\n  --tr-ok-bd: #C1DFCE;\n  --tr-warn: #855E24;\n  --tr-warn-bg: #F8F1E3;\n  --tr-warn-bd: #E2CFA8;\n  --tr-err: #B43737;\n  --tr-input: #EFF4EF;\n  --tr-chat-bg: #EAEFE9;\n  --tr-chat-pattern: repeating-linear-gradient(\n    -45deg,\n    rgba(40, 84, 70, 0.032) 0px,\n    rgba(40, 84, 70, 0.032) 1px,\n    transparent 1px,\n    transparent 10px\n  );\n  --tr-user-bg: #285446;\n  --tr-user-tx: #F4FAF7;\n  --tr-user-bd: #21473B;\n  --tr-user-shadow: 0 4px 12px rgba(40, 84, 70, 0.18);\n  --tr-ai-bg: #FCFDFB;\n  --tr-ai-tx: #1F2D28;\n  --tr-ai-bd: #D8E2DA;\n  --tr-ai-bar: #B28C52;\n  --tr-ai-shadow: 0 2px 9px rgba(24, 44, 36, 0.05);\n\n  position: fixed !important;\n  left: 12px;\n  top: 24px;\n  width: calc(100vw - 24px);\n  height: calc(100vh - 48px);\n  height: calc(100dvh - 48px);\n  min-width: 280px !important;\n  min-height: 200px !important;\n  container-type: inline-size;\n  max-width: 100vw !important;\n  max-height: 100vh !important;\n  max-height: 100dvh !important;\n  background: var(--tr-bg) !important;\n  color: var(--tr-tx) !important;\n  border: 1px solid var(--tr-bd) !important;\n  border-radius: 16px !important;\n  display: flex !important;\n  flex-direction: column !important;\n  overflow: hidden !important;\n  box-sizing: border-box !important;\n  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.36) !important;\n  font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Noto Sans SC\", sans-serif;\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n#trtp_wn_modal.dark {\n  /* 松烟暗金 · Quiet Luxury 黑夜（墨绿鎏金） */\n  --tr-bg: #0F1513;\n  --tr-hd: #141C19;\n  --tr-card: #17211E;\n  --tr-soft: #1C2724;\n  --tr-soft-hover: #253430;\n  --tr-bd: #24332E;\n  --tr-bd-soft: #202E29;\n  --tr-tx: #E9F0EC;\n  --tr-text: var(--tr-tx);\n  --tr-txt: var(--tr-tx);\n  --tr-sub: #B7C7BF;\n  --tr-muted: #83978F;\n  --tr-mut: #83978F;\n  --tr-accent: #C9A96E;\n  --tr-acc: #C9A96E;\n  --tr-accent-soft: #26251C;\n  --tr-accent-tx: #111815;\n  --tr-gold: #D7B980;\n  --tr-ok: #7FD1B2;\n  --tr-ok-bg: #142A23;\n  --tr-ok-bd: #254C3F;\n  --tr-warn: #DFC28B;\n  --tr-warn-bg: #292316;\n  --tr-warn-bd: #4A3D22;\n  --tr-err: #E57373;\n  --tr-input: #1B2622;\n  --tr-chat-bg: #0C1210;\n  --tr-chat-pattern: repeating-linear-gradient(\n    -45deg,\n    rgba(201, 169, 110, 0.036) 0px,\n    rgba(201, 169, 110, 0.036) 1px,\n    transparent 1px,\n    transparent 10px\n  );\n  --tr-user-bg: #1F3D34;\n  --tr-user-tx: #EAF6F1;\n  --tr-user-bd: #305C4F;\n  --tr-user-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);\n  --tr-ai-bg: #16201D;\n  --tr-ai-tx: #E2EBE7;\n  --tr-ai-bd: #253530;\n  --tr-ai-bar: #C9A96E;\n  --tr-ai-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);\n}\n\n#trtp_wn_modal * {\n  box-sizing: border-box;\n}\n\n#trtp_wn_modal .tr-hd {\n  flex: 0 0 auto;\n  background: var(--tr-card);\n  border-bottom: 1px solid var(--tr-bd);\n  padding: 10px 14px 0;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n#trtp_wn_modal .tr-hd-top {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  cursor: move;\n  user-select: none;\n  touch-action: none;\n  padding: 2px 0;\n  flex-wrap: nowrap;\n}\n\n#trtp_wn_modal .tr-title-wrap {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  overflow: hidden;\n}\n\n#trtp_wn_modal .tr-drag-hint {\n  font-size: 11px;\n  color: var(--tr-muted);\n  opacity: 0.75;\n  white-space: nowrap;\n}\n@media (max-width: 520px) {\n  #trtp_wn_modal .tr-drag-hint {\n    display: none;\n  }\n}\n\n#trtp_wn_modal .tr-title {\n  font-size: 15px;\n  font-weight: 800;\n  white-space: nowrap;\n}\n\n#trtp_wn_modal .tr-ver {\n  font-size: 10.5px;\n  color: var(--tr-muted);\n  background: var(--tr-soft);\n  padding: 2px 7px;\n  border-radius: 999px;\n  white-space: nowrap;\n}\n\n#trtp_wn_modal .tr-tabs {\n  display: grid;\n  grid-template-columns: repeat(6, minmax(0, 1fr));\n  gap: 2px;\n}\n\n#trtp_wn_modal .tr-tab {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 2px;\n  border: none;\n  border-bottom: 2.5px solid transparent;\n  background: transparent;\n  color: var(--tr-muted);\n  font-size: 10.5px;\n  line-height: 1.15;\n  font-weight: 700;\n  padding: 5px 2px 6px;\n  cursor: pointer;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n#trtp_wn_modal .tr-tab .tr-tab-ico {\n  font-size: 15px;\n  line-height: 1;\n}\n#trtp_wn_modal .tr-mini-bar {\n  background: var(--tr-card);\n  border: 1px solid var(--tr-bd);\n  border-radius: 10px;\n  overflow: hidden;\n  display: flex;\n  flex-direction: column;\n}\n#trtp_wn_modal .tr-mini-fold {\n  border-bottom: 1px solid var(--tr-bd);\n}\n#trtp_wn_modal .tr-mini-fold:last-child {\n  border-bottom: none;\n}\n#trtp_wn_modal .tr-mini-fold > summary {\n  cursor: pointer;\n  font-weight: 700;\n  font-size: 11.5px;\n  line-height: 1.25;\n  padding: 5px 8px;\n  user-select: none;\n  list-style: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 5px;\n}\n#trtp_wn_modal .tr-mini-fold > summary::-webkit-details-marker {\n  display: none;\n}\n#trtp_wn_modal .tr-mini-fold > summary::after {\n  content: '▾';\n  font-size: 11px;\n  color: var(--tr-muted);\n  flex-shrink: 0;\n  transition: transform .15s;\n}\n#trtp_wn_modal .tr-mini-fold[open] > summary::after {\n  transform: rotate(180deg);\n}\n#trtp_wn_modal .tr-mini-fold-body {\n  padding: 6px 7px 7px;\n  border-top: 1px dashed var(--tr-bd);\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n#trtp_wn_modal .tr-tab.active {\n  color: var(--tr-accent);\n  border-bottom-color: var(--tr-accent);\n}\n\n#trtp_wn_modal .tr-body {\n  flex: 1 1 0%;\n  min-height: 0;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  overscroll-behavior: contain;\n  padding: 12px 12px 28px;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n#trtp_wn_modal .tr-resize-handle {\n  position: absolute;\n  left: 0;\n  right: auto;\n  bottom: 0;\n  width: 22px;\n  height: 22px;\n  z-index: 20;\n  cursor: nesw-resize;\n  touch-action: none;\n  display: flex;\n  align-items: flex-end;\n  justify-content: flex-start;\n  padding: 4px;\n  user-select: none;\n}\n#trtp_wn_modal .tr-resize-handle::after {\n  content: \"\";\n  width: 12px;\n  height: 12px;\n  border-left: 3px solid var(--tr-muted);\n  border-bottom: 3px solid var(--tr-muted);\n  border-radius: 0 0 0 4px;\n  opacity: 0.72;\n}\n#trtp_wn_modal .tr-resize-handle:active::after {\n  border-color: var(--tr-accent);\n  opacity: 1;\n}\n\n#trtp_wn_modal .tr-v-resizer {\n  height: 14px;\n  margin-top: -2px;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  cursor: ns-resize;\n  touch-action: none;\n  user-select: none;\n}\n#trtp_wn_modal .tr-v-resizer::after {\n  content: \"\";\n  width: 44px;\n  height: 4px;\n  border-radius: 999px;\n  background: var(--tr-bd);\n  transition: background 0.15s ease, width 0.15s ease;\n}\n#trtp_wn_modal .tr-v-resizer:hover::after,\n#trtp_wn_modal .tr-v-resizer:active::after {\n  background: var(--tr-accent);\n  width: 60px;\n}\n\n#trtp_wn_modal .tr-pane {\n  display: none;\n  flex-direction: column;\n  gap: 10px;\n}\n#trtp_wn_modal .tr-pane.active {\n  display: flex;\n}\n\n#trtp_wn_modal .tr-card {\n  background: var(--tr-card);\n  border: 1px solid var(--tr-bd);\n  border-radius: 12px;\n  padding: 12px;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n#trtp_wn_modal .tr-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n#trtp_wn_modal .tr-grid-2 {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 8px;\n}\n@media (max-width: 560px) {\n  #trtp_wn_modal .tr-grid-2 {\n    grid-template-columns: 1fr;\n  }\n}\n\n#trtp_wn_modal .tr-label {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  font-size: 12px;\n  color: var(--tr-muted);\n  min-width: 0;\n  flex: 1;\n}\n\n#trtp_wn_modal .tr-chk {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 12.5px;\n  color: var(--tr-tx);\n  cursor: pointer;\n}\n\n#trtp_wn_modal .tr-input,\n#trtp_wn_modal .tr-select,\n#trtp_wn_modal .tr-textarea {\n  width: 100%;\n  background: var(--tr-input);\n  color: var(--tr-tx);\n  border: 1px solid var(--tr-bd);\n  border-radius: 9px;\n  padding: 8px 10px;\n  font-size: 13px;\n  outline: none;\n}\n#trtp_wn_modal .tr-input:focus,\n#trtp_wn_modal .tr-select:focus,\n#trtp_wn_modal .tr-textarea:focus {\n  border-color: var(--tr-accent);\n}\n#trtp_wn_modal .tr-textarea {\n  min-height: 54px;\n  resize: none;\n  font-family: inherit;\n}\n\n#trtp_wn_modal .tr-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 4px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  padding: 7px 12px;\n  font-size: 12.5px;\n  font-weight: 700;\n  cursor: pointer;\n  background: var(--tr-accent);\n  color: var(--tr-accent-tx);\n  white-space: nowrap;\n}\n#trtp_wn_modal .tr-btn.sec {\n  background: var(--tr-soft);\n  color: var(--tr-tx);\n  border-color: var(--tr-bd);\n}\n#trtp_wn_modal .tr-btn.ok {\n  background: var(--tr-ok);\n  color: #ffffff;\n}\n#trtp_wn_modal .tr-btn.warn {\n  background: var(--tr-warn);\n  color: #ffffff;\n}\n#trtp_wn_modal .tr-btn.danger {\n  background: var(--tr-err);\n  color: #ffffff;\n}\n#trtp_wn_modal .tr-btn.sm {\n  padding: 5px 9px;\n  font-size: 12px;\n}\n#trtp_wn_modal .tr-btn.xs {\n  padding: 4px 8px;\n  font-size: 11.5px;\n  border-radius: 8px;\n}\n#trtp_wn_modal .tr-btn:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n#trtp_wn_modal .mkw-ad-mini-btn:disabled,\n.mkw-ad-mini-btn:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n#trtp_wn_modal .mkw-ad-mini-btn:disabled:hover,\n.mkw-ad-mini-btn:disabled:hover {\n  border-color: var(--tr-bd, #dfe3ee);\n}\n\n#trtp_wn_modal .tr-muted {\n  font-size: 11.5px;\n  color: var(--tr-muted);\n}\n\n#trtp_wn_modal .tr-pill {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  font-size: 11px;\n  font-weight: 600;\n  padding: 2px 8px;\n  border-radius: 999px;\n  background: var(--tr-soft);\n  color: var(--tr-tx);\n  border: 1px solid var(--tr-bd);\n}\n#trtp_wn_modal .tr-pill.ok {\n  color: var(--tr-ok);\n  border-color: rgba(5, 150, 105, 0.4);\n}\n#trtp_wn_modal .tr-pill.warn {\n  color: var(--tr-warn);\n  border-color: rgba(217, 119, 6, 0.45);\n}\n#trtp_wn_modal .tr-pill.err {\n  color: var(--tr-err);\n  border-color: rgba(220, 38, 38, 0.45);\n}\n\n/* 世界书扫描与条目树（单层滚动 + 紧凑单行布局，杜绝嵌套滚动回弹与UI过宽） */\n#trtp_wn_modal .tr-wb-list {\n  display: block;\n  height: 205px;\n  min-height: 100px;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  padding: 3px;\n  border: 1px solid var(--tr-bd);\n  border-radius: 8px;\n  background: var(--tr-bg);\n}\n#trtp_wn_modal .tr-wb-item {\n  display: block;\n  margin-bottom: 4px;\n  border: 1px solid var(--tr-bd);\n  border-radius: 7px;\n  background: var(--tr-card);\n  overflow: hidden;\n}\n#trtp_wn_modal .tr-wb-item:last-child {\n  margin-bottom: 0;\n}\n#trtp_wn_modal .tr-wb-item.checked {\n  border-color: var(--tr-accent);\n}\n#trtp_wn_modal .tr-wb-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 4px;\n  padding: 5px 7px;\n}\n#trtp_wn_modal .tr-wb-head-left {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n  flex: 1;\n}\n#trtp_wn_modal .tr-wb-head-left input[type=\"checkbox\"] {\n  margin: 0;\n  flex-shrink: 0;\n}\n#trtp_wn_modal .tr-wb-name {\n  font-size: 11.5px;\n  font-weight: 700;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n#trtp_wn_modal .tr-wb-badge {\n  font-size: 10px;\n  padding: 1px 6px;\n}\n#trtp_wn_modal .tr-wb-exp-btn {\n  padding: 2px 6px;\n  font-size: 10.5px;\n}\n#trtp_wn_modal .tr-wb-entries {\n  display: block;\n  border-top: 1px dashed var(--tr-bd);\n  padding: 4px 6px 5px 10px;\n  background: var(--tr-bg);\n}\n#trtp_wn_modal .tr-wb-entries-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 4px;\n  margin-bottom: 4px;\n}\n#trtp_wn_modal .tr-wb-entry-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 4px;\n  font-size: 11.5px;\n  padding: 3px 5px;\n  margin-bottom: 3px;\n  border-radius: 6px;\n  background: var(--tr-card);\n  border: 1px solid var(--tr-bd);\n}\n#trtp_wn_modal .tr-wb-entry-row:last-child {\n  margin-bottom: 0;\n}\n#trtp_wn_modal .tr-wb-entry-row.disabled {\n  opacity: 0.58;\n}\n#trtp_wn_modal .tr-wb-entry-lbl {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n  flex: 1;\n  cursor: pointer;\n}\n#trtp_wn_modal .tr-wb-entry-lbl input[type=\"checkbox\"] {\n  margin: 0;\n  flex-shrink: 0;\n}\n#trtp_wn_modal .tr-wb-entry-idx {\n  font-size: 10.5px;\n  color: var(--tr-muted);\n  min-width: 18px;\n  flex-shrink: 0;\n}\n#trtp_wn_modal .tr-wb-entry-title {\n  font-weight: 600;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  min-width: 0;\n  flex: 1;\n}\n#trtp_wn_modal .tr-wb-off-tag {\n  font-size: 9.5px;\n  font-weight: 500;\n  padding: 0 3px;\n  border-radius: 3px;\n  background: rgba(120, 120, 140, 0.16);\n  color: var(--tr-muted);\n  margin-left: 2px;\n}\n#trtp_wn_modal .tr-wb-entry-len {\n  font-size: 10px;\n  color: var(--tr-muted);\n  flex-shrink: 0;\n}\n#trtp_wn_modal .tr-wb-edit-btn {\n  padding: 1px 5px;\n  font-size: 10.5px;\n  flex-shrink: 0;\n}\n\n#trtp_wn_modal .tr-chat-log {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  min-height: 110px;\n  height: 240px;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  padding: 8px;\n  border-radius: 10px;\n  background: var(--tr-bg);\n  border: 1px solid var(--tr-bd);\n}\n\n#trtp_wn_modal .tr-msg {\n  flex: 0 0 auto;\n  padding: 9px 11px;\n  border-radius: 10px;\n  font-size: 12.5px;\n  line-height: 1.55;\n  word-break: break-word;\n  border: 1px solid var(--tr-bd);\n}\n#trtp_wn_modal .tr-msg-body {\n  white-space: pre-wrap;\n  word-break: break-word;\n}\n#trtp_wn_modal .tr-json-fold {\n  margin-top: 7px;\n  border: 1px solid var(--tr-bd);\n  border-radius: 8px;\n  padding: 6px 8px;\n  background: var(--tr-bg);\n}\n#trtp_wn_modal .tr-json-fold summary {\n  cursor: pointer;\n  font-size: 11.5px;\n  font-weight: 700;\n  color: var(--tr-muted);\n}\n#trtp_wn_modal .tr-msg.user {\n  background: var(--tr-accent-soft);\n  border-color: var(--tr-accent);\n  align-self: flex-end;\n  max-width: 92%;\n}\n#trtp_wn_modal .tr-msg.assistant {\n  background: var(--tr-card);\n  align-self: stretch;\n}\n#trtp_wn_modal .tr-msg-role {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--tr-muted);\n  margin-bottom: 5px;\n  display: flex;\n  justify-content: space-between;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n#trtp_wn_modal .tr-msg-ops {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  flex-wrap: wrap;\n  gap: 6px;\n  margin-top: 8px;\n  padding-top: 7px;\n  border-top: 1px dashed var(--tr-bd);\n}\n\n#trtp_wn_modal .tr-sub-mask {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  box-sizing: border-box;\n  z-index: 2147483635;\n  background: rgba(9, 11, 18, 0.65);\n  display: none;\n  align-items: center;\n  justify-content: center;\n  padding: 12px;\n  overflow: hidden;\n}\n#trtp_wn_modal .tr-sub-mask.open {\n  display: flex;\n}\n#trtp_wn_modal .tr-sub-sheet {\n  width: 100%;\n  max-width: 720px;\n  max-height: 86vh;\n  max-height: 86dvh;\n  background: var(--tr-card);\n  color: var(--tr-tx);\n  border: 1px solid var(--tr-bd);\n  border-radius: 14px;\n  padding: 14px;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  overflow: hidden;\n}\n#trtp_wn_modal .tr-sub-scroll {\n  flex: 1 1 0%;\n  min-height: 0;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n#trtp_wn_modal .tr-op-card {\n  flex: 0 0 auto;\n  border: 1px solid var(--tr-bd);\n  border-radius: 10px;\n  padding: 10px;\n  background: var(--tr-bg);\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n#trtp_wn_modal .tr-pre {\n  margin: 0;\n  padding: 8px;\n  border-radius: 8px;\n  background: var(--tr-card);\n  border: 1px solid var(--tr-bd);\n  font-size: 11.5px;\n  white-space: pre-wrap;\n  word-break: break-word;\n  max-height: 180px;\n  overflow-y: auto;\n}\n#trtp_wn_modal .tr-diff-del {\n  background: rgba(220, 38, 38, 0.14);\n  color: var(--tr-err);\n  padding: 4px 6px;\n  border-radius: 6px;\n  font-size: 11.5px;\n  white-space: pre-wrap;\n  word-break: break-word;\n}\n#trtp_wn_modal .tr-diff-add {\n  background: rgba(5, 150, 105, 0.14);\n  color: var(--tr-ok);\n  padding: 4px 6px;\n  border-radius: 6px;\n  font-size: 11.5px;\n  white-space: pre-wrap;\n  word-break: break-word;\n}\n\n/* 双工作模式 & 子模式切换样式 (v0.1.6) */\n#trtp_wn_modal .tr-mode-switch {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 8px;\n}\n#trtp_wn_modal .tr-mode-btn {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 3px;\n  padding: 10px 11px;\n  border-radius: 11px;\n  border: 1.5px solid var(--tr-bd);\n  background: var(--tr-bg);\n  color: var(--tr-tx);\n  cursor: pointer;\n  text-align: left;\n  transition: border-color 0.15s ease, background 0.15s ease;\n}\n#trtp_wn_modal .tr-mode-btn .tr-mode-title {\n  font-size: 13px;\n  font-weight: 800;\n}\n#trtp_wn_modal .tr-mode-btn .tr-mode-desc {\n  font-size: 11px;\n  color: var(--tr-muted);\n  line-height: 1.35;\n}\n#trtp_wn_modal .tr-mode-btn.active {\n  border-color: var(--tr-accent);\n  background: var(--tr-accent-soft);\n}\n#trtp_wn_modal .tr-mode-btn.active .tr-mode-title {\n  color: var(--tr-accent);\n}\n\n#trtp_wn_modal .tr-submode-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding-top: 8px;\n  border-top: 1px dashed var(--tr-bd);\n}\n#trtp_wn_modal .tr-submode-bar {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 7px;\n}\n#trtp_wn_modal .tr-submode-btn {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 2px;\n  padding: 8px 10px;\n  border-radius: 9px;\n  border: 1px solid var(--tr-bd);\n  background: var(--tr-soft);\n  color: var(--tr-tx);\n  cursor: pointer;\n  text-align: left;\n}\n#trtp_wn_modal .tr-submode-btn .tr-submode-title {\n  font-size: 12.5px;\n  font-weight: 700;\n}\n#trtp_wn_modal .tr-submode-btn .tr-submode-desc {\n  font-size: 11px;\n  color: var(--tr-muted);\n  line-height: 1.3;\n}\n#trtp_wn_modal .tr-submode-btn.active {\n  border-color: var(--tr-accent);\n  background: var(--tr-accent-soft);\n}\n#trtp_wn_modal .tr-submode-btn.active .tr-submode-title {\n  color: var(--tr-accent);\n}\n\n#trtp_wn_modal .tr-empty-box {\n  padding: 22px 14px;\n  border: 1.5px dashed var(--tr-bd);\n  border-radius: 12px;\n  background: var(--tr-bg);\n  text-align: center;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 6px;\n}\n\n/* 通用对话消息交互（复制 / 编辑 / 重试 / 失败提示）v0.1.7 */\n#trtp_wn_modal .tr-msg.error {\n  background: rgba(220, 38, 38, 0.08);\n  border-color: rgba(220, 38, 38, 0.42);\n  color: var(--tr-tx);\n  align-self: stretch;\n}\n#trtp_wn_modal .tr-msg-head-acts {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n}\n#trtp_wn_modal .tr-msg-mini-btn {\n  border: 1px solid var(--tr-bd);\n  background: var(--tr-soft);\n  color: var(--tr-tx);\n  border-radius: 6px;\n  padding: 2px 6px;\n  font-size: 11px;\n  font-weight: 600;\n  cursor: pointer;\n  line-height: 1.35;\n}\n#trtp_wn_modal .tr-msg-mini-btn:hover {\n  border-color: var(--tr-accent);\n  color: var(--tr-accent);\n}\n#trtp_wn_modal .tr-msg-mini-btn:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n#trtp_wn_modal .tr-msg-edit-box {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  margin-top: 4px;\n}\n#trtp_wn_modal .tr-msg-edit-ta {\n  width: 100%;\n  min-height: 70px;\n  background: var(--tr-input);\n  color: var(--tr-tx);\n  border: 1px solid var(--tr-accent);\n  border-radius: 8px;\n  padding: 7px 9px;\n  font-size: 12.5px;\n  font-family: inherit;\n  resize: vertical;\n  outline: none;\n}\n\n/* 对话框底部常驻刷新提醒栏 (v0.1.8) */\n#trtp_wn_modal .tr-refresh-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding-top: 7px;\n  margin-top: 2px;\n  border-top: 1px dashed var(--tr-bd);\n}\n#trtp_wn_modal .tr-refresh-tip {\n  font-size: 11px;\n  color: var(--tr-muted);\n  line-height: 1.35;\n}\n\n/* 专家模式提醒条 & 崩溃恢复横幅 (v0.2.0) */\n#trtp_wn_modal .tr-crash-banner {\n  padding: 10px 12px;\n  border-radius: 11px;\n  border: 1.5px solid var(--tr-err);\n  background: rgba(220, 38, 38, 0.12);\n  color: var(--tr-tx);\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n#trtp_wn_modal .tr-warn-banner {\n  padding: 8px 11px;\n  border-radius: 10px;\n  border: 1px solid rgba(217, 119, 6, 0.55);\n  background: rgba(217, 119, 6, 0.1);\n  color: var(--tr-tx);\n  font-size: 12px;\n  line-height: 1.45;\n}\n#trtp_wn_modal .tr-origin-item {\n  padding: 8px 10px;\n  border: 1px solid var(--tr-bd);\n  border-radius: 9px;\n  background: var(--tr-bg);\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n\n/* 专家模式状态栏/美化实时沙盒预览 (v0.3.0) */\n#trtp_wn_modal .tr-preview-fold {\n  margin-top: 7px;\n  border: 1px solid rgba(5, 150, 105, 0.45);\n  border-radius: 8px;\n  padding: 6px 8px;\n  background: var(--tr-bg);\n}\n#trtp_wn_modal .tr-preview-fold summary {\n  cursor: pointer;\n  font-size: 11.5px;\n  font-weight: 700;\n  color: var(--tr-ok);\n}\n#trtp_wn_modal .tr-sandbox-frame {\n  width: 100%;\n  min-height: 180px;\n  max-height: 360px;\n  border: 1px solid var(--tr-bd);\n  border-radius: 8px;\n  margin-top: 6px;\n  background: #ffffff;\n}\n#trtp_wn_modal.dark .tr-sandbox-frame {\n  background: #141824;\n}\n\n/* 单行三段式模式胶囊 & 中控台快捷配方 (v0.3.1) */\n#trtp_wn_modal .tr-seg-3 {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 5px;\n  padding: 4px;\n  border-radius: 11px;\n  background: var(--tr-bg);\n  border: 1px solid var(--tr-bd);\n}\n#trtp_wn_modal .tr-seg-btn {\n  border: 1px solid transparent;\n  border-radius: 8px;\n  background: transparent;\n  color: var(--tr-muted);\n  font-size: 12px;\n  font-weight: 700;\n  padding: 7px 4px;\n  cursor: pointer;\n  white-space: nowrap;\n  transition: all 0.15s ease;\n}\n#trtp_wn_modal .tr-seg-btn.active {\n  background: var(--tr-accent);\n  color: var(--tr-accent-tx);\n  box-shadow: 0 2px 8px rgba(40, 84, 70, 0.24);\n}\n#trtp_wn_modal .tr-mode-tip {\n  font-size: 11.5px;\n  color: var(--tr-muted);\n  line-height: 1.4;\n  padding: 6px 9px;\n  border-radius: 8px;\n  background: var(--tr-bg);\n  border: 1px solid var(--tr-bd);\n}\n#trtp_wn_modal .tr-recipe-grid {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 6px;\n}\n#trtp_wn_modal .tr-recipe-btn {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 2px;\n  padding: 8px 9px;\n  border-radius: 9px;\n  border: 1px solid var(--tr-bd);\n  background: var(--tr-bg);\n  color: var(--tr-tx);\n  cursor: pointer;\n  text-align: left;\n}\n#trtp_wn_modal .tr-recipe-btn:hover {\n  border-color: var(--tr-accent);\n}\n#trtp_wn_modal .tr-recipe-btn strong {\n  font-size: 12px;\n}\n#trtp_wn_modal .tr-recipe-btn span {\n  font-size: 10.5px;\n  color: var(--tr-muted);\n  line-height: 1.3;\n}\n\n/* 顶栏「关于」下拉信息面板 (v0.3.3) */\n#trtp_wn_modal .tr-hd {\n  position: relative;\n}\n#trtp_wn_modal .tr-about-pop {\n  position: absolute;\n  top: 44px;\n  right: 16px;\n  left: 16px;\n  max-width: 380px;\n  max-height: min(66vh, 470px);\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  margin-left: auto;\n  z-index: 40;\n  background: var(--tr-card);\n  color: var(--tr-tx);\n  border: 1.5px solid var(--tr-accent);\n  border-radius: 11px;\n  padding: 9px 10px;\n  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.34);\n  display: none;\n  flex-direction: column;\n  gap: 6px;\n  font-size: 11.5px;\n  line-height: 1.48;\n}\n#trtp_wn_modal .tr-about-guide {\n  border: 1px solid var(--tr-bd);\n  border-radius: 8px;\n  background: var(--tr-bg);\n  padding: 5px 8px;\n}\n#trtp_wn_modal .tr-about-guide > summary {\n  cursor: pointer;\n  font-weight: 700;\n  font-size: 11.5px;\n  color: var(--tr-tx);\n  list-style: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n}\n#trtp_wn_modal .tr-about-guide > summary::-webkit-details-marker {\n  display: none;\n}\n#trtp_wn_modal .tr-about-guide > summary::after {\n  content: '▾';\n  font-size: 10px;\n  color: var(--tr-muted);\n  flex-shrink: 0;\n}\n#trtp_wn_modal .tr-about-guide[open] > summary::after {\n  content: '▴';\n}\n#trtp_wn_modal .tr-about-guide-body {\n  margin-top: 5px;\n  padding-top: 5px;\n  border-top: 1px dashed var(--tr-bd);\n  font-size: 11px;\n  line-height: 1.52;\n  color: var(--tr-sub);\n}\n#trtp_wn_modal .tr-about-pop.open {\n  display: flex;\n}\n#trtp_wn_modal .tr-about-notice {\n  padding: 7px 8px;\n  border-radius: 8px;\n  background: rgba(217, 119, 6, 0.12);\n  border: 1px solid rgba(217, 119, 6, 0.45);\n  color: var(--tr-tx);\n  font-size: 11px;\n  line-height: 1.48;\n}\n\n/* 独立角色卡相册模块样式 (v0.4.0) */\n#trtp_wn_modal .tr-alb-chip-bar {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  align-items: center;\n}\n#trtp_wn_modal .tr-alb-chip-group {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n}\n#trtp_wn_modal .tr-alb-chip {\n  border: 1px solid var(--tr-bd);\n  background: var(--tr-bg);\n  color: var(--tr-tx);\n  border-radius: 999px;\n  padding: 3px 9px;\n  font-size: 11.5px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n}\n#trtp_wn_modal .tr-alb-chip.active {\n  background: var(--tr-accent);\n  color: var(--tr-accent-tx);\n  border-color: var(--tr-accent);\n}\n#trtp_wn_modal .tr-alb-chip-del {\n  border: 1px solid rgba(220, 38, 38, 0.45);\n  background: rgba(220, 38, 38, 0.14);\n  color: var(--tr-err);\n  border-radius: 999px;\n  width: 20px;\n  height: 20px;\n  font-size: 10px;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  padding: 0;\n}\n#trtp_wn_modal .tr-alb-grid {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 6px;\n}\n@media (min-width: 640px) {\n  #trtp_wn_modal .tr-alb-grid {\n    grid-template-columns: repeat(4, minmax(0, 1fr));\n  }\n}\n#trtp_wn_modal .tr-alb-tile {\n  position: relative;\n  aspect-ratio: 3 / 4;\n  border-radius: 11px;\n  overflow: hidden;\n  border: 1px solid var(--tr-bd);\n  background: var(--tr-bg);\n  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);\n  cursor: pointer;\n  user-select: none;\n  -webkit-touch-callout: none;\n}\n#trtp_wn_modal .tr-alb-tile.selected {\n  border-color: var(--tr-accent);\n  box-shadow: 0 0 0 2px rgba(40, 84, 70, 0.35);\n}\n#trtp_wn_modal .tr-alb-thumb {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n  transition: filter 0.18s ease;\n}\n#trtp_wn_modal .tr-alb-thumb.blurred {\n  filter: blur(18px) brightness(0.75);\n  transform: scale(1.08);\n}\n@media (hover: none), (max-width: 768px) {\n  #trtp_wn_modal .tr-alb-thumb.blurred {\n    filter: none;\n    transform: none;\n    opacity: 0.06;\n  }\n  #trtp_wn_modal .tr-alb-nsfw-veil {\n    background: rgba(18, 22, 26, 0.84);\n  }\n}\n#trtp_wn_modal .tr-alb-nsfw-veil {\n  position: absolute;\n  inset: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 22px;\n  pointer-events: none;\n  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);\n}\n#trtp_wn_modal .tr-alb-tile-top {\n  position: absolute;\n  top: 4px;\n  left: 4px;\n  right: 4px;\n  display: flex;\n  justify-content: space-between;\n  align-items: flex-start;\n  pointer-events: none;\n}\n#trtp_wn_modal .tr-alb-badge {\n  font-size: 9px;\n  font-weight: 700;\n  padding: 2px 6px;\n  border-radius: 6px;\n  background: rgba(15, 17, 23, 0.72);\n  /* 网页版酒馆去全屏模糊以显著提升帧率 */\n  color: #ffffff;\n}\n#trtp_wn_modal .tr-alb-badge.nsfw {\n  background: rgba(225, 29, 72, 0.82);\n}\n#trtp_wn_modal .tr-alb-badge.tr-alb-cur-badge {\n  background: var(--tr-accent);\n  writing-mode: vertical-rl;\n  text-orientation: upright;\n  font-size: 8px;\n  line-height: 1.1;\n  letter-spacing: 1px;\n  padding: 4px 2.5px;\n  border-radius: 5px;\n}\n#trtp_wn_modal .tr-alb-cover-dot {\n  position: absolute;\n  left: 5px;\n  bottom: 5px;\n  font-size: 9px;\n  font-weight: 700;\n  padding: 2px 6px;\n  border-radius: 5px;\n  background: rgba(15, 17, 23, 0.72);\n  /* 网页版酒馆去全屏模糊以显著提升帧率 */\n  color: #f3f4f8;\n  pointer-events: none;\n}\n#trtp_wn_modal .tr-alb-fav-dot {\n  font-size: 12px;\n  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);\n}\n#trtp_wn_modal .tr-alb-sel-mark {\n  position: absolute;\n  top: 50%;\n  left: 50%;\n  transform: translate(-50%, -50%);\n  font-size: 24px;\n  color: #ffffff;\n  background: rgba(40, 84, 70, 0.88);\n  border-radius: 8px;\n  padding: 2px 8px;\n  pointer-events: none;\n}\n#trtp_wn_modal .tr-alb-tile-char {\n  position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  padding: 2px 5px;\n  font-size: 10px;\n  font-weight: 700;\n  color: #ffffff;\n  background: linear-gradient(transparent, rgba(0, 0, 0, 0.78));\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  pointer-events: none;\n}\n#tr_alb_lb_mask {\n  position: fixed !important;\n  inset: 0 !important;\n  width: 100vw !important;\n  height: 100vh !important;\n  height: 100dvh !important;\n  z-index: 2147483645 !important;\n  background: rgba(5, 7, 12, 0.95) !important;\n  display: none !important;\n  align-items: center !important;\n  justify-content: center !important;\n  padding: 0 !important;\n  margin: 0 !important;\n  box-sizing: border-box !important;\n  overflow: hidden !important;\n}\n#tr_alb_lb_mask.open {\n  display: flex !important;\n}\n#tr_alb_lb_mask .tr-alb-lb-wrap,\n#trtp_wn_modal .tr-alb-lb-wrap {\n  width: 100%;\n  height: 100%;\n  max-height: 100vh;\n  max-height: 100dvh;\n  box-sizing: border-box;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  padding: max(10px, env(safe-area-inset-top, 10px)) 10px max(10px, env(safe-area-inset-bottom, 10px));\n  gap: 8px;\n  overflow: hidden;\n}\n#tr_alb_lb_mask .tr-alb-lb-top,\n#trtp_wn_modal .tr-alb-lb-top {\n  flex: 0 0 auto;\n  display: flex;\n  justify-content: space-between;\n  align-items: center;\n  gap: 8px;\n}\n#tr_alb_lb_mask .tr-alb-lb-stage,\n#trtp_wn_modal .tr-alb-lb-stage {\n  flex: 1 1 0%;\n  min-height: 0;\n  width: 100%;\n  position: relative;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n  touch-action: none;\n}\n#tr_alb_lb_mask .tr-alb-lb-img,\n#trtp_wn_modal .tr-alb-lb-img {\n  max-width: 100%;\n  max-height: 100%;\n  width: auto;\n  height: auto;\n  object-fit: contain;\n  border-radius: 8px;\n  transition: transform 0.2s ease;\n  cursor: zoom-in;\n  display: block;\n  user-select: none;\n}\n#tr_alb_lb_mask .tr-alb-lb-nav {\n  position: absolute;\n  top: 50%;\n  transform: translateY(-50%);\n  width: 36px;\n  height: 52px;\n  border-radius: 10px;\n  border: 1px solid rgba(255,255,255,0.22);\n  background: rgba(15, 20, 32, 0.65);\n  color: #fff;\n  font-size: 22px;\n  cursor: pointer;\n  z-index: 3;\n}\n#tr_alb_lb_mask .tr-alb-lb-nav.left { left: 8px; }\n#tr_alb_lb_mask .tr-alb-lb-nav.right { right: 8px; }\n#tr_alb_lb_mask .tr-alb-lb-bottom {\n  flex: 0 0 auto;\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n#trtp_wn_modal .tr-alb-lb-img.zoomed {\n  max-width: none;\n  max-height: none;\n  width: 175%;\n  cursor: zoom-out;\n}\n#trtp_wn_modal .tr-alb-lb-nav {\n  position: absolute;\n  top: 50%;\n  transform: translateY(-50%);\n  width: 32px;\n  height: 48px;\n  border-radius: 10px;\n  border: 1px solid rgba(255, 255, 255, 0.12);\n  background: rgba(15, 17, 23, 0.18);\n  color: rgba(255, 255, 255, 0.65);\n  font-size: 22px;\n  cursor: pointer;\n  z-index: 5;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n#trtp_wn_modal #tr_alb_sheet_mask {\n  z-index: 2147483638 !important;\n}\n#trtp_wn_modal .tr-alb-lb-nav.left { left: 4px; }\n#trtp_wn_modal .tr-alb-lb-nav.right { right: 4px; }\n#trtp_wn_modal .tr-alb-lb-bottom {\n  flex: 0 0 auto;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  padding: 6px 8px;\n  border-radius: 8px;\n  background: rgba(255, 255, 255, 0.08);\n}\n\n#trtp_wn_modal #tr_alb_picker_mask {\n  z-index: 2147483640 !important;\n}\n#trtp_wn_modal .tr-alb-scroll-box {\n  max-height: 155px;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  padding: 2px 0;\n}\n#trtp_wn_modal .tr-alb-pick-btn {\n  width: 100%;\n  text-align: left;\n  padding: 9px 11px;\n  border-radius: 9px;\n  border: 1px solid var(--tr-bd);\n  background: var(--tr-bg);\n  color: var(--tr-tx);\n  font-size: 12.5px;\n  font-weight: 600;\n  cursor: pointer;\n  display: flex;\n  justify-content: space-between;\n  align-items: center;\n}\n#trtp_wn_modal .tr-alb-pick-btn:active,\n#trtp_wn_modal .tr-alb-pick-btn.active {\n  border-color: var(--tr-accent);\n  background: var(--tr-accent-soft);\n}\n\n/* 相册封面书架视图样式 (v0.4.4) */\n#trtp_wn_modal .tr-alb-shelf-grid {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 8px;\n}\n@media (min-width: 640px) {\n  #trtp_wn_modal .tr-alb-shelf-grid {\n    grid-template-columns: repeat(3, minmax(0, 1fr));\n  }\n}\n#trtp_wn_modal .tr-alb-cover-card {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  border: none;\n  background: transparent;\n  box-shadow: none;\n  cursor: pointer;\n  user-select: none;\n  transition: transform 0.12s ease;\n}\n#trtp_wn_modal .tr-alb-cover-card:active {\n  transform: scale(0.98);\n}\n#trtp_wn_modal .tr-alb-cover-media {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 3 / 4;\n  border-radius: 12px;\n  border: 1px solid var(--tr-bd);\n  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.14);\n  overflow: hidden;\n  background: linear-gradient(145deg, rgba(40, 84, 70, 0.22), rgba(99, 102, 241, 0.18), rgba(15, 23, 42, 0.65));\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n#trtp_wn_modal .tr-alb-cover-placeholder {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  color: var(--tr-muted);\n  font-size: 11.5px;\n  text-align: center;\n  padding: 10px;\n}\n#trtp_wn_modal .tr-alb-cover-placeholder span.ico {\n  font-size: 32px;\n  opacity: 0.82;\n}\n#trtp_wn_modal .tr-alb-cover-foot {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 5px;\n  padding: 6px 2px 2px;\n  background: transparent;\n  border-top: none;\n  min-width: 0;\n}\n#trtp_wn_modal .tr-alb-cover-meta {\n  min-width: 0;\n  flex: 1;\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n#trtp_wn_modal .tr-alb-cover-sub {\n  font-size: 10px;\n  color: var(--tr-muted);\n}\n#trtp_wn_modal .tr-alb-more-btn {\n  border: none;\n  background: rgba(128, 134, 154, 0.12);\n  color: var(--tr-muted);\n  border-radius: 6px;\n  width: 22px;\n  height: 22px;\n  font-size: 13px;\n  line-height: 1;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex-shrink: 0;\n  padding: 0;\n}\n#trtp_wn_modal .tr-alb-sticky-card {\n  position: static;\n}\n#trtp_wn_modal .tr-alb-cover-name {\n  display: block;\n  font-size: 11.5px;\n  font-weight: 600;\n  color: var(--tr-tx);\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  min-width: 0;\n  line-height: 1.3;\n}\n\n/* 5 顶栏页签移动端单行紧凑排布 (v0.5.2) */\n#trtp_wn_modal .tr-tabs {\n  flex-wrap: nowrap !important;\n  gap: 2px;\n  padding: 0 4px;\n}\n#trtp_wn_modal .tr-tab {\n  flex: 1 1 0%;\n  min-width: 0;\n  padding: 8px 3px !important;\n  font-size: 11.5px !important;\n  white-space: nowrap;\n  text-align: center;\n}\n\n/* 可视化 LLM 预设条目卡片管理器 (v0.5.5) */\n#trtp_wn_modal .tr-llme-list {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n  max-height: 360px;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  padding-right: 2px;\n}\n#trtp_wn_modal .tr-llme-card {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 9px 10px;\n  border-radius: 10px;\n  border: 1px solid var(--tr-bd);\n  border-left: 3.5px solid #8b5cf6;\n  background: var(--tr-bg);\n}\n#trtp_wn_modal .tr-llme-card.role-user { border-left-color: #3b82f6; }\n#trtp_wn_modal .tr-llme-card.role-assistant { border-left-color: #10b981; }\n#trtp_wn_modal .tr-llme-card.is-core {\n  border-left-color: var(--tr-accent);\n  background: var(--tr-accent-soft);\n  border-color: var(--tr-accent);\n}\n#trtp_wn_modal .tr-llme-card.is-disabled { opacity: 0.52; }\n#trtp_wn_modal .tr-llme-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n#trtp_wn_modal .tr-llme-badge {\n  flex: 0 0 auto;\n  font-size: 10px;\n  font-weight: 800;\n  padding: 2px 6px;\n  border-radius: 5px;\n  color: #ffffff;\n  background: #7c3aed;\n  letter-spacing: 0.3px;\n}\n#trtp_wn_modal .tr-llme-badge.role-user { background: #2563eb; }\n#trtp_wn_modal .tr-llme-badge.role-assistant { background: #285446; }\n#trtp_wn_modal .tr-llme-badge.is-core { background: var(--tr-accent); }\n#trtp_wn_modal .tr-llme-title {\n  flex: 1 1 0%;\n  min-width: 0;\n  font-size: 12.5px;\n  font-weight: 700;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n#trtp_wn_modal .tr-llme-foot {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n}\n#trtp_wn_modal .tr-llme-prev {\n  flex: 1 1 0%;\n  min-width: 0;\n  font-size: 11px;\n  color: var(--tr-muted);\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n#trtp_wn_modal .tr-llme-acts {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-shrink: 0;\n}\n#trtp_wn_modal #tr_llme_edit_mask {\n  z-index: 2147483641 !important;\n}\n\n/* v0.7.12 流畅度优化：隔离样式重算，避免 layout containment 困住内部 position:fixed 弹窗 */\n#trtp_wn_modal .tr-body {\n  contain: style;\n}\n#trtp_wn_modal .tr-alb-grid,\n#trtp_wn_modal .tr-alb-shelf-grid,\n#trtp_wn_modal .tr-chat-log,\n#trtp_wn_modal .tr-wb-list {\n  contain: layout style;\n  -webkit-overflow-scrolling: touch;\n}\n\n/* 1.2.1 对话工作台全高铺满（自动诊断 + 角色卡改造，去除中间隔离） */\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active,\n#trtp_wn_modal .tr-pane[data-pane=\"preset\"].active,\n#trtp_wn_modal .tr-pane[data-pane=\"diag\"].active {\n  flex: 1 1 0%;\n  min-height: 0;\n  height: 100%;\n}\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active > .tr-card:last-child {\n  flex: 1 1 0%;\n  min-height: 0;\n  background: transparent;\n  border: none;\n  padding: 0;\n  gap: 6px;\n}\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_chat_log {\n  flex: 1 1 0%;\n  min-height: 120px;\n  height: auto !important;\n  border: none;\n  background: transparent;\n  padding: 4px 2px;\n}\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_chat_resizer,\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_input_resizer {\n  display: none !important;\n}\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active {\n  gap: 6px;\n}\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_user_input {\n  min-height: 38px;\n  max-height: 96px;\n  height: auto !important;\n  border-radius: 10px;\n  padding: 6px 9px;\n  font-size: 12.5px;\n}\n#trtp_wn_modal #mkw_diag_mount {\n  flex: 1 1 0%;\n  min-height: 0;\n  height: 100%;\n}\n\n/* 1.2.5 角色卡改造去留白 + 桌面/手机双端通用响应式适配 */\n#trtp_wn_modal .tr-msg.user {\n  padding: 8px 11px 7px;\n}\n#trtp_wn_modal .tr-msg.user .tr-msg-ops {\n  margin-top: 5px;\n}\n@media (max-width: 600px) {\n  #trtp_wn_modal .tr-body {\n    padding: 8px 9px 10px;\n    gap: 8px;\n  }\n  #trtp_wn_modal .tr-msg {\n    max-width: 96%;\n  }\n  #trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_user_input {\n    min-height: 42px;\n  }\n}\n@media (min-width: 768px) {\n  #trtp_wn_modal .tr-msg.user {\n    max-width: 74%;\n  }\n  #trtp_wn_modal .tr-msg.assistant {\n    max-width: 88%;\n  }\n  #trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_user_input {\n    min-height: 60px;\n    max-height: 140px;\n  }\n}\n\n.tr-mem-notice{text-align:center;font-size:11px;color:var(--tr-mut,#64748b);padding:2px 8px;opacity:.85;user-select:none;}\n.tr-sub-details{border:1px solid var(--tr-bd,#e2e8f0);border-radius:10px;padding:7px 10px;background:var(--tr-bg,#f8fafc);}\n.tr-sub-details summary{cursor:pointer;font-weight:700;font-size:12px;}\n\n/* v1.4.25 mobile perf */\n@media (max-width: 768px) {\n  #trtp_wn_backdrop,\n  #trtp_wn_modal,\n  #trtp_wn_modal * {\n    backdrop-filter: none !important;\n    -webkit-backdrop-filter: none !important;\n  }\n  #trtp_wn_modal {\n    box-shadow: 0 4px 14px rgba(15, 28, 22, 0.22) !important;\n  }\n}\n\n/* v1.6.5 网页版原生酒馆重排隔离性能优化 */\n#tr_chat_log, #tr_wb_list, #mkw_ps_chat, #mkw_ps_wb_list, #mkw_ps_host_list, #mkw_ps_ext_list, #mkw_ps_basket_list, #mkw_ad_chat_box {\n  contain: layout style;\n}\n\n/* =========================================================================\n   v1.6.6 松烟暗金（Quiet Luxury）高定主题 + iPhone iOS / 电脑网页版双端适配\n   ========================================================================= */\n#trtp_wn_modal {\n  border-radius: 18px !important;\n  box-shadow: 0 18px 46px rgba(15, 28, 22, 0.24) !important;\n  -webkit-tap-highlight-color: transparent;\n}\n#trtp_wn_modal.dark {\n  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.62) !important;\n}\n#trtp_wn_modal button,\n#trtp_wn_modal summary,\n#trtp_wn_modal .tr-tab {\n  -webkit-tap-highlight-color: transparent;\n  touch-action: manipulation;\n}\n#trtp_wn_modal .tr-hd {\n  background: var(--tr-hd);\n  border-bottom: 1px solid var(--tr-bd-soft);\n  padding: 11px 14px 0;\n}\n#trtp_wn_modal .tr-title {\n  font-family: \"Songti SC\", \"Noto Serif SC\", Georgia, serif;\n  font-size: 15.5px;\n  font-weight: 700;\n  letter-spacing: 0.02em;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n#trtp_wn_modal .tr-brand-mark {\n  width: 22px;\n  height: 22px;\n  border-radius: 7px;\n  background: var(--tr-accent-soft);\n  color: var(--tr-accent);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex-shrink: 0;\n}\n#trtp_wn_modal .tr-tab {\n  border-bottom: 2.5px solid transparent;\n  transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;\n  gap: 3px;\n}\n#trtp_wn_modal .tr-tab .tr-tab-ico {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 17px;\n  height: 17px;\n  opacity: 0.84;\n}\n#trtp_wn_modal .tr-tab.active .tr-tab-ico {\n  opacity: 1;\n}\n#trtp_wn_modal .tr-btn {\n  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;\n}\n#trtp_wn_modal .tr-btn.sec {\n  background: var(--tr-soft);\n  border-color: var(--tr-bd);\n}\n#trtp_wn_modal .tr-card {\n  background: var(--tr-card);\n  border-color: var(--tr-bd);\n  border-radius: 13px;\n  box-shadow: var(--tr-ai-shadow);\n}\n\n/* 对话背景暗织斜纹（统筹 + 策划统一） */\n#trtp_wn_modal .tr-chat-log,\n#trtp_wn_modal #mkw_ps_chat,\n#trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_chat_log {\n  background-color: var(--tr-chat-bg) !important;\n  background-image: var(--tr-chat-pattern) !important;\n  border: 1px solid var(--tr-bd-soft) !important;\n  border-radius: 13px !important;\n  padding: 12px 10px !important;\n}\n\n/* 松烟暗金高定气泡（用户：深松绿实色；AI：宣纸/松烟卡 + 古铜鎏金左侧竖线） */\n#trtp_wn_modal .tr-msg {\n  border-radius: 15px;\n  padding: 10px 13px;\n  font-size: 13px;\n  line-height: 1.6;\n}\n#trtp_wn_modal .tr-msg.user {\n  background: var(--tr-user-bg) !important;\n  color: var(--tr-user-tx) !important;\n  border: 1px solid var(--tr-user-bd) !important;\n  border-radius: 15px 15px 4px 15px !important;\n  box-shadow: var(--tr-user-shadow);\n  align-self: flex-end;\n  max-width: 86%;\n}\n#trtp_wn_modal .tr-msg.user .tr-msg-role {\n  color: rgba(244, 250, 247, 0.78);\n}\n#trtp_wn_modal .tr-msg.user .tr-msg-ops {\n  border-top-color: rgba(255, 255, 255, 0.18);\n}\n#trtp_wn_modal .tr-msg.user .tr-msg-mini-btn {\n  background: rgba(255, 255, 255, 0.13);\n  border-color: rgba(255, 255, 255, 0.24);\n  color: #F4FAF7;\n}\n#trtp_wn_modal .tr-msg.user .tr-msg-mini-btn:hover {\n  background: rgba(255, 255, 255, 0.22);\n  border-color: rgba(255, 255, 255, 0.45);\n  color: #FFFFFF;\n}\n#trtp_wn_modal .tr-msg.user .mkw-ps-msg-att {\n  background: rgba(255, 255, 255, 0.16) !important;\n  border-color: rgba(255, 255, 255, 0.26) !important;\n  color: #F4FAF7 !important;\n}\n#trtp_wn_modal .tr-msg.assistant,\n#trtp_wn_modal .tr-msg.ai {\n  background: var(--tr-ai-bg) !important;\n  color: var(--tr-ai-tx) !important;\n  border: 1px solid var(--tr-ai-bd) !important;\n  border-left: 3px solid var(--tr-ai-bar) !important;\n  border-radius: 4px 15px 15px 15px !important;\n  box-shadow: var(--tr-ai-shadow);\n  align-self: flex-start;\n  width: 96%;\n}\n#trtp_wn_modal .tr-msg.error,\n#trtp_wn_modal .tr-msg.err {\n  border-left: 3px solid var(--tr-err) !important;\n}\n\n/* 优雅自定义滚动条（电脑网页版 Chrome / Edge / Safari） */\n#trtp_wn_modal .tr-body,\n#trtp_wn_modal .tr-chat-log,\n#trtp_wn_modal #mkw_ps_chat,\n#trtp_wn_modal .tr-wb-list,\n#trtp_wn_modal .tr-llme-list,\n#trtp_wn_modal .tr-sub-scroll,\n#trtp_wn_modal .mkw-ad-chat,\n#trtp_wn_modal .mkw-ve-body {\n  scrollbar-width: thin;\n  scrollbar-color: var(--tr-bd) transparent;\n}\n#trtp_wn_modal ::-webkit-scrollbar {\n  width: 6px;\n  height: 6px;\n}\n#trtp_wn_modal ::-webkit-scrollbar-track {\n  background: transparent;\n}\n#trtp_wn_modal ::-webkit-scrollbar-thumb {\n  background: var(--tr-bd);\n  border-radius: 999px;\n}\n#trtp_wn_modal ::-webkit-scrollbar-thumb:hover {\n  background: var(--tr-muted);\n}\n\n/* 苹果手机 iOS Safari / WebKit 专项适配：防聚焦自动放大 + 安全区留白 + 触控手感 */\n@supports (-webkit-touch-callout: none) {\n  #trtp_wn_modal#trtp_wn_modal input[type=\"text\"],\n  #trtp_wn_modal#trtp_wn_modal input[type=\"search\"],\n  #trtp_wn_modal#trtp_wn_modal input[type=\"url\"],\n  #trtp_wn_modal#trtp_wn_modal input[type=\"password\"],\n  #trtp_wn_modal#trtp_wn_modal input[type=\"number\"],\n  #trtp_wn_modal#trtp_wn_modal textarea,\n  #trtp_wn_modal#trtp_wn_modal select,\n  #trtp_wn_modal#trtp_wn_modal .tr-input,\n  #trtp_wn_modal#trtp_wn_modal .tr-select,\n  #trtp_wn_modal#trtp_wn_modal .tr-textarea,\n  #trtp_wn_modal#trtp_wn_modal #mkw_ps_input,\n  #trtp_wn_modal#trtp_wn_modal #tr_user_input,\n  #trtp_wn_modal#trtp_wn_modal #tr_user_input.tr-textarea,\n  #trtp_wn_modal#trtp_wn_modal .mkw-ad-textarea,\n  #trtp_wn_modal#trtp_wn_modal.tr-short-win #tr_user_input,\n  #trtp_wn_modal#trtp_wn_modal.tr-short-win #tr_user_input.tr-textarea,\n  #trtp_wn_modal#trtp_wn_modal.tr-short-win #mkw_ps_input,\n  #trtp_wn_modal#trtp_wn_modal.tr-short-win .mkw-ad-textarea {\n    font-size: 16px !important;\n    line-height: 1.42 !important;\n  }\n  #trtp_wn_modal .tr-body {\n    padding-bottom: max(14px, env(safe-area-inset-bottom, 0px)) !important;\n  }\n}\n\n@media (pointer: coarse) {\n  #trtp_wn_modal .tr-hd-top .tr-btn.xs {\n    min-height: 28px;\n    padding: 4px 9px;\n  }\n  #trtp_wn_modal .tr-tab {\n    min-height: 44px;\n  }\n}\n\n/* 电脑网页版桌面端专项适配（悬停反馈 + 横向紧凑顶栏 + 舒展阅读间距） */\n@media (hover: hover) and (pointer: fine) {\n  #trtp_wn_modal .tr-tab:hover {\n    color: var(--tr-tx);\n    background: var(--tr-soft);\n    border-radius: 8px 8px 0 0;\n  }\n  #trtp_wn_modal .tr-btn.sec:hover:not(:disabled) {\n    background: var(--tr-soft-hover);\n    border-color: var(--tr-accent);\n  }\n  #trtp_wn_modal .tr-btn:not(.sec):hover:not(:disabled) {\n    opacity: 0.92;\n  }\n  #trtp_wn_modal .tr-resize-handle:hover::after {\n    border-color: var(--tr-accent);\n    opacity: 1;\n  }\n}\n\n@media (min-width: 768px) {\n  #trtp_wn_modal .tr-hd {\n    padding: 12px 18px 0;\n  }\n  #trtp_wn_modal .tr-tabs {\n    gap: 6px;\n    padding: 0 2px;\n  }\n  #trtp_wn_modal .tr-tab {\n    flex-direction: row;\n    gap: 5px;\n    padding: 9px 6px !important;\n    font-size: 12.5px !important;\n  }\n  #trtp_wn_modal .tr-body {\n    padding: 14px 18px 18px;\n    gap: 12px;\n  }\n  #trtp_wn_modal .tr-chat-log,\n  #trtp_wn_modal #mkw_ps_chat,\n  #trtp_wn_modal .tr-pane[data-pane=\"chat\"].active #tr_chat_log {\n    padding: 16px 18px !important;\n    gap: 11px;\n  }\n  #trtp_wn_modal .tr-msg.user {\n    max-width: 70%;\n  }\n  #trtp_wn_modal .tr-msg.assistant,\n  #trtp_wn_modal .tr-msg.ai {\n    width: auto;\n    max-width: 86%;\n  }\n}\n\n/* v1.6.7 防止原生酒馆全局表单样式覆盖暗色模式输入框底色 */\n#trtp_wn_modal .tr-input,\n#trtp_wn_modal .tr-select,\n#trtp_wn_modal .tr-textarea {\n  background-color: var(--tr-input) !important;\n  color: var(--tr-tx) !important;\n}\n\n/* v1.6.8 顶栏版本号缩小防遮挡 + 更紧凑标题排版 */\n#trtp_wn_modal .tr-title-wrap {\n  gap: 5px;\n  overflow: visible;\n  flex-shrink: 0;\n}\n#trtp_wn_modal .tr-title {\n  font-size: 15px;\n}\n#trtp_wn_modal .tr-ver {\n  font-size: 9.5px !important;\n  padding: 1px 5px !important;\n  line-height: 1.35;\n  flex-shrink: 0;\n  letter-spacing: 0;\n}\n\n\n/* v1.8.0 气泡外挂极简纯文字操作栏（全对话框统一） */\n#trtp_wn_modal .tr-msg-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  width: 100%;\n  margin-bottom: 6px;\n}\n#trtp_wn_modal .tr-msg-wrap.user {\n  align-items: flex-end;\n}\n#trtp_wn_modal .tr-msg-wrap.ai,\n#trtp_wn_modal .tr-msg-wrap.assistant {\n  align-items: stretch;\n}\n#trtp_wn_modal .tr-msg-wrap > .tr-msg {\n  margin-bottom: 0 !important;\n}\n#trtp_wn_modal .tr-msg-ext-ops {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n  padding: 0 3px;\n}\n#trtp_wn_modal .tr-msg-wrap.user .tr-msg-ext-ops {\n  justify-content: flex-end;\n}\n#trtp_wn_modal .tr-msg-wrap.ai .tr-msg-ext-ops,\n#trtp_wn_modal .tr-msg-wrap.assistant .tr-msg-ext-ops {\n  justify-content: space-between;\n}\n#trtp_wn_modal .tr-msg-ext-ops .tr-msg-ext-btns {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n}\n#trtp_wn_modal .tr-msg-ext-ops .tr-msg-mini-btn {\n  padding: 1px 6px !important;\n  font-size: 10px !important;\n  line-height: 1.35 !important;\n  border-radius: 5px !important;\n  border: 1px solid var(--tr-bd-soft, var(--tr-bd)) !important;\n  background: transparent !important;\n  color: var(--tr-muted) !important;\n  font-weight: 500 !important;\n  min-height: 0 !important;\n  height: auto !important;\n  box-shadow: none !important;\n}\n#trtp_wn_modal .tr-msg-ext-ops .tr-msg-mini-btn:hover {\n  color: var(--tr-accent) !important;\n  border-color: var(--tr-accent) !important;\n  background: var(--tr-soft) !important;\n}\n\n\n/* ==================== v1.8.8 第二阶段：双端响应式布局（短屏 / 窄窗 / 宽窗双栏 / 触控热区） ==================== */\n#tr_hd_more_btn { display: none !important; }\n.tr-hd-more-pop {\n  display: none;\n  position: absolute;\n  top: 40px;\n  right: 8px;\n  z-index: 90;\n  min-width: 136px;\n  padding: 6px;\n  border-radius: 10px;\n  background: var(--tr-card, #fff);\n  border: 1px solid var(--tr-bd, rgba(0,0,0,0.14));\n  box-shadow: 0 8px 24px rgba(0,0,0,0.22);\n  flex-direction: column;\n  gap: 4px;\n}\n.tr-hd-more-pop.open { display: flex; }\n.tr-hd-more-pop .tr-btn { width: 100%; justify-content: flex-start; text-align: left; }\n\n/* 电脑窄窗 (≤400px，含 290px)：顶栏固定保留关闭与「更多」按钮，绝不裁切关闭键 */\n#trtp_wn_modal.tr-narrow-win .tr-hd-top {\n  gap: 4px;\n  min-width: 0;\n}\n#trtp_wn_modal.tr-narrow-win .tr-title-wrap {\n  min-width: 0;\n  flex: 1 1 auto;\n  overflow: hidden;\n}\n#trtp_wn_modal.tr-narrow-win .tr-title {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n#trtp_wn_modal.tr-narrow-win .tr-drag-hint,\n#trtp_wn_modal.tr-narrow-win .tr-ver,\n#trtp_wn_modal.tr-narrow-win #tr_about_btn,\n#trtp_wn_modal.tr-narrow-win #tr_reset_rect_btn,\n#trtp_wn_modal.tr-narrow-win #tr_theme_btn {\n  display: none !important;\n}\n#trtp_wn_modal.tr-narrow-win #tr_hd_more_btn {\n  display: inline-flex !important;\n  flex-shrink: 0;\n}\n#trtp_wn_modal.tr-narrow-win #tr_close_btn {\n  flex-shrink: 0;\n}\n\n/* 手机短屏 / 软键盘弹起 (可视高度 ≤440px，含 390×320)：压缩顶栏，消息区弹性收缩，输入与发送键钉在可视区底部 */\n#trtp_wn_modal.tr-short-win .tr-hd {\n  padding: 2px 8px 0 !important;\n  gap: 2px !important;\n}\n#trtp_wn_modal.tr-short-win .tr-pane[data-pane=\"chat\"] > .tr-card > .tr-row:first-child {\n  gap: 4px !important;\n  flex-wrap: nowrap !important;\n  font-size: 11px !important;\n  min-height: 22px !important;\n}\n#trtp_wn_modal.tr-short-win .tr-pane[data-pane=\"chat\"] > .tr-card > .tr-row:first-child strong {\n  display: none !important;\n}\n#trtp_wn_modal.tr-short-win .tr-hd-top {\n  min-height: 24px !important;\n  padding: 2px 0 !important;\n  gap: 4px !important;\n}\n#trtp_wn_modal.tr-short-win .tr-drag-hint {\n  display: none !important;\n}\n#trtp_wn_modal.tr-short-win .tr-tabs {\n  margin-top: 2px !important;\n  gap: 2px !important;\n  padding-bottom: 2px !important;\n}\n#trtp_wn_modal.tr-short-win .tr-tab {\n  padding: 3px 2px !important;\n  font-size: 11px !important;\n  min-height: 26px !important;\n}\n#trtp_wn_modal.tr-short-win .tr-body {\n  padding: 3px 6px !important;\n  min-height: 0 !important;\n  flex: 1 1 0% !important;\n  display: flex !important;\n  flex-direction: column !important;\n  overflow: hidden !important;\n}\n#trtp_wn_modal.tr-short-win .tr-pane.active {\n  padding: 4px 6px !important;\n  gap: 4px !important;\n  display: flex !important;\n  flex-direction: column !important;\n  height: 100% !important;\n  min-height: 0 !important;\n  overflow: hidden !important;\n}\n#trtp_wn_modal.tr-short-win .tr-pane[data-pane=\"chat\"] > .tr-mini-bar {\n  display: flex !important;\n  flex-direction: row !important;\n  flex-wrap: wrap !important;\n  max-height: 56px !important;\n  overflow-y: auto !important;\n  flex-shrink: 0 !important;\n  gap: 4px !important;\n}\n#trtp_wn_modal.tr-short-win .tr-pane[data-pane=\"chat\"] > .tr-mini-bar > details {\n  flex: 1 1 45% !important;\n  min-width: 0 !important;\n}\n#trtp_wn_modal.tr-short-win .tr-pane[data-pane=\"chat\"] > .tr-mini-bar summary {\n  padding: 3px 6px !important;\n  font-size: 11px !important;\n}\n#trtp_wn_modal.tr-short-win .tr-pane[data-pane=\"chat\"] > .tr-card {\n  flex: 1 1 0% !important;\n  min-height: 0 !important;\n  display: flex !important;\n  flex-direction: column !important;\n  padding: 4px 6px !important;\n  gap: 3px !important;\n  overflow: hidden !important;\n}\n#trtp_wn_modal.tr-short-win #tr_chat_log {\n  flex: 1 1 0% !important;\n  min-height: 24px !important;\n  max-height: none !important;\n  height: 0 !important;\n  overflow-y: auto !important;\n}\n#trtp_wn_modal.tr-short-win #tr_user_input,\n#trtp_wn_modal.tr-short-win #tr_user_input.tr-textarea {\n  min-height: 28px !important;\n  max-height: 34px !important;\n  height: 30px !important;\n  line-height: 1.25 !important;\n  padding: 4px 8px !important;\n  flex-shrink: 0 !important;\n  font-size: 12px !important;\n}\n#trtp_wn_modal.tr-short-win #tr_chat_resizer,\n#trtp_wn_modal.tr-short-win #tr_input_resizer {\n  display: none !important;\n}\n#trtp_wn_modal.tr-short-win #tr_send_btn,\n#trtp_wn_modal.tr-short-win #tr_stop_btn,\n#trtp_wn_modal.tr-short-win #mkw_ps_send,\n#trtp_wn_modal.tr-short-win #mkw_ad_send {\n  min-height: 30px !important;\n  height: 30px !important;\n  padding: 0 12px !important;\n}\n/* 统筹 & 质检在短屏下同样约束抽屉高度、保障输入框可达 */\n#trtp_wn_modal.tr-short-win #mkw_ps_chat,\n#trtp_wn_modal.tr-short-win #mkw_ad_chat_box {\n  flex: 1 1 32px !important;\n  min-height: 32px !important;\n}\n#trtp_wn_modal.tr-short-win #mkw_ps_drawer_box,\n#trtp_wn_modal.tr-short-win .mkw-ad-cfg-body {\n  max-height: 88px !important;\n  overflow-y: auto !important;\n}\n\n/* 电脑宽窗 (≥720px 且高度 ≥460px)：策划工作台启用「左选资料 + 右对话」双栏布局 */\n#trtp_wn_modal.tr-wide-win .tr-pane[data-pane=\"chat\"].active {\n  display: grid !important;\n  grid-template-columns: 264px minmax(0, 1fr);\n  grid-template-rows: auto minmax(0, 1fr);\n  gap: 10px;\n  height: 100%;\n  overflow: hidden;\n  align-items: stretch;\n}\n#trtp_wn_modal.tr-wide-win .tr-pane[data-pane=\"chat\"].active > #tr_crash_banner {\n  grid-column: 1 / -1;\n}\n#trtp_wn_modal.tr-wide-win .tr-pane[data-pane=\"chat\"].active > .tr-mini-bar {\n  grid-column: 1;\n  grid-row: 2;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  overflow-y: auto;\n  max-height: 100%;\n  padding-right: 2px;\n}\n#trtp_wn_modal.tr-wide-win .tr-pane[data-pane=\"chat\"].active > .tr-card {\n  grid-column: 2;\n  grid-row: 2;\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  height: 100%;\n  overflow: hidden;\n}\n#trtp_wn_modal.tr-wide-win .tr-pane[data-pane=\"chat\"].active #tr_chat_log {\n  flex: 1 1 0%;\n  min-height: 120px;\n  max-height: none;\n  height: auto;\n}\n\n/* 手机端统一三部门主要发送/停止触控热区 (44×44px，短屏模式除外) */\n@media (pointer: coarse), (max-width: 640px) {\n  #trtp_wn_modal:not(.tr-short-win) #tr_send_btn,\n  #trtp_wn_modal:not(.tr-short-win) #tr_stop_btn,\n  #trtp_wn_modal:not(.tr-short-win) #mkw_ps_send,\n  #trtp_wn_modal:not(.tr-short-win) #mkw_ps_stop,\n  #trtp_wn_modal:not(.tr-short-win) #mkw_ad_send,\n  #trtp_wn_modal:not(.tr-short-win) #mkw_ad_stop {\n    min-height: 44px;\n    min-width: 44px;\n    padding-left: 14px;\n    padding-right: 14px;\n  }\n}\n\n@container (max-width: 420px) {\n  .tr-hd-top { gap: 4px !important; min-width: 0 !important; }\n  .tr-title-wrap { min-width: 0 !important; flex: 1 1 auto !important; overflow: hidden !important; }\n  .tr-title { overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important; }\n  .tr-drag-hint { display: none !important; }\n  #tr_about_btn, #tr_reset_rect_btn, #tr_theme_btn, #tr_close_btn { padding-left: 6px !important; padding-right: 6px !important; flex-shrink: 0 !important; }\n}\n\n@container (max-width: 320px) {\n  .tr-ver, #tr_about_btn, #tr_reset_rect_btn, #tr_theme_btn { display: none !important; }\n  #tr_hd_more_btn { display: inline-flex !important; flex-shrink: 0 !important; }\n}\n\n/* v1.8.25 运维页顶层折叠卡片统一单行等高 */\n.tr-pane[data-pane=\"settings\"] > details.tr-card > summary {\n  min-height: 28px;\n  line-height: 28px;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n/* === v1.9.6 顶部版本号入口、顶栏浮层与三入口贴边半球悬浮球 === */\n#trtp_wn_modal .tr-ver {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  cursor: pointer;\n  user-select: none;\n  border: none;\n  padding: 2px 6px;\n  transition: background 0.16s ease, color 0.16s ease;\n}\n#trtp_wn_modal .tr-ver:hover {\n  filter: brightness(0.96);\n}\n#trtp_wn_modal .tr-ver.has-update {\n  background: rgba(16, 185, 129, 0.14);\n  color: var(--tr-tx);\n}\n#trtp_wn_modal .tr-ver-upd-tag {\n  font-size: 9.5px;\n  font-weight: 700;\n  color: #059669;\n  line-height: 1;\n  letter-spacing: 0;\n}\n#trtp_wn_modal.dark .tr-ver.has-update {\n  background: rgba(52, 211, 153, 0.16);\n}\n#trtp_wn_modal.dark .tr-ver-upd-tag {\n  color: #34d399;\n}\n\n#trtp_wn_modal .tr-ver-pop {\n  display: none;\n  position: absolute;\n  top: 48px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: 40;\n  width: min(296px, calc(100% - 24px));\n  background: var(--tr-card);\n  border: 1px solid var(--tr-bd);\n  border-radius: 13px;\n  padding: 11px 12px;\n  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22);\n  flex-direction: column;\n  gap: 8px;\n}\n#trtp_wn_modal .tr-ver-pop.open {\n  display: flex;\n}\n#trtp_wn_modal .tr-ver-pop-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n}\n#trtp_wn_modal .tr-ver-pop-badge {\n  font-size: 11px;\n  padding: 1px 7px;\n  border-radius: 999px;\n  background: var(--tr-soft);\n  color: var(--tr-muted);\n}\n#trtp_wn_modal .tr-ver-pop-badge.has-new {\n  background: rgba(16, 185, 129, 0.15);\n  color: #059669;\n  font-weight: 600;\n}\n#trtp_wn_modal.dark .tr-ver-pop-badge.has-new {\n  color: #34d399;\n}\n#trtp_wn_modal .tr-ver-subtabs {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 4px;\n  background: var(--tr-soft);\n  padding: 3px;\n  border-radius: 9px;\n}\n#trtp_wn_modal .tr-ver-subtab {\n  border: none;\n  background: transparent;\n  color: var(--tr-muted);\n  font-size: 11.5px;\n  font-weight: 600;\n  padding: 4px 6px;\n  border-radius: 7px;\n  cursor: pointer;\n}\n#trtp_wn_modal .tr-ver-subtab.active {\n  background: var(--tr-card);\n  color: var(--tr-tx);\n  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);\n}\n#trtp_wn_modal .tr-ver-log {\n  background: var(--tr-soft);\n  border-radius: 9px;\n  padding: 8px 10px;\n  font-size: 11.5px;\n  line-height: 1.5;\n  color: var(--tr-tx);\n}\n#trtp_wn_modal .tr-ver-log-sub {\n  color: var(--tr-muted);\n  margin-top: 3px;\n  white-space: pre-line;\n}\n#trtp_wn_modal .tr-ver-prog {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n#trtp_wn_modal .tr-ver-prog-bar {\n  height: 5px;\n  border-radius: 999px;\n  background: var(--tr-soft);\n  overflow: hidden;\n}\n#trtp_wn_modal .tr-ver-prog-fill {\n  height: 100%;\n  width: 0%;\n  background: #10b981;\n  border-radius: 999px;\n  transition: width 0.22s ease;\n}\n#trtp_wn_modal .tr-ver-btn-grid {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 8px;\n}\n#trtp_wn_modal .tr-ver-btn-grid .tr-btn {\n  height: 30px;\n  min-height: 30px;\n  padding: 0 8px;\n  font-size: 11.5px;\n  width: 100%;\n  justify-content: center;\n  white-space: nowrap;\n}\n#trtp_wn_modal .tr-entry-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n#trtp_wn_modal .tr-entry-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 7px 9px;\n  background: var(--tr-soft);\n  border-radius: 9px;\n  cursor: pointer;\n  user-select: none;\n}\n#trtp_wn_modal .tr-entry-name {\n  font-size: 12px;\n  font-weight: 600;\n  color: var(--tr-tx);\n}\n#trtp_wn_modal .tr-entry-desc {\n  font-size: 11px;\n  color: var(--tr-muted);\n}\n#trtp_wn_modal .tr-entry-sw {\n  width: 32px;\n  height: 18px;\n  border-radius: 999px;\n  background: rgba(128, 128, 128, 0.35);\n  position: relative;\n  flex-shrink: 0;\n  transition: background 0.16s ease;\n}\n#trtp_wn_modal .tr-entry-sw.on {\n  background: var(--tr-accent);\n}\n#trtp_wn_modal .tr-entry-sw::after {\n  content: '';\n  position: absolute;\n  top: 3px;\n  left: 3px;\n  width: 12px;\n  height: 12px;\n  border-radius: 999px;\n  background: #fff;\n  transition: transform 0.16s ease;\n}\n#trtp_wn_modal .tr-entry-sw.on::after {\n  transform: translateX(14px);\n}\n#trtp_wn_modal .tr-entry-guard {\n  display: none;\n  font-size: 11px;\n  padding: 5px 8px;\n  border-radius: 7px;\n  background: rgba(220, 38, 38, 0.12);\n  color: #dc2626;\n}\n#trtp_wn_modal .tr-entry-guard.show {\n  display: block;\n}\n\n/* 方案 A · 松烟竖耳悬浮签（手账侧边拉耳） */\n.trtp-float-orb {\n  position: fixed;\n  z-index: 9990;\n  width: 22px;\n  height: 50px;\n  border-radius: 10px 0 0 10px;\n  background: linear-gradient(180deg, #254A3E 0%, #1B362D 100%);\n  color: #DFC28C;\n  border: 1px solid rgba(196, 162, 101, 0.58);\n  box-shadow: -2px 4px 14px rgba(15, 31, 26, 0.28);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  cursor: grab;\n  user-select: none;\n  touch-action: none;\n  opacity: 0.9;\n  transition: border-radius 0.2s ease, opacity 0.2s ease, left 0.2s ease, top 0.2s ease, transform 0.16s ease;\n}\n.trtp-float-orb:hover {\n  opacity: 1;\n}\n.trtp-float-orb-ico {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  pointer-events: none;\n}\n.trtp-float-orb-dot {\n  width: 2px;\n  height: 10px;\n  border-radius: 999px;\n  background: rgba(223, 194, 140, 0.58);\n}\n.trtp-float-orb.is-dragging {\n  cursor: grabbing;\n  transition: none;\n  opacity: 1;\n  border-radius: 10px;\n}\n.trtp-float-orb.dock-right {\n  border-radius: 10px 0 0 10px;\n  border-right: none;\n  box-shadow: -2px 4px 14px rgba(15, 31, 26, 0.28);\n}\n.trtp-float-orb.dock-left {\n  border-radius: 0 10px 10px 0;\n  border-left: none;\n  box-shadow: 2px 4px 14px rgba(15, 31, 26, 0.28);\n}\n/* ===== src/modules/diag_assistant/style.css ===== */\n.mkw-mod-diag {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  color: var(--tr-tx, #141824);\n  min-width: 0;\n}\n.mkw-diag-head {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  border-bottom: 1px solid var(--tr-bd, #dfe3ee);\n  padding-bottom: 8px;\n}\n.mkw-diag-subtabs {\n  display: flex;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n.mkw-diag-subtab {\n  padding: 6px 12px;\n  border-radius: 999px;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-soft, #eef0f6);\n  color: var(--tr-tx, #141824);\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n}\n.mkw-diag-subtab.is-active {\n  background: var(--tr-accent, #285446);\n  border-color: var(--tr-accent, #285446);\n  color: var(--tr-accent-tx, #ffffff);\n}\n.mkw-diag-actions {\n  display: flex;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n.mkw-btn {\n  padding: 5px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-soft, #eef0f6);\n  color: var(--tr-tx, #141824);\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n}\n.mkw-btn:disabled { opacity: 0.45; cursor: not-allowed; }\n.mkw-btn.is-on, .mkw-btn-primary {\n  background: var(--tr-accent, #285446);\n  border-color: var(--tr-accent, #285446);\n  color: var(--tr-accent-tx, #ffffff);\n}\n.mkw-btn-danger {\n  background: var(--tr-err, #dc2626);\n  border-color: var(--tr-err, #dc2626);\n  color: #ffffff;\n}\n.mkw-input, .mkw-select {\n  background: var(--tr-input, #ffffff);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 8px;\n  color: var(--tr-tx, #141824);\n  padding: 6px 8px;\n  font-size: 12.5px;\n  box-sizing: border-box;\n}\n.mkw-num { width: 72px !important; min-width: 64px; flex: 0 0 72px; text-align: center; }\n.mkw-range { flex: 1 1 80px; min-width: 70px; accent-color: var(--tr-accent, #285446); }\n.mkw-muted-line { font-size: 12px; color: var(--tr-muted, #646c80); }\n.mkw-muted-xs { font-size: 11px; color: var(--tr-muted, #646c80); }\n\n.mkw-scan-meta-bar {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 10px;\n  font-size: 12px;\n  color: var(--tr-tx, #141824);\n  padding: 8px 10px;\n  background: var(--tr-soft, #eef0f6);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 8px;\n  margin-bottom: 8px;\n}\n.mkw-conflict-ok {\n  padding: 9px 12px;\n  border-radius: 8px;\n  font-size: 12px;\n  background: rgba(16, 185, 129, 0.12);\n  border: 1px solid rgba(16, 185, 129, 0.4);\n  color: var(--tr-ok, #059669);\n  margin-bottom: 8px;\n}\n.mkw-conflict-box {\n  border-radius: 10px;\n  border: 1px solid rgba(217, 119, 6, 0.45);\n  background: rgba(245, 158, 11, 0.1);\n  padding: 8px 10px;\n  margin-bottom: 8px;\n}\n.mkw-conflict-summary { cursor: pointer; font-size: 12px; color: var(--tr-warn, #d97706); font-weight: 600; }\n.mkw-conflict-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }\n.mkw-conflict-item {\n  padding: 7px 9px;\n  border-radius: 8px;\n  background: var(--tr-card, #ffffff);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-left: 3px solid var(--tr-warn, #d97706);\n  font-size: 12px;\n  color: var(--tr-tx, #141824);\n}\n.mkw-conflict-item.is-high { border-left-color: var(--tr-err, #dc2626); }\n.mkw-conflict-title { font-weight: 700; margin-bottom: 2px; }\n.mkw-conflict-detail { color: var(--tr-muted, #646c80); font-size: 11px; line-height: 1.5; }\n\n.mkw-scan-master {\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 10px;\n  background: var(--tr-card, #ffffff);\n  overflow: hidden;\n}\n.mkw-scan-master-head {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: space-between;\n  align-items: center;\n  gap: 6px;\n  padding: 10px 12px;\n  cursor: pointer;\n  background: var(--tr-soft, #eef0f6);\n  color: var(--tr-tx, #141824);\n  font-size: 12.5px;\n}\n.mkw-scan-groups { display: flex; flex-direction: column; gap: 8px; padding: 8px; }\n.mkw-scan-group {\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 10px;\n  background: var(--tr-card, #ffffff);\n  overflow: hidden;\n}\n.mkw-scan-group-head {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: space-between;\n  align-items: center;\n  gap: 6px;\n  padding: 8px 10px;\n  cursor: pointer;\n  font-size: 12px;\n  color: var(--tr-tx, #141824);\n  background: var(--tr-soft, #eef0f6);\n}\n.mkw-scan-group-title { min-width: 0; overflow-wrap: anywhere; }\n.mkw-scan-group-stat { font-size: 11px; color: var(--tr-muted, #646c80); flex-shrink: 0; }\n.mkw-scan-group-body { padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; }\n\n/* 手机端优先：名称占满第一行，徽章状态占第二行，彻底解决名字竖排成一列 */\n.mkw-scan-item {\n  display: flex;\n  flex-direction: column;\n  align-items: stretch;\n  gap: 5px;\n  padding: 8px 10px;\n  border-radius: 8px;\n  background: var(--tr-soft, #eef0f6);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  color: var(--tr-tx, #141824);\n  font-size: 12px;\n}\n.mkw-scan-item.is-locked { border-color: rgba(217, 119, 6, 0.45); }\n.mkw-scan-check { display: flex; align-items: flex-start; gap: 7px; cursor: pointer; min-width: 0; width: 100%; }\n.mkw-scan-name { font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; word-break: normal; }\n.mkw-ext-lock-icon { font-size: 12px; flex-shrink: 0; margin-top: 1px; }\n.mkw-scan-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-left: 20px; }\n.mkw-pill { padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 600; }\n.mkw-pill.is-on { background: rgba(16, 185, 129, 0.16); color: var(--tr-ok, #059669); }\n.mkw-pill.is-off { background: rgba(100, 116, 139, 0.18); color: var(--tr-muted, #646c80); }\n.mkw-pill.is-tag { background: rgba(99, 102, 241, 0.16); color: #6366f1; }\n\n@media (min-width: 640px) {\n  .mkw-scan-item { flex-direction: row; align-items: center; justify-content: space-between; }\n  .mkw-scan-check { flex: 1; }\n  .mkw-scan-meta { padding-left: 0; flex-shrink: 0; }\n}\n\n.mkw-icon-btn {\n  width: 26px;\n  height: 26px;\n  flex-shrink: 0;\n  border-radius: 999px;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-card, #ffffff);\n  color: var(--tr-tx, #141824);\n  font-size: 11px;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n}\n.mkw-icon-btn.is-locked { border-color: rgba(217, 119, 6, 0.65); background: rgba(245, 158, 11, 0.16); }\n\n.mkw-ve-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  position: relative;\n  min-width: 0;\n  flex: 1 1 0%;\n  min-height: 0;\n  height: 100%;\n  overflow: hidden;\n}\n.mkw-ve-toolbar { display: flex; gap: 6px; flex-wrap: nowrap; align-items: center; flex-shrink: 0; }\n.mkw-ve-toolbar .mkw-input { flex: 1; min-width: 0; }\n.mkw-ve-toolbar .mkw-btn { flex-shrink: 0; white-space: nowrap; }\n.mkw-ve-tabs { display: flex; gap: 6px; overflow-x: auto; border-bottom: 1px solid var(--tr-bd, #dfe3ee); padding-bottom: 4px; flex-shrink: 0; }\n.mkw-ve-tab {\n  padding: 5px 10px;\n  background: transparent;\n  border: none;\n  border-bottom: 2px solid transparent;\n  color: var(--tr-muted, #646c80);\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  white-space: nowrap;\n}\n.mkw-ve-tab.is-active { color: var(--tr-tx, #141824); border-bottom-color: var(--tr-accent, #285446); }\n.mkw-dot-warn { display: inline-block; width: 6px; height: 6px; border-radius: 999px; background: var(--tr-warn, #d97706); margin-left: 4px; }\n.mkw-ve-body { flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 4px; padding-right: 4px; }\n.mkw-tree-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  padding: 5px 6px;\n  border-radius: 8px;\n}\n.mkw-tree-row:hover { background: var(--tr-soft, #eef0f6); }\n.mkw-tree-toggle { background: transparent; border: none; color: var(--tr-tx, #141824); font-size: 12.5px; cursor: pointer; text-align: left; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }\n.mkw-qty-badge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 700; background: rgba(99, 102, 241, 0.16); color: #6366f1; }\n.mkw-tree-children { margin-left: 8px; padding-left: 8px; border-left: 1px solid var(--tr-bd, #dfe3ee); display: flex; flex-direction: column; gap: 4px; }\n\n/* 变量叶子行：手机端双层布局（上行字段名+锁删，下行全宽输入框/滑杆），宽屏单行 */\n.mkw-tree-leaf {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  padding: 6px 8px;\n  border-radius: 8px;\n  background: rgba(148, 163, 184, 0.05);\n}\n.mkw-tree-leaf.is-dirty { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(217, 119, 6, 0.35); }\n.mkw-leaf-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.mkw-leaf-key { font-size: 12px; font-weight: 600; color: var(--tr-tx, #141824); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.mkw-leaf-val { width: 100%; display: flex; align-items: center; gap: 6px; min-width: 0; }\n.mkw-leaf-val .mkw-input, .mkw-leaf-val .mkw-select { flex: 1; min-width: 0; width: 100%; }\n.mkw-tree-actions { display: flex; gap: 4px; flex-shrink: 0; }\n\n@media (min-width: 640px) {\n  .mkw-tree-leaf { flex-direction: row; align-items: center; }\n  .mkw-leaf-head { flex: 0 0 150px; }\n  .mkw-leaf-val { flex: 1; }\n}\n\n.mkw-ve-footer {\n  flex-shrink: 0;\n  display: flex;\n  justify-content: space-between;\n  align-items: center;\n  gap: 8px;\n  padding: 8px 34px 10px 4px;\n  border-top: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-card, #ffffff);\n  position: relative;\n  z-index: 25;\n}\n.mkw-diag-empty { text-align: center; padding: 24px 12px; border: 1px dashed var(--tr-bd, #dfe3ee); border-radius: 10px; color: var(--tr-tx, #141824); }\n.mkw-mod-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }\n.mkw-mod-card { padding: 10px; border-radius: 10px; background: var(--tr-soft, #eef0f6); border: 1px solid var(--tr-bd, #dfe3ee); color: var(--tr-tx, #141824); }\n.mkw-ve-modal {\n  position: fixed;\n  inset: 0;\n  background: rgba(0, 0, 0, 0.58);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 16px;\n  z-index: 2147483645;\n}\n.mkw-ve-modal-card {\n  width: 100%;\n  max-width: 380px;\n  background: var(--tr-card, #ffffff);\n  color: var(--tr-tx, #141824);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 12px;\n  padding: 14px;\n  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);\n}\n\n/* ===== 1.1.1 预设管理高质感 UI 升级 ===== */\n.mkw-pm-header-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 8px 12px;\n  border-radius: 10px;\n  background: var(--tr-soft, #eef0f6);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  font-size: 12px;\n}\n.mkw-pm-card {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding: 10px 12px;\n  border-radius: 12px;\n  background: var(--tr-card, #ffffff);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);\n  transition: border-color 0.15s ease, box-shadow 0.15s ease;\n}\n.mkw-pm-card:hover {\n  border-color: rgba(40, 84, 70, 0.35);\n  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);\n}\n.mkw-pm-row1 {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n.mkw-pm-title-wrap {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  flex: 1;\n}\n.mkw-pm-idx {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--tr-muted, #646c80);\n  background: var(--tr-soft, #eef0f6);\n  padding: 1px 6px;\n  border-radius: 6px;\n  flex-shrink: 0;\n}\n.mkw-pm-title {\n  font-size: 13px;\n  font-weight: 700;\n  color: var(--tr-tx, #141824);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.mkw-pm-right {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-shrink: 0;\n}\n.mkw-pm-row2 {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n.mkw-role-pill {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 2px 8px;\n  border-radius: 6px;\n  background: var(--tr-soft, #eef0f6);\n  color: var(--tr-muted, #646c80);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  text-transform: capitalize;\n}\n.mkw-role-pill.is-user { color: #2563eb; background: rgba(37, 99, 235, 0.08); border-color: rgba(37, 99, 235, 0.22); }\n.mkw-role-pill.is-assistant { color: #9333ea; background: rgba(147, 51, 234, 0.08); border-color: rgba(147, 51, 234, 0.22); }\n\n/* iOS 风格滑动拨片开关 */\n.mkw-switch {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  width: 38px;\n  height: 22px;\n  border-radius: 999px;\n  border: none;\n  padding: 2px;\n  cursor: pointer;\n  background: rgba(148, 163, 184, 0.38);\n  transition: background 0.2s ease, box-shadow 0.2s ease;\n  flex-shrink: 0;\n}\n.mkw-switch.is-on {\n  background: linear-gradient(135deg, #10b981, #059669);\n  box-shadow: 0 2px 6px rgba(16, 185, 129, 0.35);\n}\n.mkw-switch-thumb {\n  width: 18px;\n  height: 18px;\n  border-radius: 50%;\n  background: #ffffff;\n  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);\n  transform: translateX(0);\n  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);\n}\n.mkw-switch.is-on .mkw-switch-thumb {\n  transform: translateX(16px);\n}\n\n/* 质感细线 SVG 图标组 */\n.mkw-ico-group {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n}\n.mkw-ico-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 26px;\n  height: 26px;\n  border-radius: 7px;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-soft, #eef0f6);\n  color: var(--tr-tx, #141824);\n  cursor: pointer;\n  padding: 0;\n  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;\n}\n.mkw-ico-btn:hover:not(:disabled) {\n  background: var(--tr-card, #ffffff);\n  border-color: rgba(40, 84, 70, 0.45);\n  color: var(--tr-accent, #285446);\n}\n.mkw-ico-btn:active:not(:disabled) { transform: scale(0.94); }\n.mkw-ico-btn:disabled { opacity: 0.35; cursor: not-allowed; }\n.mkw-ico-btn.is-danger:hover:not(:disabled) {\n  border-color: rgba(220, 38, 38, 0.45);\n  color: #dc2626;\n}\n\n/* 质感主按钮与分段器 */\n.mkw-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 4px;\n  border-radius: 9px;\n  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);\n  transition: all 0.15s ease;\n}\n.mkw-btn:active:not(:disabled) { transform: scale(0.97); }\n.mkw-btn-primary {\n  background: var(--tr-accent, #285446);\n  border-color: var(--tr-accent, #285446);\n  color: var(--tr-accent-tx, #F5FAF8);\n  box-shadow: 0 3px 10px rgba(40, 84, 70, 0.24);\n}\n.mkw-seg-group {\n  display: inline-flex;\n  padding: 2px;\n  border-radius: 9px;\n  background: var(--tr-soft, #eef0f6);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  gap: 2px;\n}\n.mkw-seg-btn {\n  padding: 4px 10px;\n  border-radius: 7px;\n  border: none;\n  background: transparent;\n  color: var(--tr-muted, #646c80);\n  font-size: 11.5px;\n  font-weight: 600;\n  cursor: pointer;\n  transition: all 0.15s ease;\n}\n.mkw-seg-btn.is-active {\n  background: var(--tr-card, #ffffff);\n  color: var(--tr-tx, #141824);\n  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);\n}\n\n/* 紧凑三段式弹窗（固定头尾，绝不顶穿屏幕） */\n.mkw-ve-modal-card.is-compact {\n  max-width: 370px;\n  max-height: 76vh;\n  padding: 0;\n  display: flex;\n  flex-direction: column;\n  overflow: hidden;\n  border-radius: 14px;\n}\n.mkw-modal-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 12px 14px;\n  border-bottom: 1px solid var(--tr-bd, #dfe3ee);\n  flex-shrink: 0;\n}\n.mkw-modal-body {\n  padding: 12px 14px;\n  overflow-y: auto;\n  flex: 1 1 auto;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n.mkw-modal-foot {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n  padding: 10px 14px;\n  border-top: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-soft, #eef0f6);\n  flex-shrink: 0;\n}\n\n/* ===== 1.2.1 全高自动诊断对话框与原地下拉设置样式 ===== */\n.mkw-mod-diag {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  flex: 1 1 0%;\n  min-height: 0;\n  height: 100%;\n}\n#mkw_diag_body {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 0%;\n  min-height: 0;\n  overflow-y: auto;\n}\n.mkw-ad-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  flex: 1 1 0%;\n  min-height: 0;\n  height: 100%;\n}\n.mkw-ad-cfg-card {\n  flex-shrink: 0;\n  border-radius: 12px;\n  background: var(--tr-card, #ffffff);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);\n  overflow: hidden;\n}\n.mkw-ad-cfg-bar {\n  display: flex;\n  align-items: center;\n  justify-content: flex-start;\n  gap: 8px;\n  padding: 6px 10px;\n}\n.mkw-ad-cfg-head {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 2px;\n  cursor: pointer;\n  font-size: 12.5px;\n  font-weight: 700;\n  color: var(--tr-tx, #141824);\n  background: transparent;\n  border: none;\n  text-align: left;\n}\n.mkw-ad-cfg-body {\n  padding: 6px 12px 10px;\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n  max-height: 46vh;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  overscroll-behavior: contain;\n  border-top: 1px solid var(--tr-bd, #dfe3ee);\n}\n.mkw-ad-row {\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  font-size: 12px;\n  color: var(--tr-tx, #141824);\n}\n.mkw-ad-subdrawer {\n  flex-shrink: 0;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 9px;\n  background: var(--tr-soft, #eef0f6);\n  overflow: hidden;\n}\n.mkw-ad-subhead {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 6px 9px;\n  font-size: 11.5px;\n  font-weight: 700;\n  color: var(--tr-tx, #141824);\n  background: transparent;\n  border: none;\n  cursor: pointer;\n  text-align: left;\n}\n.mkw-ad-subbody {\n  padding: 6px 9px 8px;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  border-top: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-card, #ffffff);\n}\n.mkw-ad-wb-list {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  max-height: 200px;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  overscroll-behavior: contain;\n}\n.mkw-ad-wb-book {\n  flex-shrink: 0;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 8px;\n  overflow: hidden;\n  background: var(--tr-soft, #eef0f6);\n}\n.mkw-ad-wb-book-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 5px 8px;\n}\n.mkw-ad-wb-book-btn {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  background: transparent;\n  border: none;\n  color: var(--tr-tx, #141824);\n  font-size: 11.5px;\n  font-weight: 600;\n  cursor: pointer;\n  padding: 0;\n  text-align: left;\n}\n.mkw-ad-wb-book-btn span:first-child {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.mkw-ad-wb-entries {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  padding: 6px 8px 8px;\n  background: var(--tr-card, #ffffff);\n  border-top: 1px solid var(--tr-bd, #dfe3ee);\n  max-height: 160px;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  overscroll-behavior: contain;\n}\n.mkw-ad-wb-entry {\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 30px;\n  font-size: 12px;\n  color: var(--tr-tx, #141824);\n  cursor: pointer;\n  padding: 3px 2px;\n}\n.mkw-ad-wb-book-chk,\n.mkw-ad-wb-entry-chk {\n  width: 16px;\n  height: 16px;\n  flex-shrink: 0;\n  accent-color: var(--tr-accent, #285446);\n  cursor: pointer;\n}\n.mkw-ad-chat {\n  flex: 1 1 0%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  overflow-y: auto;\n  -webkit-overflow-scrolling: touch;\n  padding: 4px 2px;\n}\n.mkw-ad-empty-fill {\n  flex: 1 1 0%;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  text-align: center;\n  padding: 20px 14px;\n  color: var(--tr-muted, #646c80);\n}\n.mkw-ad-msg-user {\n  align-self: flex-end;\n  max-width: 86%;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-end;\n  gap: 3px;\n}\n.mkw-ad-bubble-user {\n  padding: 8px 11px;\n  border-radius: 12px 12px 3px 12px;\n  background: var(--tr-soft, #eef0f6);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  color: var(--tr-tx, #141824);\n  font-size: 12.5px;\n  line-height: 1.45;\n  word-break: break-word;\n}\n.mkw-ad-msg-ai {\n  align-self: flex-start;\n  width: 94%;\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n.mkw-ad-card {\n  padding: 10px 11px;\n  border-radius: 12px;\n  background: var(--tr-card, #ffffff);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n.mkw-ad-track {\n  padding: 7px 9px;\n  border-radius: 9px;\n  font-size: 12px;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-soft, #eef0f6);\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n.mkw-ad-track.is-ok {\n  background: rgba(16, 185, 129, 0.09);\n  border-color: rgba(16, 185, 129, 0.32);\n}\n.mkw-ad-time {\n  font-size: 10.5px;\n  color: var(--tr-muted, #646c80);\n}\n.mkw-ad-input-bar {\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 5px 7px;\n  border-radius: 999px;\n  background: var(--tr-card, #ffffff);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);\n}\n.mkw-ad-quick-btn {\n  flex-shrink: 0;\n  border-radius: 999px !important;\n  padding: 5px 10px !important;\n  font-size: 11.5px !important;\n  font-weight: 700 !important;\n}\n.mkw-ad-input-bar input {\n  flex: 1;\n  min-width: 0;\n  border: none;\n  background: transparent;\n  color: var(--tr-tx, #141824);\n  font-size: 12.5px;\n  outline: none;\n  padding: 4px 6px;\n}\n.mkw-ad-wb-book-stat {\n  white-space: nowrap;\n  flex-shrink: 0;\n}\n\n/* 1.2.4 开关问号说明与全正文渲染样式 */\n.mkw-ad-row-wrap {\n  flex-shrink: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n.mkw-ad-row-lbl {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n.mkw-ad-help-btn {\n  width: 16px;\n  height: 16px;\n  border-radius: 50%;\n  border: 1px solid var(--tr-bd, #cfd5e4);\n  background: var(--tr-soft, #eef0f6);\n  color: var(--tr-muted, #646c80);\n  font-size: 10.5px;\n  font-weight: 700;\n  line-height: 1;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex-shrink: 0;\n  padding: 0;\n}\n.mkw-ad-help-btn.is-open {\n  background: var(--tr-accent, #285446);\n  border-color: var(--tr-accent, #285446);\n  color: #ffffff;\n}\n.mkw-ad-help-tip {\n  font-size: 11px;\n  line-height: 1.45;\n  color: var(--tr-muted, #646c80);\n  background: var(--tr-soft, #eef0f6);\n  border-left: 2.5px solid var(--tr-accent, #285446);\n  border-radius: 6px;\n  padding: 5px 8px;\n}\n.mkw-ad-prose {\n  font-size: 12px;\n  line-height: 1.55;\n  color: var(--tr-tx, #141824);\n  white-space: pre-wrap;\n  word-break: break-word;\n  background: var(--tr-soft, #eef0f6);\n  border-radius: 8px;\n  padding: 7px 9px;\n}\n.mkw-ad-details {\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  border-radius: 8px;\n  padding: 4px 8px;\n  background: var(--tr-soft, #eef0f6);\n  font-size: 11px;\n}\n.mkw-ad-details summary {\n  cursor: pointer;\n  font-weight: 600;\n  color: var(--tr-muted, #646c80);\n  user-select: none;\n}\n.mkw-ad-detail-pre {\n  margin: 6px 0 2px;\n  white-space: pre-wrap;\n  word-break: break-word;\n  font-size: 11px;\n  line-height: 1.45;\n  max-height: 180px;\n  overflow-y: auto;\n  color: var(--tr-tx, #141824);\n}\n\n/* 1.2.5 双端适配（手机 + 桌面）与防挤压操作栏样式 */\n.mkw-ad-track-row {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 8px;\n}\n.mkw-ad-track-txt {\n  flex: 1 1 auto;\n  min-width: 0;\n  line-height: 1.5;\n  word-break: break-word;\n}\n.mkw-ad-track-act {\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n}\n.mkw-ad-act-btn {\n  white-space: nowrap !important;\n  flex-shrink: 0 !important;\n  padding: 3px 10px !important;\n  font-size: 11px !important;\n  line-height: 1.35 !important;\n  border-radius: 999px !important;\n}\n.mkw-ad-foot-ops {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n.mkw-ad-ops-grp,\n.mkw-ad-meta-row {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  flex-wrap: wrap;\n}\n.mkw-ad-mini-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  padding: 2px 7px;\n  border-radius: 999px;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-soft, #eef0f6);\n  color: var(--tr-tx, #141824);\n  font-size: 11px;\n  line-height: 1.35;\n  white-space: nowrap;\n  cursor: pointer;\n}\n.mkw-ad-mini-btn:hover {\n  border-color: var(--tr-accent, #285446);\n}\n@media (max-width: 600px) {\n  .mkw-ad-track-row {\n    flex-direction: column;\n    gap: 6px;\n  }\n  .mkw-ad-track-act {\n    width: 100%;\n    justify-content: flex-end;\n  }\n  .mkw-ad-msg-ai {\n    width: 100%;\n  }\n  .mkw-ad-msg-user {\n    max-width: 90%;\n  }\n  .mkw-ad-cfg-body {\n    max-height: 44vh;\n  }\n}\n@media (min-width: 768px) {\n  .mkw-ad-msg-ai {\n    max-width: 86%;\n  }\n  .mkw-ad-msg-user {\n    max-width: 72%;\n  }\n  .mkw-ad-cfg-body {\n    max-height: 52vh;\n  }\n  .mkw-ad-wb-list {\n    max-height: 240px;\n  }\n}\n\n/* 1.2.6 后台自动诊断灵动悬浮胶囊（非阻塞 + 长按拖动 + 多态渐变） */\n.mkw-ad-track.is-err {\n  background: rgba(220, 38, 38, 0.08);\n  border-color: rgba(220, 38, 38, 0.3);\n}\n@keyframes mkwAdPillSpin {\n  to { transform: rotate(360deg); }\n}\n@keyframes mkwAdPillPulse {\n  0%, 100% { transform: scale(0.85); opacity: 0.7; }\n  50% { transform: scale(1.15); opacity: 1; }\n}\n.mkw-ad-pill {\n  position: fixed;\n  top: 54px;\n  left: 50%;\n  z-index: 2147483630;\n  display: inline-flex;\n  align-items: center;\n  gap: 0;\n  height: 31px;\n  max-width: calc(100vw - 16px);\n  padding: 0 5px 0 11px;\n  border-radius: 999px;\n  background: rgba(20, 28, 25, 0.94);\n  /* 网页版酒馆去全屏模糊以提升流畅度 */\n  border: 1px solid rgba(255, 255, 255, 0.16);\n  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28), 0 1px 3px rgba(0, 0, 0, 0.16);\n  color: #f8fafc;\n  font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"PingFang SC\", \"Microsoft YaHei\", sans-serif;\n  font-size: 12px;\n  font-weight: 600;\n  line-height: 1;\n  user-select: none;\n  -webkit-user-select: none;\n  touch-action: none;\n  opacity: 1;\n  transform: scale(1);\n  transition: opacity 0.22s ease, transform 0.18s ease, background-color 0.22s ease, border-color 0.22s ease, box-shadow 0.2s ease;\n}\n.mkw-ad-pill.is-hidden {\n  opacity: 0;\n  pointer-events: none;\n  transform: scale(0.92);\n}\n.mkw-ad-pill.is-dragging {\n  transform: scale(1.06);\n  border-color: rgba(201, 169, 110, 0.85);\n  box-shadow: 0 10px 28px rgba(40, 84, 70, 0.36), 0 0 0 2px rgba(201, 169, 110, 0.32);\n  cursor: grabbing;\n}\n.mkw-ad-pill.is-success {\n  background: rgba(5, 150, 105, 0.92);\n  border-color: rgba(167, 243, 208, 0.38);\n  padding-right: 12px;\n}\n.mkw-ad-pill.is-cancelled {\n  background: rgba(71, 85, 105, 0.92);\n  border-color: rgba(226, 232, 240, 0.26);\n  padding-right: 12px;\n}\n.mkw-ad-pill.is-error {\n  background: rgba(220, 38, 38, 0.92);\n  border-color: rgba(254, 202, 202, 0.38);\n  padding-right: 12px;\n}\n.mkw-ad-pill-main {\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  height: 100%;\n  cursor: grab;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n.mkw-ad-pill.is-dragging .mkw-ad-pill-main {\n  cursor: grabbing;\n}\n.mkw-ad-pill-ico {\n  width: 13px;\n  height: 13px;\n  flex-shrink: 0;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 11px;\n  font-weight: 800;\n}\n.mkw-ad-pill.is-countdown .mkw-ad-pill-ico {\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  background: #C9A96E;\n  box-shadow: 0 0 8px rgba(201, 169, 110, 0.85);\n  animation: mkwAdPillPulse 1s ease-in-out infinite;\n}\n.mkw-ad-pill.is-running .mkw-ad-pill-ico {\n  width: 12px;\n  height: 12px;\n  border-radius: 50%;\n  border: 2px solid rgba(255, 255, 255, 0.22);\n  border-top-color: #C9A96E;\n  animation: mkwAdPillSpin 0.8s linear infinite;\n}\n.mkw-ad-pill-txt {\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  letter-spacing: 0.2px;\n}\n.mkw-ad-pill-sep {\n  width: 1px;\n  height: 13px;\n  background: rgba(255, 255, 255, 0.2);\n  margin: 0 3px 0 8px;\n  flex-shrink: 0;\n}\n.mkw-ad-pill-x {\n  width: 24px;\n  height: 24px;\n  border: none;\n  border-radius: 999px;\n  background: transparent;\n  color: rgba(248, 250, 252, 0.82);\n  font-size: 11.5px;\n  font-weight: 700;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  padding: 0;\n  flex-shrink: 0;\n  transition: background-color 0.15s ease, color 0.15s ease;\n}\n.mkw-ad-pill-x:hover,\n.mkw-ad-pill-x:active {\n  background: rgba(255, 255, 255, 0.16);\n  color: #ffffff;\n}\n\n/* 1.2.8 总开关与接管提醒条样式 */\n.mkw-ad-master-box {\n  flex-shrink: 0;\n  padding: 7px 9px;\n  border-radius: 9px;\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  background: var(--tr-soft, #eef0f6);\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n.mkw-ad-master-box.is-on {\n  border-color: var(--tr-accent, #285446);\n  background: var(--tr-accent-soft, #E3EFEA);\n}\n.mkw-ad-master-tip {\n  font-size: 11px;\n  line-height: 1.45;\n  color: var(--tr-warn, #b45309);\n  background: rgba(245, 158, 11, 0.12);\n  border-left: 2.5px solid #f59e0b;\n  border-radius: 6px;\n  padding: 5px 8px;\n}\n\n/* 1.2.9 自动诊断全宽自适应多行输入盒（手机/桌面双端适配） */\n.mkw-ad-input-box {\n  flex-shrink: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 8px 10px 7px;\n  border-radius: 14px;\n  background: var(--tr-card, #ffffff);\n  border: 1px solid var(--tr-bd, #dfe3ee);\n  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);\n  transition: border-color 0.15s ease, box-shadow 0.15s ease;\n}\n.mkw-ad-input-box:focus-within {\n  border-color: var(--tr-accent, #285446);\n  box-shadow: 0 2px 12px rgba(40, 84, 70, 0.12);\n}\n.mkw-ad-textarea {\n  width: 100%;\n  min-height: 36px;\n  max-height: 116px;\n  border: none;\n  background: transparent;\n  color: var(--tr-tx, #141824);\n  font-family: inherit;\n  font-size: 13px;\n  line-height: 1.5;\n  outline: none;\n  resize: none;\n  overflow-y: auto;\n  padding: 2px 2px;\n  box-sizing: border-box;\n  word-break: break-word;\n}\n.mkw-ad-input-actions {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n.mkw-ad-send-btn {\n  border-radius: 999px !important;\n  padding: 5px 12px !important;\n  font-size: 11.5px !important;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  white-space: nowrap;\n}\n@media (max-width: 600px) {\n  .mkw-ad-input-box {\n    padding: 7px 9px 6px;\n    border-radius: 12px;\n  }\n  .mkw-ad-textarea {\n    font-size: 13.5px;\n    max-height: 104px;\n  }\n}\n@media (min-width: 768px) {\n  .mkw-ad-textarea {\n    font-size: 13px;\n    max-height: 128px;\n  }\n}\n\n.mkw-ad-mem-notice{text-align:center;font-size:11px;color:var(--tr-mut,#64748b);padding:2px 8px;opacity:.85;user-select:none;}\n\n/* v1.4.25 mobile perf */\n@media (max-width: 768px) {\n  .mkw-ad-float-pill {\n    backdrop-filter: none !important;\n    -webkit-backdrop-filter: none !important;\n  }\n}\n\n/* ===== v1.6.6 质检区松烟暗金高定气泡、背景底纹与双端适配 ===== */\n.mkw-ad-chat {\n  background-color: var(--tr-chat-bg, #EAEFE9);\n  background-image: var(--tr-chat-pattern, none);\n  border: 1px solid var(--tr-bd-soft, var(--tr-bd, #D7E0D9));\n  border-radius: 13px;\n  padding: 12px 10px;\n}\n.mkw-ad-bubble-user {\n  padding: 9px 13px;\n  border-radius: 15px 15px 4px 15px;\n  background: var(--tr-user-bg, #285446);\n  border: 1px solid var(--tr-user-bd, #21473B);\n  color: var(--tr-user-tx, #F4FAF7);\n  box-shadow: var(--tr-user-shadow, 0 4px 12px rgba(40, 84, 70, 0.18));\n  font-size: 13px;\n  line-height: 1.55;\n}\n.mkw-ad-card {\n  padding: 11px 13px;\n  border-radius: 4px 15px 15px 15px;\n  background: var(--tr-ai-bg, var(--tr-card, #FCFDFB));\n  border: 1px solid var(--tr-ai-bd, var(--tr-bd, #D8E2DA));\n  border-left: 3px solid var(--tr-ai-bar, #B28C52);\n  color: var(--tr-ai-tx, var(--tr-tx, #1F2D28));\n  box-shadow: var(--tr-ai-shadow, 0 2px 9px rgba(24, 44, 36, 0.05));\n}\n.mkw-ad-prose {\n  background: var(--tr-soft, #E8EEE9);\n  border: 1px solid var(--tr-bd-soft, transparent);\n  border-radius: 10px;\n  padding: 9px 11px;\n  font-size: 12.5px;\n  line-height: 1.6;\n}\n.mkw-ad-track.is-ok {\n  background: var(--tr-ok-bg, #E7F3EC);\n  border-color: var(--tr-ok-bd, #C1DFCE);\n  color: var(--tr-ok, #20573E);\n}\n.mkw-ad-input-box {\n  background: var(--tr-hd, var(--tr-card, #FAFBF9));\n  border: 1px solid var(--tr-bd, #D7E0D9);\n  border-radius: 14px;\n}\n.mkw-ad-pill {\n  top: max(54px, calc(12px + env(safe-area-inset-top, 0px)));\n}\n@media (min-width: 768px) {\n  .mkw-ad-chat {\n    padding: 16px 18px;\n    gap: 12px;\n  }\n}\n\n/* v1.6.7 质检顶栏按钮收窄缩小 + 修复暗色模式下酒馆原生 textarea 强制白底 */\n.mkw-diag-head {\n  padding-bottom: 6px;\n}\n.mkw-diag-subtabs {\n  gap: 5px;\n}\n.mkw-diag-subtab {\n  padding: 3px 9px;\n  font-size: 11.5px;\n  line-height: 1.3;\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n}\n.mkw-subtab-arrow {\n  font-size: 10px;\n  opacity: 0.85;\n}\n.mkw-ad-cfg-bar {\n  gap: 6px;\n  padding: 5px 9px;\n}\n#trtp_wn_modal .mkw-ad-textarea {\n  background: transparent !important;\n  background-color: transparent !important;\n  color: var(--tr-tx) !important;\n  border: none !important;\n  box-shadow: none !important;\n}\n#trtp_wn_modal .mkw-ad-textarea::placeholder {\n  color: var(--tr-muted) !important;\n  opacity: 0.82;\n}\n\n\n/* v1.8.0 质检气泡外挂极简纯文字操作栏 */\n.mkw-ad-msg-ai {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n.mkw-ad-foot-ops {\n  padding: 0 3px;\n}\n.mkw-ad-meta-row {\n  justify-content: flex-end;\n  padding: 0 3px;\n}\n.mkw-ad-mini-btn {\n  padding: 1px 6px !important;\n  font-size: 10px !important;\n  line-height: 1.35 !important;\n  border-radius: 5px !important;\n  border: 1px solid var(--tr-bd-soft, var(--tr-bd, #dfe3ee)) !important;\n  background: transparent !important;\n  color: var(--tr-muted, #6b7280) !important;\n  font-weight: 500 !important;\n  min-height: 0 !important;\n  height: auto !important;\n  box-shadow: none !important;\n}\n.mkw-ad-mini-btn:hover {\n  color: var(--tr-accent, #285446) !important;\n  border-color: var(--tr-accent, #285446) !important;\n  background: var(--tr-soft, #eef0f6) !important;\n}";
 
   function injectInlineStyle() {
     try {
@@ -46,8 +46,8 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_NAME = '幕后工坊1.9.10';
-const EXT_VERSION = '1.9.10';
+const EXT_NAME = '幕后工坊1.9.11';
+const EXT_VERSION = '1.9.11';
 const STORAGE_KEY = 'st_tongren_taopi_cfg_v1';
 const SNAPSHOT_DB_NAME = 'ST_Tongren_Taopi_DB_v1';
 const SNAPSHOT_DB_VER = 3;
@@ -1167,22 +1167,19 @@ async function hasExternalKbFast() {
 
 async function saveExternalKB(kbObj) {
   const db = await openLocalDB();
-  try {
-    saveExternalKbMetaFast(kbObj);
-    // 若为云端分片库（带 shardMap），落盘时只存 shardMap 不重复存顶层 items，节省约 50% 磁盘占用
-    const toStore = { key: 'main_kb', ...kbObj };
-    if (toStore.shardMap && typeof toStore.shardMap === 'object' && Object.keys(toStore.shardMap).length > 0) {
-      delete toStore.items;
-    }
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction('external_kb', 'readwrite');
-      tx.objectStore('external_kb').put(toStore);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
-    });
-  } finally {
+  // 若为云端分片库（带 shardMap），落盘时只存 shardMap 不重复存顶层 items，节省约 50% 磁盘占用
+  const toStore = { key: 'main_kb', ...kbObj };
+  if (toStore.shardMap && typeof toStore.shardMap === 'object' && Object.keys(toStore.shardMap).length > 0) {
+    delete toStore.items;
   }
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction('external_kb', 'readwrite');
+    tx.objectStore('external_kb').put(toStore);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+  });
+  saveExternalKbMetaFast(kbObj);
 }
 
 let _loadExternalKbPromise = null;
@@ -2244,6 +2241,7 @@ async function clearPersonaMemoriesHard(targetPid = 'all') {
   if (isSingle) {
     delete PERSONA_MEM_CACHE[targetPid];
     delete PERSONA_LONG_CACHE[targetPid];
+    _hydratedPersonaIds.delete(targetPid);
   } else {
     for (const k of Object.keys(PERSONA_MEM_CACHE)) {
       pids.add(k);
@@ -2253,6 +2251,9 @@ async function clearPersonaMemoriesHard(targetPid = 'all') {
       pids.add(k);
       delete PERSONA_LONG_CACHE[k];
     }
+    _hydratedPersonaIds.clear();
+    _personaMemHydratedOnce = false;
+    cancelIdlePersonaHydration();
   }
   try {
     const ls = getTopWin().localStorage;
@@ -2295,11 +2296,13 @@ async function clearPersonaMemoriesHard(targetPid = 'all') {
   } catch {}
   try {
     if (typeof MKW_Personas !== 'undefined') {
-      if (isSingle && typeof MKW_Personas.clearBondForPersona === 'function') {
-        MKW_Personas.clearBondForPersona(targetPid);
-      } else if (!isSingle && typeof MKW_Personas.clearAllBonds === 'function') {
-        MKW_Personas.clearAllBonds();
+      if (isSingle) {
+        if (typeof MKW_Personas.clearBondForPersona === 'function') MKW_Personas.clearBondForPersona(targetPid);
+        if (typeof MKW_Personas.clearLastTurnSig === 'function') MKW_Personas.clearLastTurnSig(targetPid);
+      } else {
+        if (typeof MKW_Personas.clearAllBonds === 'function') MKW_Personas.clearAllBonds();
         if (typeof MKW_Personas.clearPantryAndDiary === 'function') MKW_Personas.clearPantryAndDiary();
+        if (typeof MKW_Personas.clearLastTurnSig === 'function') MKW_Personas.clearLastTurnSig('all');
       }
     }
   } catch {}
@@ -4190,6 +4193,15 @@ const MKW_Personas = (() => {
 
   const _lastTurnSig = Object.create(null);
 
+  function clearLastTurnSig(pid = '') {
+    const id = String(pid || '').trim();
+    if (id && id !== 'all') {
+      delete _lastTurnSig[id];
+    } else {
+      for (const k of Object.keys(_lastTurnSig)) delete _lastTurnSig[k];
+    }
+  }
+
   function recordPersonaInteraction(personaId, { isWork = false, ts = Date.now(), userText = '', isRetry = false } = {}) {
     if (!isEnabled()) return null;
     const pid = String(personaId || '').trim();
@@ -5338,6 +5350,7 @@ const MKW_Personas = (() => {
   function clearBondForPersona(pid) {
     const id = String(pid || '').trim();
     if (!id || id === 'tool') return;
+    delete _lastTurnSig[id];
     const map = loadBondsMap();
     if (map[id]) delete map[id];
     if (Object.keys(map).length === 0) {
@@ -5348,8 +5361,13 @@ const MKW_Personas = (() => {
   }
 
   function clearAllBonds() {
+    if (_bondsHydrateTimer !== null) {
+      try { clearTimeout(_bondsHydrateTimer); } catch {}
+      _bondsHydrateTimer = null;
+    }
     memBonds = {};
     bondsHydrated = true;
+    clearLastTurnSig('all');
     try {
       const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
       topWin.localStorage?.removeItem(BONDS_STORAGE_KEY);
@@ -5416,6 +5434,7 @@ const MKW_Personas = (() => {
     setBondRecord,
     clearBondForPersona,
     clearAllBonds,
+    clearLastTurnSig,
     dispose: () => {
       if (_bondsHydrateTimer) { clearTimeout(_bondsHydrateTimer); _bondsHydrateTimer = null; }
     },
@@ -5802,8 +5821,17 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
                 }
               }
               if (idx === null) idx = allocNextTcIdx();
-            } else if (!tc?.function?.name && lastTcIdx !== null && tcMap.has(lastTcIdx)) {
-              idx = lastTcIdx;
+            } else if (lastTcIdx !== null && tcMap.has(lastTcIdx)) {
+              const lastCur = tcMap.get(lastTcIdx);
+              const incomingName = tc?.function?.name ? String(tc.function.name) : '';
+              const isNewCallWithoutId = Boolean(
+                incomingName
+                && lastCur.function.name
+                && incomingName !== lastCur.function.name
+                && !incomingName.startsWith(lastCur.function.name)
+                && (tc?.type === 'function' || lastCur.function.arguments.length > 0)
+              );
+              idx = isNewCallWithoutId ? allocNextTcIdx() : lastTcIdx;
             } else {
               idx = allocNextTcIdx();
             }
@@ -7853,6 +7881,7 @@ async function migrateSingleBookToGlobal() {
   const normMig = normalizeGlobalTaopiBookLayout(globalData);
   if (migrated > 0 || normMig.changed) {
     await saveWorldbookData(GLOBAL_TAOPI_BOOK, globalData, false);
+    invalidateGlobalTaopiSyncCache();
   }
   await syncGlobalTaopiBookActivation();
   await autoEnableWorldbookInHost(GLOBAL_TAOPI_BOOK).catch(() => {});
@@ -7901,6 +7930,7 @@ async function migrateLegacyGlobalTaopiBook(legacyBookName = '') {
   const normRes = normalizeGlobalTaopiBookLayout(newData);
   if (migrated > 0 || normRes.changed) {
     await saveWorldbookData(GLOBAL_TAOPI_BOOK, newData, false);
+    invalidateGlobalTaopiSyncCache();
   }
   await syncGlobalTaopiBookActivation().catch(() => {});
   await autoEnableWorldbookInHost(GLOBAL_TAOPI_BOOK).catch(() => {});
@@ -7967,6 +7997,7 @@ async function adoptGlobalCardGroup(oldCardTag) {
     };
     await saveRollbackSnapshot(snapshot);
     await saveWorldbookData(GLOBAL_TAOPI_BOOK, globalData, false);
+    invalidateGlobalTaopiSyncCache();
     await syncGlobalTaopiBookActivation();
     await autoEnableWorldbookInHost(GLOBAL_TAOPI_BOOK).catch(() => {});
     await refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], true).catch(() => {});
@@ -7996,8 +8027,15 @@ const WB_CACHE_TTL_MS = 1500;
 function invalidateWorldbookCache(bookName = '') {
   _wbNamesCache = null;
   _wbNamesCacheTs = 0;
-  if (bookName) _wbDataCache.delete(String(bookName).trim());
-  else _wbDataCache.clear();
+  if (bookName) {
+    const clean = sanitizeBookName(bookName);
+    _wbDataCache.delete(String(bookName).trim());
+    if (clean) _wbDataCache.delete(clean);
+    if (clean === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
+  } else {
+    _wbDataCache.clear();
+    invalidateGlobalTaopiSyncCache();
+  }
 }
 
 async function listWorldbookNames(force = false) {
@@ -8545,6 +8583,7 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
   const touched = [];
   for (const [bName, st] of bookStates.entries()) {
     await saveWorldbookData(bName, st.data, !st.existed);
+    if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
     touched.push(bName);
   }
   await refreshHostWorldbookUI(touched, true);
@@ -8560,6 +8599,7 @@ async function restoreBooksFromPlainMap(booksDataMap) {
   for (const [bName, data] of Object.entries(booksDataMap || {})) {
     if (data && typeof data === 'object') {
       await saveWorldbookData(bName, data, false);
+      if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
       restored.push(bName);
     }
   }
@@ -8586,12 +8626,14 @@ async function rollbackSnapshot(snapshot) {
         curData.entries[String(uid)] = JSON.parse(JSON.stringify(origEntry));
       }
       await saveWorldbookData(bName, curData, false);
+      if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
       restored.push(bName);
     }
   } else {
     for (const [bName, info] of Object.entries(snapshot.books)) {
       if (info && info.data) {
         await saveWorldbookData(bName, info.data, false);
+        if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
         restored.push(bName);
       }
     }
@@ -9718,6 +9760,31 @@ async function applyCardOperations(cardOps) {
 /**
  * 专家模式「🩺 一键排雷诊断」（严格只读扫描全局正则 + 当前角色卡局部正则/脚本/变量 + 最近2楼原始输出，绝不修改全局配置）
  */
+function hasUnclosedThinkTag(text) {
+  const lower = String(text || '').toLowerCase();
+  if (!lower.includes('<think') && !lower.includes('<thought')) return false;
+  const tags = ['think', 'thinking', 'thought'];
+  for (const tag of tags) {
+    const openNeedle = `<${tag}`;
+    const closeNeedle = `</${tag}>`;
+    const lastClose = lower.lastIndexOf(closeNeedle);
+    let pos = lastClose >= 0 ? lastClose + closeNeedle.length : 0;
+    while (pos < lower.length) {
+      const idx = lower.indexOf(openNeedle, pos);
+      if (idx === -1) break;
+      const afterIdx = idx + openNeedle.length;
+      const nextCh = lower[afterIdx];
+      if (nextCh && !/[a-z0-9_]/.test(nextCh)) {
+        const gt = lower.indexOf('>', afterIdx);
+        if (gt !== -1) return true;
+        break;
+      }
+      pos = afterIdx;
+    }
+  }
+  return false;
+}
+
 async function runReadOnlyCardDiagnosis() {
   const ctx = getSTContext();
   const info = inspectCurrentCharacterCard();
@@ -9743,7 +9810,7 @@ async function runReadOnlyCardDiagnosis() {
     lines.push('（当前暂无 AI 对话楼层）');
   } else {
     for (const r of recentAi) {
-      const hasUnclosedThink = /<(think|thinking|thought)\b[^>]*>(?![\s\S]*<\/\1>)/i.test(r.raw);
+      const hasUnclosedThink = hasUnclosedThinkTag(r.raw);
       const hasRawHtml = /<(div|style|script|details|table|UpdateVariable|status)\b/i.test(r.raw);
       lines.push(`[第${r.floor}楼] 字数:${r.raw.length} | 未闭合思考块:${hasUnclosedThink ? '是⚠️' : '否'} | 含状态栏/HTML标签:${hasRawHtml ? '是' : '否'}`);
       lines.push(r.raw.slice(0, 1800) + (r.raw.length > 1800 ? '\n...(后略)' : ''));
@@ -11976,7 +12043,7 @@ const MKW_PresetTools = (() => {
     const out = {};
     const keys = Object.keys(val).slice(0, 60);
     for (const k of keys) {
-      if (/key|token|secret|password|passwd|auth|cookie|credential|webhook|bearer|private/i.test(k)) {
+      if (/key|token|secret|password|passwd|auth(?!or(?!iz))|cookie|credential|webhook|bearer|private/i.test(k)) {
         out[k] = '[REDACTED]';
       } else {
         out[k] = sanitizeSensitiveObj(val[k], depth + 1);
@@ -12495,7 +12562,11 @@ const MKW_PresetTools = (() => {
           resultText: JSON.stringify({
             validCount: validOps.length,
             blockedCount: blockedOps.length,
-            blockedDetails: blockedOps.map((b) => ({ action: b.op?.action, identifier: b.op?.identifier, reason: b.reason })),
+            blockedDetails: blockedOps.map((b) => ({
+              action: b?.action ?? b?.op?.action,
+              id: b?.id ?? b?.identifier ?? b?.op?.id ?? b?.op?.identifier,
+              reason: b?._blockReason ?? b?.reason,
+            })),
             appliedCount: sim?.appliedCount ?? validOps.length,
             resultingEntryCount: Array.isArray(sim?.entries) ? sim.entries.length : curEntries.length,
           }, null, 2),
@@ -13601,12 +13672,22 @@ async function importExternalKbFile(file) {
       const ctag = String(e.ctag || e.tag || '').trim().toLowerCase();
       const wtag = String(e.wtag || e.work || '').trim();
       const keys = Array.isArray(e.keys) ? e.keys.map(String) : [];
+      const content = String(e.content || '');
       if (!name && !ctag) continue;
+      const traits = (typeof e.traits === 'number' && Number.isFinite(e.traits))
+        ? e.traits
+        : extractAtlasTraits(content);
+      const isSkin = e.isSkin !== undefined
+        ? (e.isSkin ? 1 : 0)
+        : (isSkinVariantItem(name, content, []) ? 1 : 0);
       items.push({
         name: name || ctag,
         ctag,
         wtag,
         keys: keys.slice(0, 6),
+        traits,
+        isSkin,
+        posts: Number.isFinite(Number(e.posts)) ? Number(e.posts) : 0,
         search: `${name} ${ctag} ${wtag} ${keys.slice(0, 6).join(' ')}`.toLowerCase(),
       });
     }
@@ -15080,9 +15161,21 @@ function validateCardOperations(cardOps = []) {
     if (action === 'patch' && (!Array.isArray(op.patches) || op.patches.length === 0)) {
       errors.push('action=patch 缺少 patches 数组');
     }
-    if (target === 'regex' && action !== 'delete' && op.findRegex) {
-      const rxErr = testRegexSyntax(op.findRegex);
-      if (rxErr) errors.push(rxErr);
+    if (target === 'regex' && action !== 'delete') {
+      if (op.findRegex) {
+        const rxErr = testRegexSyntax(op.findRegex);
+        if (rxErr) errors.push(rxErr);
+      }
+      if (typeof op.replaceString === 'string' && op.replaceString.trim()) {
+        const danger = checkDangerousCode(op.replaceString);
+        if (danger) errors.push(danger);
+      }
+      if (Array.isArray(op.patches)) {
+        for (const p of op.patches) {
+          const danger = checkDangerousCode(String(p?.replace ?? p?.after ?? ''));
+          if (danger) { errors.push(danger); break; }
+        }
+      }
     }
     if (target === 'script' && action !== 'delete') {
       if (typeof op.content === 'string' && op.content.trim()) {
@@ -15137,9 +15230,21 @@ function validateGlobalOperations(globalOps = [], auth = {}) {
     }
 
     if (target === 'global_regex') {
-      if (action !== 'delete' && op.findRegex) {
-        const rxErr = testRegexSyntax(op.findRegex);
-        if (rxErr) errors.push(rxErr);
+      if (action !== 'delete') {
+        if (op.findRegex) {
+          const rxErr = testRegexSyntax(op.findRegex);
+          if (rxErr) errors.push(rxErr);
+        }
+        if (typeof op.replaceString === 'string' && op.replaceString.trim()) {
+          const danger = checkDangerousCode(op.replaceString);
+          if (danger) errors.push(danger);
+        }
+        if (Array.isArray(op.patches)) {
+          for (const p of op.patches) {
+            const danger = checkDangerousCode(String(p?.replace ?? p?.after ?? ''));
+            if (danger) { errors.push(danger); break; }
+          }
+        }
       }
       if (action !== 'create') {
         errors.push(`安全隔离：已禁止修改或删除已有全局正则「${name || id}」，仅保留只读分析与新建`);
@@ -15192,9 +15297,15 @@ function validateExportFiles(exportFiles = []) {
       const danger = checkDangerousCode(content);
       if (danger) errors.push(danger);
     }
-    if (ftype === 'regex_json' && f.findRegex) {
-      const rxErr = testRegexSyntax(f.findRegex);
-      if (rxErr) errors.push(rxErr);
+    if (ftype === 'regex_json') {
+      if (f.findRegex) {
+        const rxErr = testRegexSyntax(f.findRegex);
+        if (rxErr) errors.push(rxErr);
+      }
+      if (typeof f.replaceString === 'string' && f.replaceString.trim()) {
+        const danger = checkDangerousCode(f.replaceString);
+        if (danger) errors.push(danger);
+      }
     }
     return {
       ...f,
@@ -16473,6 +16584,7 @@ const albState = {
   sheetPhotoId: '',
   charSuggestions: [],
   eventsBound: false,
+  _cfg: null,
 };
 
 function albEsc(s) {
@@ -17159,6 +17271,7 @@ function renderUploadTagPicker(modal, cfg) {
 }
 
 async function renderAlbumTab(modal, cfg, showToast, copyFn) {
+  if (cfg && typeof cfg === 'object') albState._cfg = cfg;
   if (!albState.eventsBound) {
     bindAlbumEvents(modal, cfg, showToast, copyFn);
     albState.eventsBound = true;
@@ -17751,6 +17864,22 @@ async function renderLightboxFrame(modal) {
   if (total === 0 || albState.lightboxIdx < 0) return;
   const photo = albState.filteredPhotos[albState.lightboxIdx];
   if (!photo) return;
+
+  try {
+    const activeCfg = (albState._cfg && typeof albState._cfg === 'object')
+      ? albState._cfg
+      : (typeof loadConfig === 'function' ? loadConfig() : null);
+    if (albState.activeAlbumId && activeCfg && typeof activeCfg === 'object') {
+      activeCfg.albumLastRead = activeCfg.albumLastRead || {};
+      const framePage = Math.floor(albState.lightboxIdx / ALBUM_PAGE_SIZE) + 1;
+      activeCfg.albumLastRead[albState.activeAlbumId] = {
+        photoId: photo.id,
+        page: framePage || albState.page || 1,
+        updatedAt: Date.now(),
+      };
+      if (typeof saveConfig === 'function') saveConfig(activeCfg);
+    }
+  } catch {}
 
   const imgEl = albLbEl(modal, 'tr_alb_lb_img');
   const cntEl = albLbEl(modal, 'tr_alb_lb_counter');
@@ -18402,14 +18531,6 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
       const idx = albState.filteredPhotos.findIndex((x) => x.id === pid);
       if (idx >= 0) {
         albState.lightboxIdx = idx;
-  try {
-    const curP = albState.filteredPhotos?.[idx];
-    if (curP && albState.activeAlbumId && typeof cfg === 'object') {
-      cfg.albumLastRead = cfg.albumLastRead || {};
-      cfg.albumLastRead[albState.activeAlbumId] = { photoId: curP.id, page: albState.page || 1, updatedAt: Date.now() };
-      saveConfig(cfg);
-    }
-  } catch {}
         renderLightboxFrame(modal);
       } else {
         albLbEl(modal, 'tr_alb_lb_mask').classList.remove('open');
@@ -19258,10 +19379,22 @@ const MKW_PresetManager = (function () {
   }
 
   // ===== 缝合篮（跨预设暂存与批量导入） =====
+  function getSafeStorage() {
+    try {
+      const topWin = getTop();
+      if (topWin?.localStorage) return topWin.localStorage;
+    } catch {}
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) return localStorage;
+    } catch {}
+    return null;
+  }
+
   function loadBasket() {
     if (basketCache) return basketCache;
     try {
-      const raw = localStorage.getItem(BASKET_KEY);
+      const ls = getSafeStorage();
+      const raw = ls ? ls.getItem(BASKET_KEY) : null;
       basketCache = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(basketCache)) basketCache = [];
     } catch {
@@ -19272,7 +19405,8 @@ const MKW_PresetManager = (function () {
 
   function persistBasket() {
     try {
-      localStorage.setItem(BASKET_KEY, JSON.stringify(basketCache || []));
+      const ls = getSafeStorage();
+      if (ls) ls.setItem(BASKET_KEY, JSON.stringify(basketCache || []));
     } catch {}
   }
 
@@ -20764,6 +20898,23 @@ const MKW_AutoDiag = (function () {
   const DIAGNOSED_KEYS_STORAGE = 'mkw_auto_diag_done_keys_v1';
   const MAX_DIAGNOSED_KEYS = 80;
 
+  function safeStorageGet(key) {
+    try {
+      return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function safeStorageSet(key, val) {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(key, val);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   const DEFAULT_SETTINGS = {
     masterEnabled: false,
     enableMsgFix: true,
@@ -20783,6 +20934,7 @@ const MKW_AutoDiag = (function () {
   let isCompressingDiagMem = false;
   let loadedKey = '';
   let isBusy = false;
+  let diagReqToken = 0;
   let selfFixUntil = 0;
   let selfFixKey = '';
   let lastAutoFloorSig = '';
@@ -20790,7 +20942,7 @@ const MKW_AutoDiag = (function () {
 
   function loadPersistedDiagnosedKeys() {
     try {
-      const raw = localStorage.getItem(DIAGNOSED_KEYS_STORAGE);
+      const raw = safeStorageGet(DIAGNOSED_KEYS_STORAGE);
       if (!raw) return new Set();
       const arr = JSON.parse(raw);
       if (!Array.isArray(arr)) return new Set();
@@ -20808,9 +20960,7 @@ const MKW_AutoDiag = (function () {
       if (oldest === undefined) break;
       diagnosedFloorKeys.delete(oldest);
     }
-    try {
-      localStorage.setItem(DIAGNOSED_KEYS_STORAGE, JSON.stringify(Array.from(diagnosedFloorKeys)));
-    } catch {}
+    safeStorageSet(DIAGNOSED_KEYS_STORAGE, JSON.stringify(Array.from(diagnosedFloorKeys)));
   }
   let listenerBound = false;
   let onUpdateCb = null;
@@ -20852,7 +21002,7 @@ const MKW_AutoDiag = (function () {
 
   function loadSettings() {
     try {
-      const raw = localStorage.getItem(CFG_KEY);
+      const raw = safeStorageGet(CFG_KEY);
       if (!raw) return { ...DEFAULT_SETTINGS };
       const parsed = JSON.parse(raw);
       const merged = { ...DEFAULT_SETTINGS, ...parsed };
@@ -20866,9 +21016,7 @@ const MKW_AutoDiag = (function () {
   }
 
   function saveSettings() {
-    try {
-      localStorage.setItem(CFG_KEY, JSON.stringify(settings));
-    } catch {}
+    safeStorageSet(CFG_KEY, JSON.stringify(settings));
   }
 
   function getSettings() {
@@ -20931,7 +21079,7 @@ const MKW_AutoDiag = (function () {
 
   function getSelectedWbMap() {
     try {
-      const raw = localStorage.getItem(getDiagWbMapKey());
+      const raw = safeStorageGet(getDiagWbMapKey());
       const obj = raw ? JSON.parse(raw) : {};
       return (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
     } catch {
@@ -20940,9 +21088,7 @@ const MKW_AutoDiag = (function () {
   }
 
   function saveSelectedWbMap(mapObj) {
-    try {
-      localStorage.setItem(getDiagWbMapKey(), JSON.stringify(mapObj || {}));
-    } catch {}
+    safeStorageSet(getDiagWbMapKey(), JSON.stringify(mapObj || {}));
   }
 
   function countSelectedWbEntries() {
@@ -21179,11 +21325,11 @@ const MKW_AutoDiag = (function () {
   }
 
   function getCardPinNote() {
-    try { return String(localStorage.getItem(getCardPinNoteKey()) || ''); } catch { return ''; }
+    return String(safeStorageGet(getCardPinNoteKey()) || '');
   }
 
   function setCardPinNote(text) {
-    try { localStorage.setItem(getCardPinNoteKey(), String(text || '').trim().slice(0, 1200)); } catch {}
+    safeStorageSet(getCardPinNoteKey(), String(text || '').trim().slice(0, 1200));
   }
 
   function getHistory() {
@@ -21793,7 +21939,7 @@ const MKW_AutoDiag = (function () {
     selfFixKey = getFloorDedupeKey(typeof getSTContext === 'function' ? getSTContext() : null, floor);
     selfFixUntil = Date.now() + 1500;
     ctx.chat[floor].mes = nextMes;
-    refreshHostFloorUi(floor);
+    refreshHostFloorUi(floor, { save: true, onlyIfNotOpen: false, mesModified: true });
 
     item.msgApplied = true;
     item.msgSnap = { floor, origMes };
@@ -22059,10 +22205,15 @@ const MKW_AutoDiag = (function () {
   function cancelOrAbort({ silent = false } = {}) {
     autoRunToken += 1;
     clearPendingTimers();
-    const hadInFlight = Boolean(currentAbortCtrl);
+    const hadInFlight = Boolean(currentAbortCtrl || isBusy);
+    if (hadInFlight) {
+      diagReqToken += 1;
+      isBusy = false;
+    }
     if (currentAbortCtrl) {
       userAbortedFlag = true;
       try { currentAbortCtrl.abort(); } catch {}
+      currentAbortCtrl = null;
     }
     const floorToRefresh = activeAutoFloor;
     activeAutoFloor = -1;
@@ -22106,75 +22257,85 @@ const MKW_AutoDiag = (function () {
   }
 
   async function runDiagnosis({ userPrompt = '', targetFloor = -1, isAuto = false } = {}) {
-    await ensureSessionLoaded();
-    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
-    const inferredFloor = (!isAuto && targetFloor < 0 && userPrompt) ? parseFloorFromNaturalText(userPrompt, ctx?.chat) : -1;
-    const floor = findTargetAiFloor(inferredFloor >= 0 ? inferredFloor : targetFloor);
-    const profile = typeof MKW_VariableBridge !== 'undefined' && MKW_VariableBridge.detectCardVariableProfile
-      ? MKW_VariableBridge.detectCardVariableProfile()
-      : { isVariableCard: false, kind: 'text_card' };
-
-    const willRunMsg = Boolean(settings.enableMsgFix);
-    const willRunVar = Boolean(settings.enableVarFix && profile.isVariableCard);
-    if (isAuto) {
-      if (!settings.masterEnabled || !settings.autoTrigger) return { ok: false, skipped: true, reason: '自动诊断未开启' };
-      if (!profile.isVariableCard && settings.skipAutoOnTextCard) return { ok: false, skipped: true, reason: '纯文字卡已设为跳过自动诊断' };
-      if (!willRunMsg && !willRunVar) return { ok: false, skipped: true, reason: '无已开启的有效诊断轨道，已跳过' };
-    } else {
+    if (isBusy) {
+      return { ok: false, skipped: true, busy: true, reason: '诊断任务正在进行中' };
+    }
+    if (!isAuto && pendingTimers.length > 0) {
       // 手动入口（诊本楼/输入框/重跑）优先静默取消正在倒计时的自动任务，避免双请求撞车
-      if (pendingTimers.length > 0 && !isBusy) {
-        cancelOrAbort({ silent: true });
-      }
+      cancelOrAbort({ silent: true });
     }
-
-    if (floor >= 0 && ctx) {
-      markFloorDiagnosed(getFloorDedupeKey(ctx, floor));
-    }
-
-    if (userPrompt) {
-      history.push({
-        id: `du_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        role: 'user',
-        timestamp: Date.now(),
-        content: userPrompt
-      });
-      if (history.length > 120) {
-        const keepRawFrom = history.length - 40;
-        for (let i = 0; i < keepRawFrom; i++) {
-          if (history[i] && history[i].rawReply) history[i].rawReply = '';
-        }
-      }
-      await persistSession();
-      onUpdateCb?.();
-    }
-
-    const isCasualMode = isCasualDiagPrompt(userPrompt, isAuto);
-
-    if (floor < 0 && !isCasualMode) {
-      history.push({
-        id: `da_${Date.now()}`,
-        role: 'assistant',
-        timestamp: Date.now(),
-        isError: true,
-        content: '当前聊天还没有 AI 回复楼层可供诊断。'
-      });
-      await persistSession();
-      onUpdateCb?.();
-      return { ok: false };
-    }
-
     isBusy = true;
-    userAbortedFlag = false;
-    currentAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    onUpdateCb?.();
+    const reqToken = ++diagReqToken;
+    const isStaleReq = () => reqToken !== diagReqToken;
+    let abortCtrl = null;
 
     try {
+      await ensureSessionLoaded();
+      if (isStaleReq()) return { ok: false, aborted: true, stale: true, reason: '诊断请求已过期' };
+      const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+      const inferredFloor = (!isAuto && targetFloor < 0 && userPrompt) ? parseFloorFromNaturalText(userPrompt, ctx?.chat) : -1;
+      const floor = findTargetAiFloor(inferredFloor >= 0 ? inferredFloor : targetFloor);
+      const profile = typeof MKW_VariableBridge !== 'undefined' && MKW_VariableBridge.detectCardVariableProfile
+        ? MKW_VariableBridge.detectCardVariableProfile()
+        : { isVariableCard: false, kind: 'text_card' };
+
+      const willRunMsg = Boolean(settings.enableMsgFix);
+      const willRunVar = Boolean(settings.enableVarFix && profile.isVariableCard);
+      if (isAuto) {
+        if (!settings.masterEnabled || !settings.autoTrigger) return { ok: false, skipped: true, reason: '自动诊断未开启' };
+        if (!profile.isVariableCard && settings.skipAutoOnTextCard) return { ok: false, skipped: true, reason: '纯文字卡已设为跳过自动诊断' };
+        if (!willRunMsg && !willRunVar) return { ok: false, skipped: true, reason: '无已开启的有效诊断轨道，已跳过' };
+      }
+
+      if (floor >= 0 && ctx) {
+        markFloorDiagnosed(getFloorDedupeKey(ctx, floor));
+      }
+
+      if (userPrompt) {
+        history.push({
+          id: `du_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          role: 'user',
+          timestamp: Date.now(),
+          content: userPrompt
+        });
+        if (history.length > 120) {
+          const keepRawFrom = history.length - 40;
+          for (let i = 0; i < keepRawFrom; i++) {
+            if (history[i] && history[i].rawReply) history[i].rawReply = '';
+          }
+        }
+        await persistSession();
+        if (isStaleReq()) return { ok: false, aborted: true, stale: true, reason: '诊断请求已过期' };
+        onUpdateCb?.();
+      }
+
+      const isCasualMode = isCasualDiagPrompt(userPrompt, isAuto);
+
+      if (floor < 0 && !isCasualMode) {
+        history.push({
+          id: `da_${Date.now()}`,
+          role: 'assistant',
+          timestamp: Date.now(),
+          isError: true,
+          content: '当前聊天还没有 AI 回复楼层可供诊断。'
+        });
+        await persistSession();
+        onUpdateCb?.();
+        return { ok: false };
+      }
+
+      userAbortedFlag = false;
+      abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      currentAbortCtrl = abortCtrl;
+      onUpdateCb?.();
+
       const { systemPrompt, promptText } = isCasualMode
         ? {
             systemPrompt: '当前是玩家在「质检」对话框里与你的日常闲聊（并非下达诊断、查错或改数任务）。请完全以当前值班同事的现代白话自然聊天、接梗或聊工坊日常，可自然分 2~3 个短段回复、段间空一行（像微信连发两三条消息一样轻松）；严禁主动检查或汇报任何楼层正文、状态栏或变量数据，也不要输出 JSON。',
             promptText: userPrompt,
           }
         : await collectDiagContext(floor, userPrompt, [], isAuto);
+      if (isStaleReq()) return { ok: false, aborted: true, stale: true, reason: '诊断请求已过期' };
       let cfg = typeof loadConfig === 'function' ? loadConfig() : {};
       if ((!Array.isArray(cfg.llmPresets) || cfg.llmPresets.length === 0) && typeof loadConfigFromIDB === 'function') {
         try {
@@ -22319,6 +22480,7 @@ const MKW_AutoDiag = (function () {
             sendOpts.returnFull = true;
           }
           const resp = await sender(cfg, messages, sendOpts);
+          if (isStaleReq()) return { ok: false, aborted: true, stale: true, reason: '诊断请求已过期' };
           if (useDiagToolSink && resp && typeof resp === 'object' && Array.isArray(resp.toolCalls)) {
             const sinkCalls = resp.toolCalls.filter((tc) => tc && tc.function && tc.function.name === (typeof JB_TOOL_NAME !== 'undefined' ? JB_TOOL_NAME : 'display_stream'));
             const extracted = typeof jbExtractPayload === 'function'
@@ -22360,12 +22522,12 @@ const MKW_AutoDiag = (function () {
         }
       }
 
-      if (userAbortedFlag || currentAbortCtrl?.signal?.aborted) {
-        if (isAuto) {
+      if (isStaleReq() || userAbortedFlag || abortCtrl?.signal?.aborted || currentAbortCtrl?.signal?.aborted) {
+        if (!isStaleReq() && isAuto) {
           try { if (typeof MKW_VariableBridge !== 'undefined') MKW_VariableBridge.ensureFloorStatData?.(floor); } catch {}
           refreshHostFloorUi(floor, { save: false, onlyIfNotOpen: true });
         }
-        return { ok: false, aborted: true, reason: '已取消本次诊断' };
+        return { ok: false, aborted: true, stale: isStaleReq(), reason: isStaleReq() ? '诊断请求已过期' : '已取消本次诊断' };
       }
 
       if (!parsed) {
@@ -22518,11 +22680,13 @@ const MKW_AutoDiag = (function () {
       }
       return { ok: true, id: aiMsgId, diagResult: parsed };
     } finally {
-      currentAbortCtrl = null;
-      isBusy = false;
-      activeAutoFloor = -1;
-      activeAutoPhase = 'idle';
-      onUpdateCb?.();
+      if (reqToken === diagReqToken) {
+        currentAbortCtrl = null;
+        isBusy = false;
+        activeAutoFloor = -1;
+        activeAutoPhase = 'idle';
+        onUpdateCb?.();
+      }
     }
   }
 
@@ -22882,6 +23046,33 @@ const MKW_AutoDiagPill = (function () {
   let onOpenCb = null;
   let resizeBound = false;
   let resizeHandler = null;
+  let cleanupDragListeners = null;
+
+  function safeStorageGet(key) {
+    try {
+      return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function safeStorageSet(key, val) {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(key, val);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function safeStorageRemove(key) {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(key);
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   function getHostWin() {
     return typeof getTopWin === 'function' ? getTopWin() : window;
@@ -22893,7 +23084,7 @@ const MKW_AutoDiagPill = (function () {
 
   function loadSavedPos() {
     try {
-      const raw = localStorage.getItem(POS_KEY);
+      const raw = safeStorageGet(POS_KEY);
       if (!raw) return null;
       const obj = JSON.parse(raw);
       if (!obj || typeof obj !== 'object') return null;
@@ -22951,7 +23142,7 @@ const MKW_AutoDiagPill = (function () {
       const maxY = Math.max(1, vh - pillH - minTop - 8);
       const xRatio = Math.max(0, Math.min(1, (left - 8) / maxX));
       const yRatio = Math.max(0, Math.min(1, (top - minTop) / maxY));
-      localStorage.setItem(POS_KEY, JSON.stringify({
+      safeStorageSet(POS_KEY, JSON.stringify({
         xRatio: Number(xRatio.toFixed(4)),
         yRatio: Number(yRatio.toFixed(4)),
         left: Math.round(left),
@@ -22961,7 +23152,7 @@ const MKW_AutoDiagPill = (function () {
   }
 
   function resetPos() {
-    try { localStorage.removeItem(POS_KEY); } catch {}
+    safeStorageRemove(POS_KEY);
     const pill = getHostDoc()?.getElementById(PILL_ID);
     if (pill) applyPosition(pill);
   }
@@ -23061,8 +23252,97 @@ const MKW_AutoDiagPill = (function () {
       }
     };
 
+    let hostDragBound = false;
+    let lastMoveEvt = null;
+
+    const onDragMove = (e) => {
+      if (pointerId === null) return;
+      if (e && e === lastMoveEvt) return;
+      if (e && e.pointerId !== undefined && e.pointerId !== pointerId) return;
+      lastMoveEvt = e || null;
+      const cx = Number(e.clientX) || 0;
+      const cy = Number(e.clientY) || 0;
+      const dx = cx - startX;
+      const dy = cy - startY;
+      if (!dragging) {
+        if (Math.hypot(dx, dy) > MOVE_TOLERANCE) {
+          clearLp();
+          unbindHostDragListeners();
+          pointerId = null;
+        }
+        return;
+      }
+      e.preventDefault?.();
+      const r = typeof pill.getBoundingClientRect === 'function' ? pill.getBoundingClientRect() : null;
+      const pw = (r && r.width > 20) ? r.width : 156;
+      const ph = (r && r.height > 16) ? r.height : 32;
+      const next = clampCoords(origLeft + dx, origTop + dy, pw, ph);
+      pill.style.left = `${next.left}px`;
+      pill.style.top = formatSafeTopCss(next.top);
+    };
+
+    const onDragUp = (e) => {
+      if (pointerId === null) return;
+      if (e && e.pointerId !== undefined && e.pointerId !== pointerId) return;
+      endDrag(true);
+    };
+
+    const onDragCancel = (e) => {
+      if (pointerId === null) return;
+      if (e && e.pointerId !== undefined && e.pointerId !== pointerId) return;
+      endDrag(false);
+    };
+
+    const onHostBlur = () => {
+      if (pointerId === null) return;
+      endDrag(false);
+    };
+
+    function bindHostDragListeners() {
+      if (hostDragBound) return;
+      hostDragBound = true;
+      const hostDoc = getHostDoc();
+      const hostWin = getHostWin();
+      try {
+        hostDoc?.addEventListener?.('pointermove', onDragMove, { passive: false });
+        hostDoc?.addEventListener?.('pointerup', onDragUp);
+        hostDoc?.addEventListener?.('pointercancel', onDragCancel);
+      } catch {}
+      try {
+        hostWin?.addEventListener?.('pointermove', onDragMove, { passive: false });
+        hostWin?.addEventListener?.('pointerup', onDragUp);
+        hostWin?.addEventListener?.('pointercancel', onDragCancel);
+        hostWin?.addEventListener?.('blur', onHostBlur);
+      } catch {}
+      cleanupDragListeners = () => endDrag(false);
+    }
+
+    function unbindHostDragListeners() {
+      if (!hostDragBound) return;
+      hostDragBound = false;
+      lastMoveEvt = null;
+      const hostDoc = getHostDoc();
+      const hostWin = getHostWin();
+      try {
+        hostDoc?.removeEventListener?.('pointermove', onDragMove);
+        hostDoc?.removeEventListener?.('pointerup', onDragUp);
+        hostDoc?.removeEventListener?.('pointercancel', onDragCancel);
+      } catch {}
+      try {
+        hostWin?.removeEventListener?.('pointermove', onDragMove);
+        hostWin?.removeEventListener?.('pointerup', onDragUp);
+        hostWin?.removeEventListener?.('pointercancel', onDragCancel);
+        hostWin?.removeEventListener?.('blur', onHostBlur);
+      } catch {}
+      cleanupDragListeners = null;
+    }
+
     const endDrag = (shouldSave) => {
       clearLp();
+      unbindHostDragListeners();
+      if (pointerId !== null) {
+        try { mainEl?.releasePointerCapture?.(pointerId); } catch {}
+      }
       if (dragging) {
         dragging = false;
         pill.classList.remove('is-dragging');
@@ -23091,6 +23371,7 @@ const MKW_AutoDiagPill = (function () {
         origTop = parseTopPx(pill.style.top) || (r?.top ?? 54);
         dragging = false;
         clearLp();
+        bindHostDragListeners();
         lpTimer = setTimeout(() => {
           lpTimer = null;
           dragging = true;
@@ -23100,27 +23381,9 @@ const MKW_AutoDiagPill = (function () {
         }, LONG_PRESS_MS);
       });
 
-      mainEl.addEventListener('pointermove', (e) => {
-        if (pointerId === null) return;
-        const cx = Number(e.clientX) || 0;
-        const cy = Number(e.clientY) || 0;
-        const dx = cx - startX;
-        const dy = cy - startY;
-        if (!dragging) {
-          if (Math.hypot(dx, dy) > MOVE_TOLERANCE) clearLp();
-          return;
-        }
-        e.preventDefault?.();
-        const r = typeof pill.getBoundingClientRect === 'function' ? pill.getBoundingClientRect() : null;
-        const pw = (r && r.width > 20) ? r.width : 156;
-        const ph = (r && r.height > 16) ? r.height : 32;
-        const next = clampCoords(origLeft + dx, origTop + dy, pw, ph);
-        pill.style.left = `${next.left}px`;
-        pill.style.top = formatSafeTopCss(next.top);
-      });
-
-      mainEl.addEventListener('pointerup', () => endDrag(true));
-      mainEl.addEventListener('pointercancel', () => endDrag(false));
+      mainEl.addEventListener('pointermove', onDragMove);
+      mainEl.addEventListener('pointerup', onDragUp);
+      mainEl.addEventListener('pointercancel', onDragCancel);
       mainEl.addEventListener('click', (e) => {
         e.stopPropagation();
         if (Date.now() < justDraggedUntil) return;
@@ -23207,6 +23470,10 @@ const MKW_AutoDiagPill = (function () {
       clearTimeout(hideTimer);
       hideTimer = null;
     }
+    if (typeof cleanupDragListeners === 'function') {
+      try { cleanupDragListeners(); } catch {}
+      cleanupDragListeners = null;
+    }
     currentState = 'idle';
     const pill = getHostDoc()?.getElementById(PILL_ID);
     if (pill) {
@@ -23217,6 +23484,10 @@ const MKW_AutoDiagPill = (function () {
   }
 
   function destroy() {
+    if (typeof cleanupDragListeners === 'function') {
+      try { cleanupDragListeners(); } catch {}
+      cleanupDragListeners = null;
+    }
     hide();
     const pill = getHostDoc()?.getElementById(PILL_ID);
     if (pill) pill.remove();
@@ -26110,15 +26381,13 @@ const MKW_PresetAi = (function () {
             if (typeof onToolProgress === 'function') {
               onToolProgress({ round: 0, maxRounds: maxToolRounds, phase: 'fallback', label: toolFallbackNote, trace: [] });
             }
-            if (jb.toolChannel && typeof getDisplayStreamTool === 'function') {
-              apiRequestCount += 1;
-              const fbRes = await sendFn(messages, { signal, tools: [getDisplayStreamTool()], returnFull: true, source: '统筹(降级单轮)' });
-              const fb = extractFromResObj(fbRes);
-              reply = fb.sinkText || fb.content;
-            } else {
-              apiRequestCount += 1;
-              reply = await sendFn(messages, { signal, source: '统筹(降级单轮)' });
-            }
+            // P0-02：仅在 HTTP 400/422 等接口拒绝工具 schema 的降级重试中剥离 tools 与 tool_choice，确保端点可恢复（正常首轮与内置破限完全不受影响）
+            apiRequestCount += 1;
+            const fbOpts = { signal, source: '统筹(降级单轮)' };
+            delete fbOpts.tools;
+            delete fbOpts.tool_choice;
+            const fbMsgs = jb.toolChannel ? coreMessages : messages;
+            reply = await sendFn(fbMsgs, fbOpts);
             break;
           }
           throw err;
@@ -26485,11 +26754,12 @@ const MKW_PresetAi = (function () {
           injection_order: op.injection_order !== undefined ? Number(op.injection_order) : 100,
           _dirty: true,
         };
-        const pos = String(op.position || 'bottom');
+        const anchorId = op.anchorId || op.afterId || op.beforeId || '';
+        const pos = String(op.insertMode || op.position || (op.afterId ? 'after' : (op.beforeId ? 'before' : 'bottom'))).toLowerCase();
         if (pos === 'top') {
           list.unshift(entry);
-        } else if ((pos === 'before' || pos === 'after') && op.anchorId) {
-          const idx = list.findIndex((x) => String(x.id) === String(op.anchorId));
+        } else if ((pos === 'before' || pos === 'after') && anchorId) {
+          const idx = list.findIndex((x) => String(x.id) === String(anchorId));
           if (idx !== -1) list.splice(pos === 'before' ? idx : idx + 1, 0, entry);
           else list.push(entry);
         } else {
@@ -26518,14 +26788,44 @@ const MKW_PresetAi = (function () {
       } else if (action === 'patch') {
         const target = list.find((x) => String(x.id) === String(op.id));
         if (target) {
-          const findStr = String(op.find || '');
-          const repStr = String(op.replace || '');
-          if (findStr && String(target.content || '').includes(findStr)) {
-            target.content = String(target.content).replace(findStr, repStr);
-            target._dirty = true;
-            appliedCount++;
-          } else {
+          const patchList = Array.isArray(op.patches) && op.patches.length > 0
+            ? op.patches
+            : ((op.find !== undefined || op.append !== undefined || op.prepend !== undefined)
+              ? [{ find: op.find ?? '', replace: op.replace ?? '', append: op.append, prepend: op.prepend }]
+              : []);
+          if (patchList.length === 0) {
             patchMisses.push(target.name || op.id);
+          } else {
+            let hitAny = false;
+            for (const pt of patchList) {
+              if (!pt || typeof pt !== 'object') continue;
+              if (typeof applyTolerantTextPatch === 'function') {
+                const res = applyTolerantTextPatch(String(target.content || ''), pt);
+                if (res?.hit) {
+                  target.content = res.text;
+                  target._dirty = true;
+                  hitAny = true;
+                } else {
+                  patchMisses.push(target.name || op.id);
+                }
+              } else {
+                const findStr = String(pt.find || '');
+                const repStr = String(pt.replace ?? '');
+                if (findStr && String(target.content || '').includes(findStr)) {
+                  target.content = String(target.content).replace(findStr, repStr);
+                  target._dirty = true;
+                  hitAny = true;
+                } else {
+                  patchMisses.push(target.name || op.id);
+                }
+              }
+            }
+            if (op.name !== undefined) {
+              target.name = String(op.name);
+              target._dirty = true;
+              hitAny = true;
+            }
+            if (hitAny) appliedCount++;
           }
         }
       } else if (action === 'move') {
@@ -26533,11 +26833,12 @@ const MKW_PresetAi = (function () {
         if (idx !== -1) {
           const [item] = list.splice(idx, 1);
           item._dirty = true;
-          const pos = String(op.position || 'top');
+          const anchorId = op.anchorId || op.afterId || op.beforeId || '';
+          const pos = String(op.insertMode || op.position || (op.afterId ? 'after' : (op.beforeId ? 'before' : 'top'))).toLowerCase();
           if (pos === 'top') list.unshift(item);
           else if (pos === 'bottom') list.push(item);
-          else if ((pos === 'before' || pos === 'after') && op.anchorId) {
-            const aIdx = list.findIndex((x) => String(x.id) === String(op.anchorId));
+          else if ((pos === 'before' || pos === 'after') && anchorId) {
+            const aIdx = list.findIndex((x) => String(x.id) === String(anchorId));
             if (aIdx !== -1) list.splice(pos === 'before' ? aIdx : aIdx + 1, 0, item);
             else list.push(item);
           } else {
@@ -27218,6 +27519,7 @@ const MKW_PresetStudioUi = (function () {
       host_card_regex: true,
       host_global_regex: false,
       host_preset_regex: false,
+      host_preset_script: false,
       host_card_script: false,
       host_global_script: false,
       host_git_plugin: false,
@@ -27413,17 +27715,30 @@ const MKW_PresetStudioUi = (function () {
             });
           });
         }
-        // 同步扫描当前活跃预设绑定的正则（只读，自动隐藏工坊自身）
+        // 同步扫描当前活跃预设绑定的正则与脚本（只读，自动隐藏工坊自身；兼容 TavernHelper 与 oai_settings 兜底）
         try {
           const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
-          const activeP = topWin?.TavernHelper?.getPreset?.('in_use');
+          const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+          let activeP = null;
+          try { activeP = topWin?.TavernHelper?.getPreset?.('in_use') || null; } catch {}
+          const oaiFallback = ctx?.chatCompletionSettings || topWin?.oai_settings || null;
+          const activeExt = activeP?.extensions && typeof activeP.extensions === 'object' ? activeP.extensions : null;
+          const oaiExt = oaiFallback?.extensions && typeof oaiFallback.extensions === 'object' ? oaiFallback.extensions : null;
+
+          const seenRx = new Set();
           const pRxList = [
-            ...(Array.isArray(activeP?.extensions?.SPreset?.RegexBinding?.regexes) ? activeP.extensions.SPreset.RegexBinding.regexes : []),
-            ...(Array.isArray(activeP?.extensions?.regex_scripts) ? activeP.extensions.regex_scripts : []),
+            ...(Array.isArray(activeExt?.SPreset?.RegexBinding?.regexes) ? activeExt.SPreset.RegexBinding.regexes : []),
+            ...(Array.isArray(activeExt?.regex_scripts) ? activeExt.regex_scripts : []),
+            ...(Array.isArray(oaiExt?.SPreset?.RegexBinding?.regexes) ? oaiExt.SPreset.RegexBinding.regexes : []),
+            ...(Array.isArray(oaiExt?.regex_scripts) ? oaiExt.regex_scripts : []),
           ];
           pRxList.forEach((r, idx) => {
+            if (!r || typeof r !== 'object') return;
             const nm = String(r?.scriptName || r?.name || `预设正则 #${idx + 1}`);
             if (isSelfWorkshop(nm, r?.id)) return;
+            const dedupKey = r?.id ? `id:${r.id}` : `nm:${nm}::${String(r?.findRegex || '')}`;
+            if (seenRx.has(dedupKey)) return;
+            seenRx.add(dedupKey);
             const content = JSON.stringify(r || {}, null, 2);
             items.push({
               uid: `preset_rx::${r?.id || idx}`,
@@ -27434,6 +27749,42 @@ const MKW_PresetStudioUi = (function () {
               enabled: !r?.disabled,
               content,
               filename: sanitizeAssetFilename(nm, '_预设正则.json'),
+              tokens: estTok(content),
+            });
+          });
+
+          let thPresetScripts = [];
+          try {
+            const s = topWin?.TavernHelper?.getScripts?.({ type: 'preset' });
+            if (Array.isArray(s)) thPresetScripts = s;
+          } catch {}
+          const seenSc = new Set();
+          const pScList = [
+            ...(Array.isArray(activeExt?.TavernHelper_scripts) ? activeExt.TavernHelper_scripts : []),
+            ...(Array.isArray(activeExt?.tavern_helper?.scripts) ? activeExt.tavern_helper.scripts : []),
+            ...(Array.isArray(oaiExt?.TavernHelper_scripts) ? oaiExt.TavernHelper_scripts : []),
+            ...(Array.isArray(oaiExt?.tavern_helper?.scripts) ? oaiExt.tavern_helper.scripts : []),
+            ...thPresetScripts,
+          ];
+          pScList.forEach((s, idx) => {
+            if (!s || typeof s !== 'object') return;
+            const nm = String(s?.name || s?.scriptName || `预设脚本 #${idx + 1}`);
+            if (isSelfWorkshop(nm, s?.id)) return;
+            const dedupKey = s?.id ? `id:${s.id}` : `nm:${nm}`;
+            if (seenSc.has(dedupKey)) return;
+            seenSc.add(dedupKey);
+            const hasCode = typeof s?.content === 'string' && s.content.trim();
+            const content = hasCode ? s.content : JSON.stringify(s || {}, null, 2);
+            const ext = hasCode ? '_预设脚本.js' : '_预设脚本.json';
+            items.push({
+              uid: `preset_sc::${s?.id || idx}`,
+              group: 'preset_script',
+              groupLabel: '预设绑定脚本',
+              kind: 'script',
+              name: nm,
+              enabled: s?.enabled !== undefined ? Boolean(s.enabled) : !s?.disabled,
+              content,
+              filename: sanitizeAssetFilename(nm, ext),
               tokens: estTok(content),
             });
           });
@@ -28489,6 +28840,7 @@ const MKW_PresetStudioUi = (function () {
         { key: 'card_regex', title: '🎭 角色卡局部正则' },
         { key: 'global_regex', title: '🌐 全局正则' },
         { key: 'preset_regex', title: '📑 预设绑定正则' },
+        { key: 'preset_script', title: '📜 预设绑定脚本' },
         { key: 'card_script', title: '📜 角色卡脚本' },
         { key: 'global_script', title: '⚙️ 全局脚本' },
         { key: 'git_plugin', title: '🧩 Git/第三方插件' },
@@ -30848,6 +31200,36 @@ const MKW_PresetStudioUi = (function () {
       });
     }
 
+    // P1-14a：将 #mkw_ps_viewer 纳入 Esc 关闭层级（在 topWin 捕获阶段先于主面板 topDoc 监听拦截，优先关闭查看器而非主面板）
+    try {
+      const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+      const topDoc = topWin?.document || document;
+      const onViewerEscKeydown = (e) => {
+        if (e.key !== 'Escape') return;
+        if (e.isComposing || e.keyCode === 229) return;
+        if (!viewerState) return;
+        const viewerEl = container.querySelector('#mkw_ps_viewer');
+        if (!viewerEl || !viewerEl.isConnected) return;
+        if (container.offsetParent === null && !viewerEl.offsetParent) return;
+        const modalEl = container.closest?.('.tr-modal') || topDoc?.querySelector?.('.tr-modal');
+        if (modalEl) {
+          const higherOpen = modalEl.querySelector('.tr-sub-mask.open, .tr-about-pop.open, .tr-hd-more-pop.open, #tr_ver_pop.open, .mkw-ve-modal.open, #tr_alb_lb_mask.open, #tr_alb_sheet_mask.open, #tr_alb_picker_mask.open');
+          if (higherOpen) return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        viewerState = null;
+        render();
+      };
+      topWin.addEventListener('keydown', onViewerEscKeydown, true);
+      if (typeof registerWorkbenchCleanup === 'function') {
+        registerWorkbenchCleanup(() => {
+          try { topWin.removeEventListener('keydown', onViewerEscKeydown, true); } catch {}
+        });
+      }
+    } catch {}
+
     ensureSessionLoaded(true).then(() => {
       sessionReady = true;
       render({ scrollChatToBottom: true });
@@ -30997,18 +31379,49 @@ let toastTimer = null;
 let vpResizeHandler = null;
 let workbenchPersonaUnsub = null;
 const workbenchCleanupFns = [];
+const workbenchPendingTimers = new Set();
+
+function scheduleWorkbenchTimer(fn, ms) {
+  const tid = setTimeout(() => {
+    workbenchPendingTimers.delete(tid);
+    try { fn(); } catch {}
+  }, ms);
+  workbenchPendingTimers.add(tid);
+  return tid;
+}
+
+function syncFloatOrbA11y() {
+  try {
+    const topDoc = getTopWin()?.document;
+    const orbEl = topDoc?.getElementById?.(FLOAT_ORB_ID);
+    if (!orbEl) return;
+    if (!orbEl.getAttribute('aria-label')) orbEl.setAttribute('aria-label', `${EXT_NAME}悬浮入口`);
+    if (!orbEl.getAttribute('title')) orbEl.setAttribute('title', `${EXT_NAME}（单点呼出，拖动可换侧或调高度）`);
+  } catch {}
+}
 
 function registerWorkbenchCleanup(fn) {
   if (typeof fn === 'function') workbenchCleanupFns.push(fn);
 }
 
 function disposeWorkbenchListeners() {
+  for (const tid of workbenchPendingTimers) {
+    try { clearTimeout(tid); } catch {}
+  }
+  workbenchPendingTimers.clear();
+  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  if (chatSaveTimer) { clearTimeout(chatSaveTimer); chatSaveTimer = null; }
+  if (_openIdleTimer) { clearTimeout(_openIdleTimer); _openIdleTimer = null; }
+  if (_openScrollTimer) { clearTimeout(_openScrollTimer); _openScrollTimer = null; }
+  if (_modalTabSwitchTimer) { clearTimeout(_modalTabSwitchTimer); _modalTabSwitchTimer = null; }
   while (workbenchCleanupFns.length > 0) {
     const fn = workbenchCleanupFns.pop();
     try { fn(); } catch {}
   }
   try {
+    delete window.__mkwOnConfigSaveFailed;
     const topWin = getTopWin();
+    if (topWin && topWin.__mkwOnConfigSaveFailed) delete topWin.__mkwOnConfigSaveFailed;
     if (vpResizeHandler && topWin) {
       topWin.removeEventListener('resize', vpResizeHandler);
       if (topWin.visualViewport) {
@@ -31235,7 +31648,7 @@ function scrollChatContainerToBottom(el, force = true) {
   } else {
     go();
   }
-  setTimeout(go, 80);
+  scheduleWorkbenchTimer(go, 80);
 }
 
 function scrollActiveDialogChatToBottom(modal, explicitTab = '') {
@@ -31311,6 +31724,7 @@ function updateStreamBubbleFast(modal, msgIdx, partialText) {
 function openModal() {
   const _t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   ensureModalMounted();
+  syncFloatOrbA11y();
   const _tMount = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const topDoc = getTopWin().document;
   const bd = topDoc.getElementById(BACKDROP_ID);
@@ -31410,6 +31824,7 @@ function openModal() {
         }
       }
       if (changed) {
+        saveConfig(cfg);
         markModalDirty();
         refreshAllViews();
       }
@@ -31715,7 +32130,7 @@ function ensureModalMounted() {
       <div class="tr-hd-top" title="按住此处拖动窗口">
         <div class="tr-title-wrap">
           <span class="tr-title">幕后工坊</span>
-          <span id="tr_ver_btn" class="tr-ver" role="button" tabindex="0" title="版本更新与快捷入口">v${EXT_VERSION}<span id="tr_ver_upd_tag" class="tr-ver-upd-tag" style="display:none;">更新</span></span>
+          <span id="tr_ver_btn" class="tr-ver" role="button" tabindex="0" title="版本更新与快捷入口" aria-label="版本更新与快捷入口">v${EXT_VERSION}<span id="tr_ver_upd_tag" class="tr-ver-upd-tag" style="display:none;">更新</span></span>
           <span class="tr-drag-hint">⠿ 可拖动/右下缩放</span>
         </div>
         <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">
@@ -32436,7 +32851,7 @@ function ensureModalMounted() {
   backdrop.appendChild(modal);
   (topDoc.documentElement || topDoc.body).appendChild(backdrop);
   // 性能优化：质检部门移出首次打开同步挂载路径，优先切到「质检」时按需挂载，或等首帧完全绘制空闲后静默挂载
-  setTimeout(() => {
+  scheduleWorkbenchTimer(() => {
     if (_diagMounted) return;
     const ric = getTopWin()?.requestIdleCallback;
     if (typeof ric === 'function') ric(() => ensureDiagMounted(modal), { timeout: 2500 });
@@ -32463,7 +32878,7 @@ function ensureModalMounted() {
       const tag = String(ev?.target?.tagName || '').toLowerCase();
       if (tag !== 'textarea' && tag !== 'input' && tag !== 'select') return;
       [180, 320, 520].forEach((ms) => {
-        setTimeout(() => {
+        scheduleWorkbenchTimer(() => {
           if (backdrop.classList.contains('open')) syncViewportBox();
         }, ms);
       });
@@ -33961,6 +34376,7 @@ function bindModalEvents(modal) {
         modal._editingEndpointId = cfg.endpoints[0].id;
         const resetCnt = typeof cleanupDeletedRouteRefs === 'function' ? cleanupDeletedRouteRefs(cfg, { deletedEpId: deletedId }) : 0;
         if (modal._syncRoutingDraftFromCfg) modal._syncRoutingDraftFromCfg();
+        if (modal._syncCasualDraftFromCfg) modal._syncCasualDraftFromCfg();
         saveConfig(cfg);
         renderSettingsTab(modal);
         showToast(resetCnt > 0 ? `🗑 已删除「${epName}」，${resetCnt} 个关联模块已回退全局` : `🗑 已删除 API 配置「${epName}」`);

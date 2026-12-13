@@ -1,19 +1,19 @@
 {
-  "version": "1.9.10",
-  "releasedAt": "2026-12-13T16:22:44.885Z",
-  "size": 1991324,
-  "sha256": "09209b046206dd9137188f663d5311d5d3ba9f88e241884d9aa79b6c2e99e06f",
+  "version": "1.9.11",
+  "releasedAt": "2026-12-13T17:03:16.061Z",
+  "size": 2008718,
+  "sha256": "420c6fbe071adbd3302480432b2e80fb46a146d515a1bdb48cb559ca3c39d08d",
   "changelog": [
-    "意图优先闲聊分流：彻底移除文件篮常驻附件与统筹工具常开的强制硬规则拦截；检测到闲聊时强制关闭工具循环（100% 单次请求）、剥离文件篮上下文并准确标为「闲聊」",
-    "弹性交接班与发信锁定：全工坊 10 位同事按性格在 ±12 分钟内弹性交接班（早到放上一班早撤、晚到由上一班多盯一会儿，全员口供一致），并锁定发信时当班人杜绝跨整点署名错位",
-    "自然首轮交接感：接班人首轮回复自动注入早到/晚到/准点交接语境，无论是接着干活还是纯闲聊都能顺滑过渡，下轮自动撤下绝不复读"
+    "稳定性与 P0 缺陷清零：修复预设草稿 applyOpsToDraftEntries 新版 patches/insertMode 兼容、拦截日志字段透出、HTTP 400 回退重试自动剥离不兼容 tools（保留内置破限 100% 不变）、ReDoS 思考标签线性扫描、以及 .tr-body 裁切 fixed 弹窗问题",
+    "存储与交互体验加固：修复 SSE 无 index/id 续传拼接、IndexedDB 写入顺序与回填 localStorage、彻底清理 10 人个人记忆内存缓存、质检楼层写回持久化与并发防重入锁、悬浮胶囊拖拽防卡死、图库最近阅读定位、以及全模块安全 localStorage 容错",
+    "开源仓库 CI 兼容修复：修复测试沙盒在 Node 20+ V8 vm 下的 delete 兼容问题，GitHub Actions 升级至 Node 22 LTS 并补全仓库根目录 AGPL-3.0 LICENSE"
   ],
-  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v1.9.10",
-  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v1.9.10/moka-workshop.json",
+  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v1.9.11",
+  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v1.9.11/moka-workshop.json",
   "jsUrls": [
-    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.10/dist/moka-workshop.js",
-    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.10/dist/moka-workshop.js",
-    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.10/dist/moka-workshop.js",
-    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v1.9.10/dist/moka-workshop.js"
+    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.11/dist/moka-workshop.js",
+    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.11/dist/moka-workshop.js",
+    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.11/dist/moka-workshop.js",
+    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v1.9.11/dist/moka-workshop.js"
   ]
 }

@@ -566,10 +566,22 @@ const MKW_PresetManager = (function () {
   }
 
   // ===== 缝合篮（跨预设暂存与批量导入） =====
+  function getSafeStorage() {
+    try {
+      const topWin = getTop();
+      if (topWin?.localStorage) return topWin.localStorage;
+    } catch {}
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) return localStorage;
+    } catch {}
+    return null;
+  }
+
   function loadBasket() {
     if (basketCache) return basketCache;
     try {
-      const raw = localStorage.getItem(BASKET_KEY);
+      const ls = getSafeStorage();
+      const raw = ls ? ls.getItem(BASKET_KEY) : null;
       basketCache = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(basketCache)) basketCache = [];
     } catch {
@@ -580,7 +592,8 @@ const MKW_PresetManager = (function () {
 
   function persistBasket() {
     try {
-      localStorage.setItem(BASKET_KEY, JSON.stringify(basketCache || []));
+      const ls = getSafeStorage();
+      if (ls) ls.setItem(BASKET_KEY, JSON.stringify(basketCache || []));
     } catch {}
   }
 

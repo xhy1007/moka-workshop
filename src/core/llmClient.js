@@ -334,8 +334,17 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
                 }
               }
               if (idx === null) idx = allocNextTcIdx();
-            } else if (!tc?.function?.name && lastTcIdx !== null && tcMap.has(lastTcIdx)) {
-              idx = lastTcIdx;
+            } else if (lastTcIdx !== null && tcMap.has(lastTcIdx)) {
+              const lastCur = tcMap.get(lastTcIdx);
+              const incomingName = tc?.function?.name ? String(tc.function.name) : '';
+              const isNewCallWithoutId = Boolean(
+                incomingName
+                && lastCur.function.name
+                && incomingName !== lastCur.function.name
+                && !incomingName.startsWith(lastCur.function.name)
+                && (tc?.type === 'function' || lastCur.function.arguments.length > 0)
+              );
+              idx = isNewCallWithoutId ? allocNextTcIdx() : lastTcIdx;
             } else {
               idx = allocNextTcIdx();
             }

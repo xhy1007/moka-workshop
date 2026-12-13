@@ -967,6 +967,15 @@ const MKW_Personas = (() => {
 
   const _lastTurnSig = Object.create(null);
 
+  function clearLastTurnSig(pid = '') {
+    const id = String(pid || '').trim();
+    if (id && id !== 'all') {
+      delete _lastTurnSig[id];
+    } else {
+      for (const k of Object.keys(_lastTurnSig)) delete _lastTurnSig[k];
+    }
+  }
+
   function recordPersonaInteraction(personaId, { isWork = false, ts = Date.now(), userText = '', isRetry = false } = {}) {
     if (!isEnabled()) return null;
     const pid = String(personaId || '').trim();
@@ -2115,6 +2124,7 @@ const MKW_Personas = (() => {
   function clearBondForPersona(pid) {
     const id = String(pid || '').trim();
     if (!id || id === 'tool') return;
+    delete _lastTurnSig[id];
     const map = loadBondsMap();
     if (map[id]) delete map[id];
     if (Object.keys(map).length === 0) {
@@ -2125,8 +2135,13 @@ const MKW_Personas = (() => {
   }
 
   function clearAllBonds() {
+    if (_bondsHydrateTimer !== null) {
+      try { clearTimeout(_bondsHydrateTimer); } catch {}
+      _bondsHydrateTimer = null;
+    }
     memBonds = {};
     bondsHydrated = true;
+    clearLastTurnSig('all');
     try {
       const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
       topWin.localStorage?.removeItem(BONDS_STORAGE_KEY);
@@ -2193,6 +2208,7 @@ const MKW_Personas = (() => {
     setBondRecord,
     clearBondForPersona,
     clearAllBonds,
+    clearLastTurnSig,
     dispose: () => {
       if (_bondsHydrateTimer) { clearTimeout(_bondsHydrateTimer); _bondsHydrateTimer = null; }
     },

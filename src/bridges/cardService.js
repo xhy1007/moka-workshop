@@ -735,6 +735,31 @@ async function applyCardOperations(cardOps) {
 /**
  * 专家模式「🩺 一键排雷诊断」（严格只读扫描全局正则 + 当前角色卡局部正则/脚本/变量 + 最近2楼原始输出，绝不修改全局配置）
  */
+function hasUnclosedThinkTag(text) {
+  const lower = String(text || '').toLowerCase();
+  if (!lower.includes('<think') && !lower.includes('<thought')) return false;
+  const tags = ['think', 'thinking', 'thought'];
+  for (const tag of tags) {
+    const openNeedle = `<${tag}`;
+    const closeNeedle = `</${tag}>`;
+    const lastClose = lower.lastIndexOf(closeNeedle);
+    let pos = lastClose >= 0 ? lastClose + closeNeedle.length : 0;
+    while (pos < lower.length) {
+      const idx = lower.indexOf(openNeedle, pos);
+      if (idx === -1) break;
+      const afterIdx = idx + openNeedle.length;
+      const nextCh = lower[afterIdx];
+      if (nextCh && !/[a-z0-9_]/.test(nextCh)) {
+        const gt = lower.indexOf('>', afterIdx);
+        if (gt !== -1) return true;
+        break;
+      }
+      pos = afterIdx;
+    }
+  }
+  return false;
+}
+
 async function runReadOnlyCardDiagnosis() {
   const ctx = getSTContext();
   const info = inspectCurrentCharacterCard();
@@ -760,7 +785,7 @@ async function runReadOnlyCardDiagnosis() {
     lines.push('（当前暂无 AI 对话楼层）');
   } else {
     for (const r of recentAi) {
-      const hasUnclosedThink = /<(think|thinking|thought)\b[^>]*>(?![\s\S]*<\/\1>)/i.test(r.raw);
+      const hasUnclosedThink = hasUnclosedThinkTag(r.raw);
       const hasRawHtml = /<(div|style|script|details|table|UpdateVariable|status)\b/i.test(r.raw);
       lines.push(`[第${r.floor}楼] 字数:${r.raw.length} | 未闭合思考块:${hasUnclosedThink ? '是⚠️' : '否'} | 含状态栏/HTML标签:${hasRawHtml ? '是' : '否'}`);
       lines.push(r.raw.slice(0, 1800) + (r.raw.length > 1800 ? '\n...(后略)' : ''));

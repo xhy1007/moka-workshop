@@ -579,22 +579,19 @@ async function hasExternalKbFast() {
 
 async function saveExternalKB(kbObj) {
   const db = await openLocalDB();
-  try {
-    saveExternalKbMetaFast(kbObj);
-    // 若为云端分片库（带 shardMap），落盘时只存 shardMap 不重复存顶层 items，节省约 50% 磁盘占用
-    const toStore = { key: 'main_kb', ...kbObj };
-    if (toStore.shardMap && typeof toStore.shardMap === 'object' && Object.keys(toStore.shardMap).length > 0) {
-      delete toStore.items;
-    }
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction('external_kb', 'readwrite');
-      tx.objectStore('external_kb').put(toStore);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
-    });
-  } finally {
+  // 若为云端分片库（带 shardMap），落盘时只存 shardMap 不重复存顶层 items，节省约 50% 磁盘占用
+  const toStore = { key: 'main_kb', ...kbObj };
+  if (toStore.shardMap && typeof toStore.shardMap === 'object' && Object.keys(toStore.shardMap).length > 0) {
+    delete toStore.items;
   }
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction('external_kb', 'readwrite');
+    tx.objectStore('external_kb').put(toStore);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+  });
+  saveExternalKbMetaFast(kbObj);
 }
 
 let _loadExternalKbPromise = null;
@@ -1656,6 +1653,7 @@ async function clearPersonaMemoriesHard(targetPid = 'all') {
   if (isSingle) {
     delete PERSONA_MEM_CACHE[targetPid];
     delete PERSONA_LONG_CACHE[targetPid];
+    _hydratedPersonaIds.delete(targetPid);
   } else {
     for (const k of Object.keys(PERSONA_MEM_CACHE)) {
       pids.add(k);
@@ -1665,6 +1663,9 @@ async function clearPersonaMemoriesHard(targetPid = 'all') {
       pids.add(k);
       delete PERSONA_LONG_CACHE[k];
     }
+    _hydratedPersonaIds.clear();
+    _personaMemHydratedOnce = false;
+    cancelIdlePersonaHydration();
   }
   try {
     const ls = getTopWin().localStorage;
@@ -1707,11 +1708,13 @@ async function clearPersonaMemoriesHard(targetPid = 'all') {
   } catch {}
   try {
     if (typeof MKW_Personas !== 'undefined') {
-      if (isSingle && typeof MKW_Personas.clearBondForPersona === 'function') {
-        MKW_Personas.clearBondForPersona(targetPid);
-      } else if (!isSingle && typeof MKW_Personas.clearAllBonds === 'function') {
-        MKW_Personas.clearAllBonds();
+      if (isSingle) {
+        if (typeof MKW_Personas.clearBondForPersona === 'function') MKW_Personas.clearBondForPersona(targetPid);
+        if (typeof MKW_Personas.clearLastTurnSig === 'function') MKW_Personas.clearLastTurnSig(targetPid);
+      } else {
+        if (typeof MKW_Personas.clearAllBonds === 'function') MKW_Personas.clearAllBonds();
         if (typeof MKW_Personas.clearPantryAndDiary === 'function') MKW_Personas.clearPantryAndDiary();
+        if (typeof MKW_Personas.clearLastTurnSig === 'function') MKW_Personas.clearLastTurnSig('all');
       }
     }
   } catch {}

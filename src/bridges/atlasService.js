@@ -637,12 +637,22 @@ async function importExternalKbFile(file) {
       const ctag = String(e.ctag || e.tag || '').trim().toLowerCase();
       const wtag = String(e.wtag || e.work || '').trim();
       const keys = Array.isArray(e.keys) ? e.keys.map(String) : [];
+      const content = String(e.content || '');
       if (!name && !ctag) continue;
+      const traits = (typeof e.traits === 'number' && Number.isFinite(e.traits))
+        ? e.traits
+        : extractAtlasTraits(content);
+      const isSkin = e.isSkin !== undefined
+        ? (e.isSkin ? 1 : 0)
+        : (isSkinVariantItem(name, content, []) ? 1 : 0);
       items.push({
         name: name || ctag,
         ctag,
         wtag,
         keys: keys.slice(0, 6),
+        traits,
+        isSkin,
+        posts: Number.isFinite(Number(e.posts)) ? Number(e.posts) : 0,
         search: `${name} ${ctag} ${wtag} ${keys.slice(0, 6).join(' ')}`.toLowerCase(),
       });
     }

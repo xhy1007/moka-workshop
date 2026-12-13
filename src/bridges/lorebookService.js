@@ -492,6 +492,7 @@ async function migrateSingleBookToGlobal() {
   const normMig = normalizeGlobalTaopiBookLayout(globalData);
   if (migrated > 0 || normMig.changed) {
     await saveWorldbookData(GLOBAL_TAOPI_BOOK, globalData, false);
+    invalidateGlobalTaopiSyncCache();
   }
   await syncGlobalTaopiBookActivation();
   await autoEnableWorldbookInHost(GLOBAL_TAOPI_BOOK).catch(() => {});
@@ -540,6 +541,7 @@ async function migrateLegacyGlobalTaopiBook(legacyBookName = '') {
   const normRes = normalizeGlobalTaopiBookLayout(newData);
   if (migrated > 0 || normRes.changed) {
     await saveWorldbookData(GLOBAL_TAOPI_BOOK, newData, false);
+    invalidateGlobalTaopiSyncCache();
   }
   await syncGlobalTaopiBookActivation().catch(() => {});
   await autoEnableWorldbookInHost(GLOBAL_TAOPI_BOOK).catch(() => {});
@@ -606,6 +608,7 @@ async function adoptGlobalCardGroup(oldCardTag) {
     };
     await saveRollbackSnapshot(snapshot);
     await saveWorldbookData(GLOBAL_TAOPI_BOOK, globalData, false);
+    invalidateGlobalTaopiSyncCache();
     await syncGlobalTaopiBookActivation();
     await autoEnableWorldbookInHost(GLOBAL_TAOPI_BOOK).catch(() => {});
     await refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], true).catch(() => {});
@@ -635,8 +638,15 @@ const WB_CACHE_TTL_MS = 1500;
 function invalidateWorldbookCache(bookName = '') {
   _wbNamesCache = null;
   _wbNamesCacheTs = 0;
-  if (bookName) _wbDataCache.delete(String(bookName).trim());
-  else _wbDataCache.clear();
+  if (bookName) {
+    const clean = sanitizeBookName(bookName);
+    _wbDataCache.delete(String(bookName).trim());
+    if (clean) _wbDataCache.delete(clean);
+    if (clean === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
+  } else {
+    _wbDataCache.clear();
+    invalidateGlobalTaopiSyncCache();
+  }
 }
 
 async function listWorldbookNames(force = false) {
@@ -1184,6 +1194,7 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
   const touched = [];
   for (const [bName, st] of bookStates.entries()) {
     await saveWorldbookData(bName, st.data, !st.existed);
+    if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
     touched.push(bName);
   }
   await refreshHostWorldbookUI(touched, true);
@@ -1199,6 +1210,7 @@ async function restoreBooksFromPlainMap(booksDataMap) {
   for (const [bName, data] of Object.entries(booksDataMap || {})) {
     if (data && typeof data === 'object') {
       await saveWorldbookData(bName, data, false);
+      if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
       restored.push(bName);
     }
   }
@@ -1225,12 +1237,14 @@ async function rollbackSnapshot(snapshot) {
         curData.entries[String(uid)] = JSON.parse(JSON.stringify(origEntry));
       }
       await saveWorldbookData(bName, curData, false);
+      if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
       restored.push(bName);
     }
   } else {
     for (const [bName, info] of Object.entries(snapshot.books)) {
       if (info && info.data) {
         await saveWorldbookData(bName, info.data, false);
+        if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
         restored.push(bName);
       }
     }
