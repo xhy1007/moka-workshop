@@ -1,0 +1,20 @@
+{
+  "version": "1.9.7",
+  "releasedAt": "2026-12-13T10:57:23.870Z",
+  "size": 1945460,
+  "sha256": "8beebcbf2910aca833041152bb6f7589f0f66e5d07243127075644b005c71ceb",
+  "changelog": [
+    "热更新与浮层加固：修复顶栏版本浮层 escapeHtml 报错，新增纯 JS SHA-256 兜底与镜像劫持页自动切换",
+    "记忆与隐私加固：补全 W1~W4 冷存储清理与非法数组导入防护，茶水间隐私黑名单扩展至 15 类敏感信息",
+    "AI 解析与补丁加固：线性 O(N) 思考标签剥离防 ReDoS，补齐 SSE 尾字节刷新、EJS 多行模板与空 find 拦截",
+    "活人感与旧端兼容：对齐晚班/夜班饭点口供、统一顶层 localStorage、补齐全部 dvh 前置 vh 回退与零后行断言"
+  ],
+  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v1.9.7",
+  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v1.9.7/moka-workshop.json",
+  "jsUrls": [
+    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.7/dist/moka-workshop.js",
+    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.7/dist/moka-workshop.js",
+    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.7/dist/moka-workshop.js",
+    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v1.9.7/dist/moka-workshop.js"
+  ]
+}

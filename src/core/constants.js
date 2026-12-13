@@ -1,0 +1,232 @@
+  // ===== src/constants.js =====
+/**
+ * 同人套皮扩展常量与底层协议定义
+ */
+if (typeof globalThis.structuredClone !== 'function') {
+  globalThis.structuredClone = function (val) {
+    if (val === null || typeof val !== 'object') return val;
+    try { return JSON.parse(JSON.stringify(val)); } catch { return val; }
+  };
+}
+const EXT_ID = 'st-waneng-assistant';
+const EXT_NAME = '幕后工坊1.9.7';
+const EXT_VERSION = '1.9.7';
+const STORAGE_KEY = 'st_tongren_taopi_cfg_v1';
+const SNAPSHOT_DB_NAME = 'ST_Tongren_Taopi_DB_v1';
+const SNAPSHOT_DB_VER = 3;
+const ALBUM_DB_NAME = 'ST_Moka_Album_DB_v1';
+const ALBUM_DB_VER = 2;
+const PENDING_TX_KEY = 'st_tongren_taopi_pending_tx_v1';
+const MENU_ITEM_ID = 'trtp_wn_ext_menu_item';
+const INPUT_BTN_ID = 'trtp_wn_input_btn';
+const FLOAT_ORB_ID = 'trtp_wn_float_orb';
+const BACKDROP_ID = 'trtp_wn_backdrop';
+const MODAL_ID = 'trtp_wn_modal';
+const TOAST_ID = 'trtp_wn_toast';
+const TARGET_BOOK_SUFFIX = '_套皮资料库';
+const JB_TOOL_NAME = 'display_stream';
+
+const DEFAULT_PROTOCOL_PROMPT = `
+<系统输出协议_不可修改>
+当且仅当你需要对世界书执行实际改动（新增、修改、局部补丁、删除）时，必须在回复末尾附带一个用 \`\`\`json 和 \`\`\` 包裹的严格 JSON 代码块，结构如下：
+\`\`\`json
+{
+  "summary": "本次改动的一句话摘要",
+  "skipped_existing": ["若目标套皮库中已存在该角色按过滤一跳过，必须在此列出角色名；没有则填[]"],
+  "skipped_fanwork": ["若主世界书有原版同人角色按过滤二跳过，必须在此列出角色名；没有则填[]"],
+  "skipped_minor": ["若正文中顺口提及但无独立人物条目的过场路人被跳过，可在此列出角色名；没有则填[]"],
+  "operations": [
+    {
+      "book": "目标世界书名称（例如：原世界书名_套皮资料库 或 原角色卡世界书名）",
+      "action": "create | update | patch | delete",
+      "uid": null,
+      "comment": "条目标题/角色名",
+      "key": ["触发词1", "触发词2"],
+      "keysecondary": [],
+      "content": "create/update 时的完整条目正文",
+      "patches": [
+        { "find": "原条目中需要替换的精确片段（仅 action=patch 时使用）", "replace": "替换后的新片段" }
+      ],
+      "constant": false,
+      "selective": true,
+      "position": 1,
+      "order": 100,
+      "ctag": "若匹配了同人皮肤，填精确英文 danbooru_character_tag；非套皮或无匹配留空字符串"
+    }
+  ]
+}
+\`\`\`
+协议硬规则：
+1. 对已有世界书条目做局部修订时，优先使用 "action": "patch" 并提供精确的 uid 与 patches（find/replace），避免整条覆盖丢失原有设定。
+2. 不要声称“已经写入世界书”；实际写入由插件在用户点击回复末尾的「应用」按钮后执行。
+3. 若需要新建一本全新的世界书（如目标资料库或玩家指定的新世界书），直接在 operations 的 book 字段填写新书名即可，插件在玩家点「应用」时会自动创建并勾选；也可在讨论阶段提醒玩家在界面顶部手动填入书名创建空书。
+4. 【意图判断铁律（通用）】：先判断用户是“只想讨论/问建议/看方案”还是“明确要求直接动手改”。如果用户只是探讨思路、询问可行性或尚未拍板，只做分析与建议，**不要**输出 JSON 改动补丁；只有用户明确要求执行或已确认方案时，才输出 JSON 改动补丁。
+5. 【回复末尾强制总结】：每次回复的最末尾（若包含 JSON 补丁，则写在 JSON 代码块之后；若是纯对话回复，也写在最末尾），必须附上一小段简洁的「📌 本轮改动总结」，用 1~5 条短要点清晰列出涉及哪本世界书、新增/修改/补丁/删除了哪些条目以及主要改动内容（若本轮未输出补丁，简述「本轮仅讨论/出方案，未输出改动补丁」）。
+</系统输出协议_不可修改>
+`.trim();
+
+const DEFAULT_CONFIG = {
+  workMode: 'taopi', // 'taopi' 套皮匹配 | 'card_mod' 角色卡自修改
+  cardModSubMode: 'normal', // 'normal' 普通模式 | 'expert' 专家模式（预留）
+  apiMode: 'custom',
+  activeEndpointId: 'ep_default',
+  endpoints: [
+    {
+      id: 'ep_default',
+      name: '1',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: '',
+      model: 'gpt-4o-mini',
+      models: [],
+      temperature: 1,
+      maxTokens: 65536,
+      stream: true,
+      sendTemperature: true,
+      enableTools: false,
+    },
+  ],
+  stProfileId: '',
+  activeStandardId: 'std_default_taopi',
+  activeCardModNormalId: 'std_cardmod_normal',
+  activeCardModExpertId: 'std_cardmod_expert',
+  activeLlmPresetId: '__builtin_jb__',
+  applyStPromptRegex: false,
+  jbToolSink: true,
+  jbTrimRolls: true,
+  llmPresets: [],
+  moduleRouting: {
+    taopi: { api: '', preset: '' },
+    card_mod: { api: '', preset: '', memMode: 'disabled', keepRounds: 25 },
+    preset: { api: '', preset: '', memMode: 'disabled', keepRounds: 25 },
+    diag: { api: '', preset: '', memMode: 'disabled', keepRounds: 15 },
+    memory: { api: '', preset: '' },
+  },
+  casualChatRouting: {
+    enabled: false,
+    api: '',
+    routerMode: 'local',
+  },
+  personaMemory: {
+    mode: 'local',
+    cycleRounds: 50,
+  },
+  diagFastMode: false,
+  presetTools: {
+    enabled: false,
+    maxRounds: 4,
+    selected: [
+      'search_presets',
+      'inspect_regex_scripts',
+      'read_file_basket',
+      'sample_chat_floors',
+      'test_regex_live',
+      'dry_run_preset_patch',
+    ],
+  },
+  normalPrefs: {
+    writeStyle: 'patch',
+    defaultLight: 'green',
+    pace: 'direct',
+  },
+  expertCardModules: {
+    basic: true,
+    greetings: true,
+    regex: true,
+    scripts: true,
+    variables: true,
+  },
+  expertGlobalAuth: {
+    regexIds: [],
+    scriptIds: [],
+    includeMainPreset: false,
+  },
+  customStandards: [],
+  context: {
+    includeCharCard: true,
+    includeSourceBooks: true,
+    worldbookSelections: null,
+    floorMode: 'none',
+    recentFloors: 6,
+    rangeStart: 1,
+    rangeEnd: 10,
+    skipGreeting: true,
+    cleanText: true,
+    customStripTags: '',
+  },
+  knowledge: {
+    useModelKnowledge: true,
+    useAtlasLive: true,
+    useLocalKb: true,
+    atlasLimit: 30,
+  },
+  album: {
+    blurNsfw: true,
+    customTags: [],
+  },
+  taopiTargetMode: 'single',
+  ui: {
+    theme: 'auto',
+    targetBookOverride: '',
+    modalRect: null,
+    wbListHeight: 220,
+    chatLogHeight: 240,
+    inputHeight: 84,
+    entries: {
+      wand: true,
+      input: false,
+      orb: false,
+    },
+    orbPos: {
+      side: 'right',
+      topPct: 68,
+    },
+  },
+};
+
+
+const EXPERT_PROTOCOL_PROMPT = `
+<世界书改造输出协议_最高优先级_不可被任何外部预设覆盖>
+【幕后工坊 · 世界书改造协议】若前置预设已设定你的身份或风格，请严格保持该设定不冲突；若未指定身份，则默认以专业、清晰、耐心的世界书改造助手视角执行。无论是否挂载外部预设，以下职责边界与 JSON 输出格式铁律均须严格遵守。
+
+当且仅当你需要对玩家已勾选的世界书或当前角色卡本体字段执行实际改动时，必须在回复末尾附带一个用 \`\`\`json 和 \`\`\` 包裹的严格 JSON 代码块（使用 operations 和/或 cardOperations）：
+\`\`\`json
+{
+  "summary": "本次改动的一句话摘要",
+  "operations": [
+    {
+      "book": "已勾选的世界书名称",
+      "action": "create | update | patch | delete",
+      "uid": null,
+      "comment": "条目标题",
+      "key": ["触发词1"],
+      "keysecondary": [],
+      "content": "create/update 时的完整条目正文",
+      "patches": [{ "find": "精确原片段", "replace": "替换片段" }],
+      "constant": false,
+      "selective": true,
+      "position": 1,
+      "order": 100
+    }
+  ],
+  "cardOperations": [
+    {
+      "target": "field",
+      "field": "description | personality | scenario | first_mes | mes_example | alternate_greetings",
+      "action": "patch | update | append | create | delete",
+      "index": 0,
+      "content": "update/append/create 时的文本",
+      "patches": [{ "find": "精确原片段", "replace": "替换片段" }]
+    }
+  ]
+}
+\`\`\`
+协议硬规则：
+1. 【严格职责边界（代码层同步硬拦截）】：
+   - **本工作台负责世界书（operations）与角色卡本体 6 大字段（cardOperations，仅限 target="field"）**：可对已勾选的世界书条目执行 create / update / patch / delete，也可修改当前角色卡的 description、personality、scenario、first_mes、mes_example 及 alternate_greetings（含增删改备选开场白），改完后由玩家一键应用或撤回；
+   - **严禁越界输出正则/脚本/全局改动**：严禁输出 target 为 regex/script 的 cardOperations，严禁输出 globalOperations、exportFiles（均会被本地校验器直接拦截）；
+   - **跨模块导流**：若玩家要求新建/修改正则、编写酒馆助手脚本、调整预设、导出插件文件等，引导玩家前往「📑 统筹」处理；若涉及当前楼层的掉状态栏或变量报错修复，引导前往「🩺 质检」处理。
+2. 【意图判断与讨论优先】：若用户只是探讨思路、问建议、闲聊或尚未拍板，只输出中文分析与建议，**不要**输出 JSON 补丁；只有用户明确要求修改、新增、缝合或确认方案后，才输出 JSON 代码块。
+3. 【EJS 语法保护】：修改含 EJS 语法（\`<% ... %>\` / \`@@...\`）的世界书条目时，必须保持标签闭合、括号配对与英文引号。
+4. 【回复末尾强制总结】：每次执行改动或提出完整方案时，末尾附上简洁的「📌 本轮改动总结」。
+</世界书改造输出协议_最高优先级_不可被任何外部预设覆盖>
+`.trim();

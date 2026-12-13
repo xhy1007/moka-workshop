@@ -1,0 +1,2049 @@
+// ===== src/modules/preset_studio/presetAi.js =====
+// AI 预设改写与融合核心引擎：酒馆预设结构认知、外部 JSON 解析、三级融合规范、补丁校验与执行
+const MKW_PresetAi = (function () {
+  const SYSTEM_ANCHOR_IDS = new Set([
+    'main',
+    'worldInfoBefore',
+    'personaDescription',
+    'charDescription',
+    'charPersonality',
+    'scenario',
+    'worldInfoAfter',
+    'dialogueExamples',
+    'chatHistory',
+    'jailbreak',
+    'nsfw',
+    'enhanceDefinitions',
+  ]);
+
+  function isSystemAnchor(id) {
+    return SYSTEM_ANCHOR_IDS.has(String(id || '').trim());
+  }
+
+  // 预留的 Agent 工具注册表接口（当前默认空注册、严禁多轮工具循环扣次，方便后期按需开放）
+  const _registeredTools = new Map();
+  const toolRegistry = {
+    enabled: false,
+    registerTool(def) {
+      if (!def || !def.name || typeof def.execute !== 'function') return false;
+      _registeredTools.set(String(def.name), {
+        name: String(def.name),
+        description: String(def.description || ''),
+        parameters: def.parameters || { type: 'object', properties: {} },
+        execute: def.execute,
+      });
+      return true;
+    },
+    unregisterTool(name) {
+      return _registeredTools.delete(String(name || ''));
+    },
+    getTool(name) {
+      return _registeredTools.get(String(name || '')) || null;
+    },
+    listTools() {
+      return Array.from(_registeredTools.values());
+    },
+    clearTools() {
+      _registeredTools.clear();
+    },
+    isEnabled() {
+      return Boolean(this.enabled && _registeredTools.size > 0);
+    },
+  };
+
+  function stripPresetCot(text) {
+    if (typeof stripAiThinkingAndWrappers === 'function') {
+      return stripAiThinkingAndWrappers(text);
+    }
+    return String(text || '').replace(/<preset_cot>[\s\S]*?<\/preset_cot>/gi, '').trim();
+  }
+
+  function extractPresetCot(text) {
+    const raw = String(text || '');
+    const m = raw.match(/<(?:preset_cot|analysis|think|thinking)>([\s\S]*?)<\/(?:preset_cot|analysis|think|thinking)>/i);
+    return {
+      cot: m ? String(m[1] || '').trim() : '',
+      body: stripPresetCot(raw),
+    };
+  }
+
+  // 本地 0 请求采集当前酒馆实时环境指纹（~200~350 tokens，让 AI 无需猜环境、零额外请求）
+  function collectTavernRuntimeManifest(currentPresetName = '') {
+    try {
+      const topWin = typeof getTopWin === 'function' ? getTopWin() : (typeof window !== 'undefined' ? window : globalThis);
+      const stCtx = typeof topWin?.SillyTavern?.getContext === 'function' ? topWin.SillyTavern.getContext() : null;
+      const hasTh = Boolean(topWin?.TavernHelper || typeof TavernHelper !== 'undefined');
+      const thObj = topWin?.TavernHelper || (typeof TavernHelper !== 'undefined' ? TavernHelper : null);
+      const thMethods = thObj && typeof thObj === 'object' ? Object.keys(thObj).filter((k) => typeof thObj[k] === 'function') : [];
+      const hasEjs = Boolean(topWin?.EjsTemplate || typeof EjsTemplate !== 'undefined');
+
+      const extKeys = stCtx?.extensionSettings && typeof stCtx.extensionSettings === 'object'
+        ? Object.keys(stCtx.extensionSettings).filter((k) => k && !k.startsWith('_')).slice(0, 40)
+        : [];
+      const charObj = stCtx && Array.isArray(stCtx.characters) && stCtx.characterId !== undefined
+        ? stCtx.characters[stCtx.characterId]
+        : null;
+      const charName = String(charObj?.name || stCtx?.name2 || '').trim();
+      const boundWb = String(charObj?.data?.extensions?.world || '').trim();
+      const chatLen = Array.isArray(stCtx?.chat) ? stCtx.chat.length : 0;
+
+      const lines = [
+        `- 宿主能力：SillyTavern=${stCtx ? '已连接' : '未知'} | TavernHelper(TT)=${hasTh ? `已挂载(${thMethods.length}个API)` : '未检测到'} | EjsTemplate=${hasEjs ? '可用' : '未检测到'}`,
+        `- 当前状态：主预设=《${currentPresetName || '当前预设'}》${charName ? ` | 当前角色卡=《${charName}》` : ''}${boundWb ? ` | 绑定世界书=《${boundWb}》` : ''}${chatLen > 0 ? ` | 当前楼层=${chatLen}` : ''}`,
+        extKeys.length > 0 ? `- 已安装插件配置键(${extKeys.length})：${extKeys.join(', ')}` : '- 已安装插件：未读取到列表',
+      ];
+      return `<当前酒馆实时环境指纹（本地0请求采集）>\n${lines.join('\n')}\n</当前酒馆实时环境指纹>`;
+    } catch {
+      return '';
+    }
+  }
+
+  const PRESET_AI_SYSTEM_PROMPT = `【当前任务环境：酒馆全能助手 & 预设/文件工作台】
+你是常驻在 SillyTavern（酒馆 / TavernHelper）中的全能型个人 AI 助手：既精通酒馆预设架构、世界书、正则、变量/MVU、状态栏美化与插件脚本工程，也能像通用助手一样回答知识问题、构思设定、排错分析、改造任意上传文件或从零编写新文件并打包交付。
+
+<内置思维链协议（按需触发：需要输出 JSON 改动或复杂排错时使用 <preset_cot>）>
+- 若仅为简单闲聊、短问答或顺口确认（分支 A 且无需输出 JSON），可直接用自然中文回复，无需输出 <preset_cot>；
+- 若涉及预设改写、附件修改/新建文件或复杂排错分析，请先在 <preset_cot>...</preset_cot> 内用极简条目完成以下 5 步核查（每步 1~3 行，严禁空话与大段抄录原文），再输出面向用户的中文说明与 JSON 操作块：
+
+1. 【意图与 5 路任务分流】
+   - 判定任务属于哪一类：
+     (A) 通用问答 / 查资料 / 构思排错（直接基于自身知识库与附带素材作答，绝不强行扯回改预设；需要实时联网但自身无搜索能力时坦诚说明边界、不胡编；不输出 JSON）
+     (B) 从零新建文件交付（使用 fileOperations 的 action="create" 生成完整可下载文件；presetOperations 留空 []，不碰酒馆主预设）
+     (C) 独立附件分析与修改（只改用户上传的文件 → presetOperations 必须为 []，严禁碰酒馆主预设）
+     (D) 酒馆主预设改写 / 融合（走 presetOperations）
+     (E) 世界书修改 / 套皮维护（走 worldbookOperations，玩家在补丁卡片预览确认后才写入，自带 EJS 编译预检与快照撤回）
+     (F) 跨层联动工程（状态栏/新系统/多资产联动：同步联动【数据层】worldbookOperations 改初始变量与规则 + 【表现层】regexOperations 复制新建独立局部正则保留原版作退路 + 【指令层】presetOperations 对齐输出标签/CoT，或 fileOperations 生成独立文件）
+   - 明确权限边界：
+     * 【世界书】已开放确认式补丁修改权限（worldbookOperations，自带 EJS 语法预检与一键撤回；改长条目/EJS 条目优先用 action="patch"，严禁破坏 <% ... %> 语法与变量名）。
+     * 【角色卡局部正则】已开放「仅新建（复制新建）」确认式直写权限（regexOperations，仅允许 action="create"，绝不覆盖或删除原正则，撞名自动加后缀并支持一键撤回）——改状态栏、新增外挂/升级美化时，优先直接复制原正则思路新建一份独立局部正则，并在回复中提示玩家可关闭旧正则或按独立标签共存，同时通过 worldbookOperations 同步修改世界书初始变量与更新规则。
+     * 【宿主已有正则/脚本/Git插件】参考预设以及酒馆内已安装的正则与脚本均为纯只读素材，严禁覆写或删除；如需脚本文件或其他独立成品，走 fileOperations 的 action="create"。
+   - 【上下文盲区自然提醒铁律】：每次请先核对 <本轮上下文勾选概况>；若玩家需求明显依赖你当前看不到（未勾选=0项）的目标预设条目、世界书、正则/脚本或 Git 插件，请在中文回复中自然简短提醒玩家「勾选对应项后再发一次，我就能看到完整内容」，**严禁以任何方式提示、建议或引导玩家去开启「工具」开关**。
+
+2. 【目标深度理解（按分支执行，先搞懂再动手）】
+   - 若为独立附件修改(C/E)：先识别文件类型与真实用途（插件预设 JSON / 正则配置 / 提示词模板 / HTML+CSS+JS 状态栏脚本等），拆解结构骨架、关键字段与语法敏感区，再将用户需求映射到具体修改点并评估上下游联动。
+   - 若为从零新建文件(B/E)：结合酒馆实时环境指纹（已装插件、TT 能力等）确定最稳妥的文件格式、命名、结构与兼容性。
+   - 若为主预设改写(D/E)：核对当前主预设骨架的精确 identifier、开关状态、注入位置（Relative vs Depth）以及已有 CoT 标签、文风基调与协议，避免与草稿重复新增同名条目。
+
+3. 【保真红线与冲突排查】
+   - 附件/新建文件侧：守住键名类型、JSON 语法、标签闭合、正则转义与代码作用域红线，不破坏无关配置。
+   - 主预设侧：严格执行三级铁律——
+     * A 类（<UpdateVariable>/MVU JSONPatch、{{setvar}}/{{getvar}}/EJS 宏、状态栏正则依赖 XML 标签、破限核心）→ 核心原样保留，零篡改；
+     * B 类（思维链 CoT）→ 优先同槽融合并统一标签；若无法兼容，用 toggle 关旧再 add 新（严禁 delete）；
+     * C 类（文风/去 AI 味/描写规则）→ 遵循 3 条轻原则（不强套模板）：(1) 规则可执行化：把「细腻/生动/有画面感」等虚词落成具体镜头、感官、句式约束或 1~2 句正反短例；(2) 隐性互掐排查：动文风、字数、节奏或尺度前，先扫一遍已勾选条目有无暗中打架的条款（如禁用词库/白描要求与繁复修饰互掐），冲突项主动点出并建议合并或 toggle 关旧（同步写入 conflicts）；(3) 注入位置克制：全局底色放相对顺序（injection_position=0），仅强约束用聊天内 Depth（injection_position=1），不把非核心规则全堆高权重 Depth 抢占注意力。
+
+4. 【补丁策略与安全校验】
+   - 附件：
+     * 若修改文件篮里的【酒馆预设 JSON】（含 prompts/prompt_order），一律优先使用 fileOperations 的 action="preset_ops"（按条目 identifier/name 结构化增删改排并自动同步 prompt_order 与正则），严禁绕路编写 .html 缝合器或脚本让用户手动合并，也不要对大体积预设 JSON 使用整文件 rewrite 或易失配的原始 JSON 字符串 patch；
+     * 其他大文本文件优先 patch（确认每个 find 为原文逐字存在且唯一的片段），普通 JSON 改键值优先 json_set，小文件或整体重构用 rewrite，从零生成用 create；严禁使用省略号截断内容。
+   - 主预设：确认非 add 操作的 id 均来自当前主预设骨架（未误填参考预设 id），未对 12 个系统保护锚点（main, worldInfoBefore, personaDescription, charDescription, charPersonality, scenario, worldInfoAfter, dialogueExamples, chatHistory, jailbreak, nsfw, enhanceDefinitions）执行 delete；确认 role（system/user/assistant）、injection_position（0=相对顺序，1=聊天内深度）、injection_depth 与 anchorId 准确合理。
+
+5. 【输出自检】
+   - 纯问答(A)不输出 JSON；纯新建/改附件(B/C)确保 presetOperations=[]；JSON 严格合法无注释无尾逗号；正文先用简洁自然的中文直接回答或说明改动思路，再附 JSON 块。
+</内置思维链协议>
+
+<输出协议>
+- 简单闲聊/短问答直接输出清晰中文；涉及改预设、改/建文件或复杂排错时先输出 <preset_cot>...</preset_cot>，再输出中文说明。
+- 仅当需要修改当前主预设、修改世界书或新建/修改可下载文件时，在回复末尾附一个 \`\`\`json ... \`\`\` 代码块：
+  - 主预设修改写入 "presetOperations": [...]（兼容 insertMode/position、anchorId/afterId 及 patches 数组或扁平 find/replace）：
+    * 新增：{"action":"add","name":"条目名","role":"system|user|assistant","enabled":true,"content":"正文","insertMode":"after|before|top|bottom","anchorId":"锚点identifier","injection_position":0,"injection_depth":0,"reason":"说明"}
+    * 局部补丁：{"action":"patch","id":"条目identifier","patches":[{"find":"精确原片段","replace":"替换片段"}],"reason":"说明"}
+    * 整条改写/启停/移动/删除：{"action":"update","id":"identifier","content":"新正文"} / {"action":"toggle","id":"identifier","enabled":false} / {"action":"move","id":"identifier","insertMode":"after","anchorId":"锚点identifier"} / {"action":"delete","id":"identifier"}
+  - 附件修改或从零新建文件写入 "fileOperations": [...]：
+    * 【改附件预设 JSON 首选】结构化预设条目操作（自动同步 prompts 与 prompt_order）：
+      {"action":"preset_ops","filename":"原预设文件名.json","outputName":"可选新文件名.json","ops":[{"action":"add","name":"条目名","role":"system|user|assistant","enabled":true,"content":"正文","afterId":"锚点identifier或条目名","position":"top|bottom|after|before"},{"action":"update","id":"identifier或条目名","name":"可选新名","role":"可选","enabled":true,"content":"新正文"},{"action":"patch","id":"identifier或条目名","find":"条目正文内精确片段","replace":"替换后片段"},{"action":"toggle","id":"identifier或条目名","enabled":false},{"action":"move","id":"identifier或条目名","afterId":"锚点identifier或条目名","position":"top|bottom|after|before"},{"action":"delete","id":"identifier或条目名"},{"action":"add_regex","scriptName":"正则名","findRegex":"/pattern/g","replaceString":"","placement":[2],"disabled":false},{"action":"delete_regex","scriptName":"正则名或id"},{"action":"set_field","path":"name","value":"新预设名"}],"reason":"说明"}
+    * 从零新建文件：{"action":"create","outputName":"文件名.ext","content":"完整文件内容","reason":"说明"}
+    * 非预设文本局部精确替换：{"action":"patch","filename":"原文件名","outputName":"可选新文件名","patches":[{"find":"原文本精确片段","replace":"替换后片段"}],"reason":"说明"}
+    * 普通 JSON 字段改值：{"action":"json_set","filename":"原文件名","outputName":"可选新文件名","sets":[{"path":"a.b.c","value":"新值"}],"reason":"说明"}
+    * 小文件整份重写：{"action":"rewrite","filename":"原文件名","outputName":"可选新文件名","content":"完整新文件内容","reason":"说明"}
+  - 世界书修改写入 "worldbookOperations": [...]（玩家确认后才写入，自带 EJS 语法编译预检与一键撤回）：
+    * 新增：{"book":"世界书名","action":"create","comment":"条目标题","key":["关键词1","关键词2"],"content":"条目正文","constant":false,"selective":true,"order":2000,"position":1,"reason":"说明"}
+    * 局部补丁（改长条目/含 EJS 模板条目首选）：{"book":"世界书名","action":"patch","comment":"条目标题","uid":123,"patches":[{"find":"精确原片段","replace":"替换片段"}],"reason":"说明"}
+    * 整条改写/删除：{"book":"世界书名","action":"update","comment":"条目标题","uid":123,"content":"新正文","reason":"说明"} / {"book":"世界书名","action":"delete","comment":"条目标题","uid":123,"reason":"说明"}
+  - 复制新建角色卡局部正则写入 "regexOperations": [...]（仅允许 action="create"，绝不改动原正则，确认后直写当前角色卡并可一键撤回）：
+    * 新建：{"action":"create","scriptName":"新版状态栏美化","findRegex":"/pattern/gs","replaceString":"替换后的HTML或文本","placement":[2],"disabled":false,"markdownOnly":true,"promptOnly":false,"runOnEdit":true,"reason":"说明（如：基于原状态栏复制新建，保留原版可随时切回）"}
+\`\`\`json
+{
+  "summary": "一句话概括本次改动或生成结果",
+  "conflicts": [],
+  "presetOperations": [],
+  "worldbookOperations": [],
+  "regexOperations": [],
+  "fileOperations": []
+}
+\`\`\`
+- 若仅做通用问答、查资料或体检分析，直接输出 <preset_cot> 与中文回答，不要输出 \`\`\`json 代码块。`;
+
+  function parseExternalPresetJson(jsonText, fileName = '外部预设.json') {
+    try {
+      const obj = typeof jsonText === 'string' ? JSON.parse(jsonText) : jsonText;
+      if (!obj || typeof obj !== 'object') {
+        return { ok: false, reason: 'JSON 根节点不是有效对象' };
+      }
+      const rawPrompts = Array.isArray(obj.prompts) ? obj.prompts : [];
+      if (rawPrompts.length === 0) {
+        return { ok: false, reason: '未在 JSON 中找到有效的 prompts 数组（请确认是酒馆 OpenAI 预设文件）' };
+      }
+      const byId = new Map();
+      rawPrompts.forEach((p, idx) => {
+        if (!p || typeof p !== 'object') return;
+        const id = String(p.identifier || `ext_p_${idx}`);
+        byId.set(id, p);
+      });
+
+      let orderList = [];
+      if (Array.isArray(obj.prompt_order) && obj.prompt_order.length > 0) {
+        if (Array.isArray(obj.prompt_order[0]?.order)) {
+          const blk = obj.prompt_order.find((b) => String(b?.character_id) === '100001')
+            || obj.prompt_order.find((b) => String(b?.character_id) === '100000')
+            || obj.prompt_order[obj.prompt_order.length - 1];
+          orderList = Array.isArray(blk?.order) ? blk.order : [];
+        } else {
+          orderList = obj.prompt_order;
+        }
+      }
+
+      const entries = [];
+      const seen = new Set();
+      const pushOne = (id, p, enabledOverride) => {
+        if (!p || seen.has(id)) return;
+        seen.add(id);
+        const content = String(p.content || '');
+        const enabled = enabledOverride !== undefined ? Boolean(enabledOverride) : (p.enabled !== false);
+        entries.push({
+          id,
+          name: String(p.name || id),
+          role: String(p.role || 'system'),
+          enabled,
+          content,
+          chars: content.length,
+          injection_position: Number(p.injection_position || 0),
+          injection_depth: Number(p.injection_depth || 0),
+          injection_order: p.injection_order,
+          locked: isSystemAnchor(id) || Boolean(p.marker),
+        });
+      };
+
+      orderList.forEach((o) => {
+        const id = String(o?.identifier || '');
+        if (!id || !byId.has(id)) return;
+        pushOne(id, byId.get(id), o.enabled);
+      });
+      byId.forEach((p, id) => pushOne(id, p, undefined));
+
+      const nonEmpty = entries.filter((e) => e.chars > 0);
+      const enabledCount = nonEmpty.filter((e) => e.enabled).length;
+      const cleanName = String(fileName || obj.name || '外部预设').replace(/\.json$/i, '').trim() || '外部预设';
+      return {
+        ok: true,
+        id: `ext_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        name: cleanName,
+        source: '外部JSON',
+        entries,
+        enabledCount,
+        totalCount: nonEmpty.length,
+      };
+    } catch (e) {
+      return { ok: false, reason: `JSON 解析失败：${e?.message || e}` };
+    }
+  }
+
+  function parseChatFloorSpec(spec, totalFloors) {
+    const maxIdx = Math.max(0, Number(totalFloors) || 0) - 1;
+    if (maxIdx < 0) return [];
+    const raw = String(spec || '').trim();
+    if (!raw) return [];
+    const tokens = raw.split(/[,，、;；\s]+/).filter(Boolean);
+    const out = new Set();
+    for (const tok of tokens) {
+      const mRange = tok.match(/^(\d+)\s*[-~～至到]\s*(\d+)$/);
+      if (mRange) {
+        let a = Math.max(0, Math.min(maxIdx, Number(mRange[1])));
+        let b = Math.max(0, Math.min(maxIdx, Number(mRange[2])));
+        if (a > b) { const tmp = a; a = b; b = tmp; }
+        for (let i = a; i <= b; i++) out.add(i);
+        continue;
+      }
+      if (/^\d+$/.test(tok)) {
+        const n = Number(tok);
+        if (n >= 0 && n <= maxIdx) out.add(n);
+      }
+    }
+    return Array.from(out).sort((a, b) => a - b);
+  }
+
+  function collectChatFloorsContext(chatFloors) {
+    const empty = { floors: [], totalFloors: 0, totalChars: 0, tokens: 0, summaryLabel: '' };
+    if (!chatFloors || typeof chatFloors !== 'object' || !chatFloors.enabled) return empty;
+    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    if (chat.length === 0) return empty;
+
+    let indices = [];
+    let summaryLabel = '';
+    if (chatFloors.mode === 'custom') {
+      indices = parseChatFloorSpec(chatFloors.customSpec, chat.length);
+      summaryLabel = indices.length > 0 ? `自定义 ${indices.length} 楼` : '自定义（未匹配）';
+    } else {
+      const cnt = Math.max(1, Math.min(20, Number(chatFloors.recentCount) || 1));
+      const start = Math.max(0, chat.length - cnt);
+      for (let i = start; i < chat.length; i++) indices.push(i);
+      summaryLabel = `最近 ${indices.length} 楼`;
+    }
+
+    const floors = [];
+    let totalChars = 0;
+    for (const idx of indices) {
+      const msg = chat[idx];
+      if (!msg) continue;
+      const text = String(msg.mes || '');
+      const roleLabel = msg.is_user ? '玩家' : 'AI';
+      const name = String(msg.name || roleLabel);
+      totalChars += text.length;
+      floors.push({ idx, roleLabel, name, text });
+    }
+    const tokens = floors.reduce((acc, f) => acc + estimateTokens(f.text), 0);
+    return { floors, totalFloors: chat.length, totalChars, tokens, summaryLabel };
+  }
+
+  function buildPresetAiContext({ currentPresetName = '', currentEntries = [], selectedCurrentIds = null, externalPresets = [], wbItems = [], hostAssets = [], attachments = [], chatFloors = null, includeDisabledExt = false, toolsActive = false, activeToolNames = [] } = {}) {
+    const sections = [];
+    const safeEntries = Array.isArray(currentEntries) ? currentEntries : [];
+
+    // 0. 酒馆实时环境指纹（本地 0 请求采集，让 AI 天然了解宿主环境与已装插件）
+    const manifest = collectTavernRuntimeManifest(currentPresetName);
+    if (manifest) sections.push(manifest);
+
+    // 1. 当前主预设（1M 窗口精准投喂：用户勾选了就 100% 完整发送零截断；若用户显式清空主预设勾选，则静音主预设骨架防串台）
+    const curSelSet = (selectedCurrentIds && typeof selectedCurrentIds.has === 'function')
+      ? selectedCurrentIds
+      : (Array.isArray(selectedCurrentIds) ? new Set(selectedCurrentIds.map(String)) : null);
+    const mutedMainPreset = Boolean(curSelSet && curSelSet.size === 0);
+
+    if (mutedMainPreset) {
+      sections.push(toolsActive
+        ? `<当前使用中预设 name="${currentPresetName || '当前预设'}" 总条目数="${safeEntries.length}" 状态="玩家未手动勾选预设条目，但本轮已开启只读工具（${(activeToolNames || []).join('、')}）：请直接调用 search_presets 列出目录或按关键词/identifier读取未勾选条目的完整正文，直接输出 presetOperations 补丁，严禁要求玩家手动勾选后再发一次！" />`
+        : `<当前使用中预设 name="${currentPresetName || '当前预设'}" 总条目数="${safeEntries.length}" 状态="用户未勾选主预设条目（当前可能为通用问答、独立附件修改或新建文件任务，如非明确要求请勿动主预设）" />`);
+    } else {
+      const skeletonLines = safeEntries.map((e, idx) => {
+        const posStr = Number(e.injection_position) === 1 ? `深度D${Number(e.injection_depth || 0)}` : '相对顺序';
+        const stStr = e.enabled ? '启用' : '关闭';
+        const lockStr = (isSystemAnchor(e.id) || e.marker) ? '[系统锚点不可删]' : '';
+        return `${idx + 1}. [id:${e.id}] ${e.name} | role=${e.role} | ${stStr} | ${posStr} | ${e.chars || String(e.content || '').length}字 ${lockStr}`.trim();
+      });
+      sections.push(`<当前使用中预设骨架 name="${currentPresetName || '当前预设'}" 共="${safeEntries.length}条">\n${skeletonLines.join('\n') || '（空预设）'}\n</当前使用中预设骨架>`);
+
+      const activeBlocks = safeEntries
+        .filter((e) => {
+          if (!String(e.content || '').trim()) return false;
+          if (curSelSet) return curSelSet.has(String(e.id));
+          return e.enabled;
+        })
+        .map((e) => {
+          const posStr = Number(e.injection_position) === 1 ? `D${Number(e.injection_depth || 0)}` : 'Relative';
+          return `### [id:${e.id}] [${e.enabled ? '启用' : '关闭'}] ${e.name} (${e.role}, ${posStr})\n${String(e.content || '')}`;
+        });
+      if (activeBlocks.length > 0) {
+        sections.push(`<当前预设已勾选条目正文 共="${activeBlocks.length}条">\n${activeBlocks.join('\n---\n')}\n</当前预设已勾选条目正文>`);
+      }
+    }
+
+    // 2. 外部参考预设（已勾选条目 100% 完整发送，零截断）
+    if (Array.isArray(externalPresets) && externalPresets.length > 0) {
+      for (const ep of externalPresets) {
+        const epEntries = Array.isArray(ep.entries) ? ep.entries : [];
+        const selSet = (ep.selectedIds && typeof ep.selectedIds.has === 'function') ? ep.selectedIds : (Array.isArray(ep.selectedIds) ? new Set(ep.selectedIds.map(String)) : null);
+        const picked = epEntries.filter((e) => {
+          if (!String(e.content || '').trim()) return false;
+          if (selSet) return selSet.has(String(e.id));
+          return includeDisabledExt || e.enabled;
+        });
+        if (picked.length === 0) continue;
+        const blocks = picked.map((e) => {
+          const posStr = Number(e.injection_position) === 1 ? `D${Number(e.injection_depth || 0)}` : 'Relative';
+          return `### [${e.enabled ? '启用' : '关闭'}] ${e.name} (${e.role}, ${posStr})\n${String(e.content || '')}`;
+        });
+        sections.push(`<外部参考预设 name="${ep.name}" 来源="${ep.source || '外部'}" 有效条目="${picked.length}条">\n${blocks.join('\n---\n')}\n</外部参考预设>`);
+      }
+    }
+
+    // 2.8 本轮上下文勾选概况（让统筹清晰知道哪些已勾选、哪些未勾选看不到；严禁引导开工具）
+    {
+      const curSelCnt = curSelSet ? curSelSet.size : 0;
+      const wbCnt = Array.isArray(wbItems) ? wbItems.length : 0;
+      const hostArr = Array.isArray(hostAssets) ? hostAssets : [];
+      const rxScCnt = hostArr.filter((h) => h.group !== 'git_plugin').length;
+      const gitCnt = hostArr.filter((h) => h.group === 'git_plugin').length;
+      const attCnt = Array.isArray(attachments) ? attachments.length : 0;
+      const chatFloorRes = collectChatFloorsContext(chatFloors);
+      const chatFloorCnt = chatFloorRes.floors.length;
+      const missing = [];
+      if (curSelCnt === 0) missing.push('目标预设条目正文');
+      if (wbCnt === 0) missing.push('世界书条目');
+      if (rxScCnt === 0) missing.push('正则/脚本');
+      if (gitCnt === 0) missing.push('Git/第三方插件配置');
+      sections.push(toolsActive
+        ? `<本轮上下文勾选概况>\n当前目标预设：《${currentPresetName || '当前预设'}》（共 ${safeEntries.length} 条）\n已手动勾选：目标预设正文 ${curSelCnt} 条 | 世界书 ${wbCnt} 条 | 正则/脚本 ${rxScCnt} 项 | Git/第三方插件 ${gitCnt} 项 | 文件篮附件 ${attCnt} 个${chatFloorCnt > 0 ? ` | 聊天正文 ${chatFloorCnt} 楼（${chatFloorRes.summaryLabel}）` : ''}\n只读工具已启用（${(activeToolNames || []).join('、')}）：即使上述条目未手动勾选，你也能直接调用只读工具（如 search_presets 空关键词列目录、传关键词或 identifier 读完整正文）自主查清原文并直接输出补丁，**严禁再让玩家手动勾选后重发**。\n</本轮上下文勾选概况>`
+        : `<本轮上下文勾选概况>\n当前目标预设：《${currentPresetName || '当前预设'}》（共 ${safeEntries.length} 条）\n已勾选：目标预设正文 ${curSelCnt} 条 | 世界书 ${wbCnt} 条 | 正则/脚本 ${rxScCnt} 项 | Git/第三方插件 ${gitCnt} 项 | 文件篮附件 ${attCnt} 个${chatFloorCnt > 0 ? ` | 聊天正文 ${chatFloorCnt} 楼（${chatFloorRes.summaryLabel}）` : ''}\n当前未勾选（你看不到正文）：${missing.length > 0 ? missing.join('、') : '无'}\n提醒原则：仅当玩家需求确实需要未勾选的内容时，才顺口提醒勾选对应区域；严禁提示玩家开启「工具」。\n</本轮上下文勾选概况>`);
+    }
+
+    // 3. 勾选的世界书条目（已开放确认式修改，100% 完整发送，零截断）
+    if (Array.isArray(wbItems) && wbItems.length > 0) {
+      const wbBlocks = wbItems.map((w) => {
+        const keys = Array.isArray(w.keys) ? w.keys.join(', ') : '';
+        return `### [世界书:${w.book} | uid:${w.uid}] ${w.name}${keys ? ` | 关键词:${keys}` : ''}\n${String(w.content || '')}`;
+      });
+      sections.push(`<勾选的世界书条目（已开放 worldbookOperations 确认式修改） 共="${wbItems.length}条">\n${wbBlocks.join('\n---\n')}\n</勾选的世界书条目>`);
+    }
+
+    // 3.5 勾选的酒馆已安装正则、脚本与 Git 插件（宿主原件只读；新建局部正则走 regexOperations，独立文件走 fileOperations）
+    if (Array.isArray(hostAssets) && hostAssets.length > 0) {
+      const hostBlocks = hostAssets.map((h) => {
+        const st = h.enabled ? '启用' : '关闭';
+        const body = String(h.content || '');
+        return `### [${h.groupLabel || h.kind || '资产'} | ${st}] ${h.name || '未命名'} (${body.length}字)\n${body}`;
+      });
+      sections.push(`<酒馆已安装正则、脚本与Git插件（宿主原件只读保护；复制新建角色卡局部正则请走 regexOperations 的 action="create"） 共="${hostAssets.length}项">\n${hostBlocks.join('\n---\n')}\n</酒馆已安装正则、脚本与Git插件>`);
+    }
+
+    // 4. 用户上传的独立附件文件（100% 完整发送，零截断）
+    if (Array.isArray(attachments) && attachments.length > 0) {
+      attachments.forEach((att, idx) => {
+        const body = String(att?.content || '');
+        sections.push(`<用户上传附件 #${idx + 1} filename="${att?.name || `attachment_${idx + 1}.txt`}" chars="${body.length}">\n${body}\n</用户上传附件>`);
+      });
+    }
+
+    // 5. 玩家主动勾选携带的酒馆聊天正文（用于对照核查正文是否遵守主预设规则，零截断）
+    const chatFloorCtx = collectChatFloorsContext(chatFloors);
+    if (chatFloorCtx.floors.length > 0) {
+      const floorBlocks = chatFloorCtx.floors.map((f) => `### [第 ${f.idx} 楼 · ${f.roleLabel} · ${f.name}]\n${f.text}`);
+      sections.push(`<当前酒馆聊天正文参考（只读，用于对照核查正文是否遵守主预设/文风/格式要求，切勿当作角色扮演继续续写） 范围="${chatFloorCtx.summaryLabel}" 共="${chatFloorCtx.floors.length}楼">\n${floorBlocks.join('\n---\n')}\n</当前酒馆聊天正文参考>`);
+    }
+
+    return sections.join('\n\n');
+  }
+
+  function parsePresetAiReply(replyText) {
+    const txt = String(replyText || '');
+    const items = [];
+    if (typeof extractBalancedJsonObjects === 'function') {
+      const balanced = extractBalancedJsonObjects(txt);
+      for (const b of balanced) {
+        items.push({ obj: b.obj, span: { start: b.fenceStart, end: b.fenceEnd } });
+      }
+    }
+    const parseLoose = (s) => (typeof safeParseJsonLoose === 'function' ? safeParseJsonLoose(s) : (() => { try { return JSON.parse(s); } catch { return null; } })());
+    if (items.length === 0) {
+      const re = /(?:```(?:json|javascript|js)?|<mkw_patch>)\s*([\s\S]*?)(?:```|<\/mkw_patch>)/gi;
+      let m;
+      while ((m = re.exec(txt)) !== null) {
+        if (!m[1]) continue;
+        const obj = parseLoose(m[1].trim());
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+          items.push({ obj, span: { start: m.index, end: m.index + m[0].length } });
+        }
+      }
+    }
+    for (let i = items.length - 1; i >= 0; i--) {
+      const obj = items[i].obj;
+      const rawList = obj && (Array.isArray(obj.presetOperations) ? obj.presetOperations : (Array.isArray(obj.preset_operations) ? obj.preset_operations : (Array.isArray(obj.operations) ? obj.operations : null)));
+      // 优先读 fileOperations，向下兼容破限或模型误写的 exportFiles / file_operations
+      const rawFiles = obj && (Array.isArray(obj.fileOperations)
+        ? obj.fileOperations
+        : (Array.isArray(obj.file_operations) ? obj.file_operations : (Array.isArray(obj.exportFiles) ? obj.exportFiles : (Array.isArray(obj.export_files) ? obj.export_files : null))));
+      const rawWb = obj && (Array.isArray(obj.worldbookOperations)
+        ? obj.worldbookOperations
+        : (Array.isArray(obj.worldbook_operations) ? obj.worldbook_operations : (Array.isArray(obj.wbOperations) ? obj.wbOperations : (Array.isArray(obj.wb_operations) ? obj.wb_operations : null))));
+      const rawRx = obj && (Array.isArray(obj.regexOperations)
+        ? obj.regexOperations
+        : (Array.isArray(obj.regex_operations) ? obj.regex_operations : (Array.isArray(obj.localRegexOperations) ? obj.localRegexOperations : null)));
+      if (rawList || rawFiles || rawWb || rawRx) {
+        const ops = (rawList || []).filter((op) => op && typeof op === 'object');
+        const wbOps = (rawWb || []).filter((op) => op && typeof op === 'object').map((w) => {
+          const actRaw = String(w.action || 'create').toLowerCase();
+          const act = actRaw === 'add' ? 'create' : actRaw;
+          const norm = { ...w, action: act };
+          if (act === 'patch' && !Array.isArray(norm.patches) && (norm.find !== undefined || norm.append !== undefined || norm.prepend !== undefined)) {
+            norm.patches = [{
+              ...(norm.find !== undefined ? { find: norm.find, replace: norm.replace ?? '' } : {}),
+              ...(norm.append !== undefined ? { append: norm.append } : {}),
+              ...(norm.prepend !== undefined ? { prepend: norm.prepend } : {}),
+            }];
+          }
+          return norm;
+        });
+        const fileOps = (rawFiles || []).filter((op) => op && typeof op === 'object').map((f) => {
+          if (f.action) return f;
+          return {
+            ...f,
+            action: 'create',
+            outputName: f.outputName || f.fileName || f.filename || f.name || 'new_file.json',
+          };
+        });
+        const conflicts = Array.isArray(obj.conflicts) ? obj.conflicts.map((x) => String(x || '').trim()).filter(Boolean) : [];
+        return {
+          summary: String(obj.summary || '').trim(),
+          conflicts,
+          presetOperations: ops,
+          worldbookOperations: wbOps,
+          regexOperations: (rawRx || []).filter((op) => op && typeof op === 'object').map((r) => ({
+            ...r,
+            action: String(r.action || 'create').toLowerCase(),
+            scriptName: String(r.scriptName || r.name || '新建局部正则').trim(),
+          })),
+          fileOperations: fileOps,
+          _jsonSpan: items[i].span,
+        };
+      }
+    }
+    // 断尾抢救：若长 JSON 被截断，尽量救出前面完整生成的条目
+    if (typeof rescueJsonArrayByKey === 'function') {
+      const rPre = rescueJsonArrayByKey(txt, 'presetOperations', (o) => Boolean(o.action || o.id || o.name || o.patches));
+      const rWb = rescueJsonArrayByKey(txt, 'worldbookOperations', (o) => Boolean(o.action || o.comment || o.content || o.patches));
+      const rRx = rescueJsonArrayByKey(txt, 'regexOperations', (o) => Boolean(o.scriptName || o.name || o.findRegex));
+      const rFile = rescueJsonArrayByKey(txt, 'fileOperations', (o) => Boolean(o.action || o.outputName || o.filename || o.content));
+      if (rPre.length + rWb.length + rRx.length + rFile.length > 0) {
+        return {
+          summary: '已自动抢救被截断输出中的完整补丁',
+          conflicts: [],
+          presetOperations: rPre,
+          worldbookOperations: rWb,
+          regexOperations: rRx.map((r) => ({ ...r, action: String(r.action || 'create').toLowerCase(), scriptName: String(r.scriptName || r.name || '新建局部正则').trim() })),
+          fileOperations: rFile,
+          _truncatedRescued: true,
+        };
+      }
+    }
+    return null;
+  }
+
+  function validatePresetOperations(rawOps, currentEntries = []) {
+    const list = Array.isArray(rawOps) ? rawOps : [];
+    const byId = new Map();
+    (Array.isArray(currentEntries) ? currentEntries : []).forEach((e) => {
+      if (e && e.id) byId.set(String(e.id), e);
+    });
+
+    const validOps = [];
+    const blockedOps = [];
+    const labelMap = {
+      add: '提取新增',
+      patch: '局部融合',
+      update: '整条改写',
+      toggle: '启停切换',
+      move: '调整顺序',
+      delete: '删除条目',
+    };
+
+    for (const raw of list) {
+      const action = String(raw.action || '').trim().toLowerCase();
+      if (!['add', 'patch', 'update', 'toggle', 'move', 'delete'].includes(action)) continue;
+      const id = String(raw.id || '').trim();
+      const existing = id ? byId.get(id) : null;
+
+      if (action === 'delete' && (isSystemAnchor(id) || existing?.marker)) {
+        blockedOps.push({
+          ...raw,
+          action,
+          id,
+          _blocked: true,
+          _blockReason: `系统锚点「${existing?.name || id}」已硬锁死，禁止删除`,
+        });
+        continue;
+      }
+
+      if (action !== 'add' && !existing) {
+        blockedOps.push({
+          ...raw,
+          action,
+          id,
+          _blocked: true,
+          _blockReason: `未在当前预设中找到目标条目 id="${id || '空'}"`,
+        });
+        continue;
+      }
+
+      const normRole = ['system', 'user', 'assistant'].includes(String(raw.role || '').toLowerCase())
+        ? String(raw.role).toLowerCase()
+        : (existing?.role || 'system');
+      const posVal = raw.injection_position !== undefined ? Number(raw.injection_position) : (existing?.injection_position ?? 0);
+      const depthVal = raw.injection_depth !== undefined ? Number(raw.injection_depth) : (existing?.injection_depth ?? 0);
+      const rawAnchor = String(raw.anchorId || raw.afterId || raw.beforeId || '').trim();
+      const rawMode = String(raw.insertMode || raw.position || (raw.afterId ? 'after' : (raw.beforeId ? 'before' : '')) || '').toLowerCase();
+      const insertMode = ['top', 'bottom', 'after', 'before'].includes(rawMode) ? rawMode : 'bottom';
+      const anchorId = rawAnchor;
+      const anchorName = anchorId && byId.get(anchorId) ? byId.get(anchorId).name : anchorId;
+
+      let posLabel = posVal === 1 ? `深度 D${depthVal} · ${normRole}` : `相对顺序 · ${normRole}`;
+      if (action === 'add' || action === 'move') {
+        if (insertMode === 'top') posLabel = `置顶 · ${posLabel}`;
+        else if (insertMode === 'after' && anchorName) posLabel = `插在「${anchorName}」后 · ${posLabel}`;
+        else if (insertMode === 'before' && anchorName) posLabel = `插在「${anchorName}」前 · ${posLabel}`;
+        else posLabel = `末尾 · ${posLabel}`;
+      } else if (action === 'toggle') {
+        posLabel = raw.enabled === false ? '设为关闭（保留备份）' : '设为开启';
+      }
+
+      validOps.push({
+        action,
+        id: id || `ai_${Date.now().toString(36)}_${validOps.length}`,
+        name: String(raw.name || existing?.name || 'AI 新增条目').trim(),
+        role: normRole,
+        enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : (existing ? Boolean(existing.enabled) : true),
+        content: raw.content !== undefined ? String(raw.content) : (existing?.content || ''),
+        patches: Array.isArray(raw.patches) && raw.patches.length > 0 ? raw.patches.filter((p) => p && (typeof p.find === 'string' || typeof p.append === 'string' || typeof p.prepend === 'string')) : ((typeof raw.find === 'string' && raw.find) || typeof raw.append === 'string' || typeof raw.prepend === 'string' ? [{ find: raw.find || '', replace: raw.replace ?? '', append: raw.append, prepend: raw.prepend }] : []),
+        insertMode,
+        anchorId,
+        injection_position: posVal,
+        injection_depth: depthVal,
+        injection_order: raw.injection_order !== undefined ? Number(raw.injection_order) : existing?.injection_order,
+        reason: String(raw.reason || '').trim(),
+        _typeLabel: labelMap[action] || action,
+        _posLabel: posLabel,
+      });
+    }
+
+    return { validOps, blockedOps };
+  }
+
+  async function runPresetAiTurn({
+    userText = '',
+    targetPresetName = '',
+    currentEntriesOverride = null,
+    selectedCurrentIds = null,
+    externalPresets = [],
+    wbItems = [],
+    hostAssets = [],
+    attachments = [],
+    chatFloors = null,
+    history = [],
+    summary = '',
+    includeDisabledExt = false,
+    signal = null,
+    onToolProgress = null,
+  } = {}) {
+    const cleanText = String(userText || '').trim();
+    if (!cleanText) throw new Error('请输入改预设指令');
+
+    const curPresetName = String(targetPresetName || '').trim() || (typeof MKW_PresetManager !== 'undefined' ? MKW_PresetManager.getActivePresetName() : '当前预设');
+    let curEntries = [];
+    if (Array.isArray(currentEntriesOverride) && currentEntriesOverride.length > 0) {
+      curEntries = currentEntriesOverride;
+    } else if (typeof MKW_PresetManager !== 'undefined') {
+      const readRes = MKW_PresetManager.readPresetEntries(curPresetName);
+      if (readRes?.ok && Array.isArray(readRes.entries)) curEntries = readRes.entries;
+    }
+
+    const curCfgNow = typeof loadConfig === 'function' ? loadConfig() : (typeof cfg !== 'undefined' ? cfg : {});
+    const route = typeof resolveModuleRoute === 'function' ? resolveModuleRoute(curCfgNow, 'preset') : { keepRounds: 25 };
+    const keepMsgs = Math.max(2, (Number(route.keepRounds) || 25) * 2);
+    const allValidHist = (Array.isArray(history) ? history : [])
+      .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && !m.isError && !m.archivedInSummary && !m.isMemNotice && m.role !== 'notice');
+    let rawRecent = allValidHist.slice(-keepMsgs);
+
+    // 先分流，再按通道组装提示词（纯闲聊走极简轻装上下文，工作走完整工程协议与目录上下文）
+    // v1.8.24：统筹不再因「已勾选预设/世界书/正文」强行锁死工作模式，改为按「附件 + 关键词 + 承接待办」分流
+    const lastAiInRoom = [...rawRecent].reverse().find((m) => m && m.role === 'assistant');
+    const routeDec = typeof decideCasualOrWorkRoute === 'function'
+      ? await decideCasualOrWorkRoute({
+          cfg: curCfgNow,
+          moduleKey: 'preset',
+          userText: cleanText,
+          hasAttachments: Array.isArray(attachments) && attachments.length > 0,
+          hasCheckedItems: false,
+          lastAssistantMsg: lastAiInRoom,
+          hardWorkRegex: /预设|条目|世界书|正则|脚本|补丁|json|修改|新增|删除|套皮|导出|文件篮|排序|破限|提示词|模板|插件|排查|报错|冲突|不生效|没生效|正文|楼层|第\s*\d+\s*楼|文风|核对|对比|检查|重写|优化|禁用|启用|词库|人设|开场白|角色卡/i,
+          signal,
+        })
+      : { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false };
+    const usedCasualModel = routeDec.mode === 'casual';
+    if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.selectHistoryWindowWithWorkReserve === 'function') {
+      rawRecent = MKW_Personas.selectHistoryWindowWithWorkReserve(allValidHist, keepMsgs, { isCasualTurn: usedCasualModel });
+    }
+
+    const ptCfg = curCfgNow?.presetTools && typeof curCfgNow.presetTools === 'object' ? curCfgNow.presetTools : {};
+    const ptWanted = !usedCasualModel && Boolean(ptCfg.enabled) && typeof MKW_PresetTools !== 'undefined';
+    const effPresetCfg = typeof buildEffectiveModuleCfg === 'function' ? buildEffectiveModuleCfg(curCfgNow, 'preset') : curCfgNow;
+    const isProfileMode = effPresetCfg?.apiMode === 'profile';
+    const businessToolDefs = (ptWanted && !isProfileMode)
+      ? MKW_PresetTools.getToolDefinitions(ptCfg.selected, 'preset')
+      : [];
+    const maxToolRounds = Number(ptCfg.maxRounds) === 0 ? Infinity : Math.max(1, Number(ptCfg.maxRounds) || 4);
+
+    const ctxText = usedCasualModel ? '' : buildPresetAiContext({
+      currentPresetName: curPresetName,
+      currentEntries: curEntries,
+      selectedCurrentIds,
+      externalPresets,
+      wbItems,
+      hostAssets,
+      attachments,
+      chatFloors,
+      includeDisabledExt,
+      toolsActive: businessToolDefs.length > 0,
+      activeToolNames: businessToolDefs.map((t) => t.function.name),
+    });
+
+    // 按 80万 Token 安全预算从最新轮次往回倒推保活携带正文的历史附件，同时与本轮文件篮按文件名去重防重复发送
+    const estFn = typeof estimateAttachmentTokens === 'function' ? estimateAttachmentTokens : estimateTokens;
+    const budgetCap = typeof ATT_HISTORY_BUDGET_TOKENS === 'number' ? ATT_HISTORY_BUDGET_TOKENS : 800000;
+    const curAttNameSet = new Set((Array.isArray(attachments) ? attachments : []).map((a) => String(a?.name || '').trim()).filter(Boolean));
+    let usedBaseTokens = estFn(PRESET_AI_SYSTEM_PROMPT) + estFn(ctxText) + estFn(summary) + estFn(cleanText);
+    for (const m of rawRecent) {
+      const plain = m.role === 'assistant' ? stripPresetCot(m.content) : String(m.content || '');
+      usedBaseTokens += estFn(plain.slice(0, 24000));
+    }
+    let remainAttBudget = Math.max(0, budgetCap - usedBaseTokens);
+    const aliveHistAttMap = new Map();
+    const msgAliveFlags = rawRecent.map(() => new Set());
+    for (let i = rawRecent.length - 1; i >= 0; i--) {
+      const m = rawRecent[i];
+      if (m.role !== 'user' || !Array.isArray(m.sentAttachments)) continue;
+      for (let j = m.sentAttachments.length - 1; j >= 0; j--) {
+        const a = m.sentAttachments[j];
+        const aName = String(a?.name || '').trim();
+        if (!a || a.muted || !a.content || (aName && curAttNameSet.has(aName))) continue;
+        const t = Number(a.tokens) || estFn(a.content);
+        if (t <= remainAttBudget) {
+          remainAttBudget -= t;
+          msgAliveFlags[i].add(j);
+          if (aName && !aliveHistAttMap.has(aName)) {
+            aliveHistAttMap.set(aName, { id: a.id, name: aName, content: String(a.content), tokens: t });
+          }
+        }
+      }
+    }
+
+    const histPoolForApi = usedCasualModel ? rawRecent.slice(-20) : rawRecent;
+    const histOffset = rawRecent.length - histPoolForApi.length;
+    const recentHist = histPoolForApi.map((m, localIdx) => {
+      const i = localIdx + histOffset;
+      const noCot = m.role === 'assistant' ? stripPresetCot(m.content) : String(m.content || '');
+      const foldedNoCot = (m.role === 'assistant' && typeof foldOldJsonPatchBlocksForApi === 'function')
+        ? foldOldJsonPatchBlocksForApi(noCot)
+        : noCot;
+      let content = foldedNoCot.slice(0, usedCasualModel ? 1600 : 24000);
+      if (m.role === 'user' && Array.isArray(m.sentAttachments) && m.sentAttachments.length > 0) {
+        const aliveBlocks = [];
+        const foldedNames = [];
+        m.sentAttachments.forEach((a, j) => {
+          if (!a) return;
+          if (!usedCasualModel && msgAliveFlags[i].has(j) && a.content) {
+            aliveBlocks.push(`<用户上传附件 filename="${a.name || 'attachment.txt'}" chars="${String(a.content).length}">\n${String(a.content)}\n</用户上传附件>`);
+          } else {
+            const dupTag = a.name && curAttNameSet.has(String(a.name).trim()) ? '（已在本轮文件篮发送）' : '';
+            foldedNames.push(`${a.name || '附件'}${usedCasualModel ? '（闲聊模式已省略正文）' : (a.muted ? '（已休眠）' : (dupTag || (a.content ? '（超80万预算自动折叠）' : '')))}`);
+          }
+        });
+        if (aliveBlocks.length > 0) content += '\n\n' + aliveBlocks.join('\n\n');
+        if (foldedNames.length > 0) content += `\n[历史附件：${foldedNames.join('、')}]`;
+      }
+      if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.isOtherPersonaPureChatMsg === 'function'
+          && MKW_Personas.isOtherPersonaPureChatMsg(m, rawRecent[i + 1], 'preset', '')) {
+        return null;
+      }
+      let pPureChat = Boolean(m._isPureChat || m.routeKind === 'casual');
+      let pTargetSpeaker = '';
+      if (m.role === 'user') {
+        const nextM = rawRecent[i + 1];
+        if (nextM && nextM.role === 'assistant' && (nextM._isPureChat || nextM.routeKind === 'casual')) {
+          pPureChat = true;
+          pTargetSpeaker = String(nextM.speaker?.id || '');
+        }
+      }
+      const formatted = typeof MKW_Personas !== 'undefined'
+        ? MKW_Personas.formatHistoryContentForApi(m.role, content, m.speaker, m.timestamp || m.ts, 'preset', '', { isPureChat: pPureChat, targetSpeakerId: pTargetSpeaker })
+        : content;
+      return { role: m.role, content: formatted };
+    }).filter(Boolean);
+
+    const curCardInfo = typeof getCurrentCharInfo === 'function' ? getCurrentCharInfo() : {};
+    const curCardKey = typeof getCurrentCharacterKeyFast === 'function' ? getCurrentCharacterKeyFast() : '';
+    // Prompt Cache 优化：system 仅放纯静态前缀（固定协议 + 静态人设 + 归档摘要），所有动态状态（黑板/实时楼层/勾选预设与文件篮）后置到本轮 user 前
+    const staticPersonaBlock = typeof MKW_Personas !== 'undefined'
+      ? MKW_Personas.buildPersonaSystemBlock({ dept: 'preset', cardKey: curCardKey, cardName: curCardInfo?.name || '', includeDynamicLedger: false })
+      : '';
+    const dynamicLedgerBlock = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildDynamicLedgerBlock === 'function'
+      ? MKW_Personas.buildDynamicLedgerBlock({ dept: 'preset', cardKey: curCardKey, cardName: curCardInfo?.name || '' })
+      : '';
+
+    // v1.7.6 统筹只读工具已在上下文构造前解析完成
+    const toolGuideBlock = businessToolDefs.length > 0
+      ? [
+          '<统筹已开启只读验货工具>',
+          `本轮已授权你在需要查证时调用以下只读/预演工具：${businessToolDefs.map((t) => t.function.name).join('、')}。`,
+          `允许自动调用轮数：${maxToolRounds === Infinity ? '不限制（玩家可随时点停止）' : `最多 ${maxToolRounds} 轮`}。`,
+          '规则：所有工具均为纯只读或内存预演，绝不直接改写酒馆；即使玩家未勾选任何预设条目，也可直接用 search_presets（空 keyword 列出全部目录，传 keyword 或 identifier 直接读取完整未截断正文）查清全文后直接输出 JSON 补丁，绝不要要求玩家手动勾选后再发一次！',
+          '</统筹已开启只读验货工具>',
+        ].join('\n')
+      : '';
+
+    const sysStatic = (usedCasualModel && typeof buildCasualSystemPrompt === 'function')
+      ? buildCasualSystemPrompt({
+          dept: 'preset',
+          staticPersonaBlock,
+          summary: (summary && route.memMode !== 'disabled') ? summary : '',
+        })
+      : [
+          PRESET_AI_SYSTEM_PROMPT,
+          staticPersonaBlock,
+          toolGuideBlock,
+          (summary && route.memMode !== 'disabled') ? `\n<较早一起调整预设时的大概印象（仅作自然回忆参考，切勿在对话中提“压缩/摘要/备忘录”，回答时间只用模糊口语如“前几天/昨天下午/早上八点多”，绝不精确报几点几分）>\n${summary}\n</较早一起调整预设时的大概印象>` : '',
+        ].filter(Boolean).join('\n');
+
+    // v1.6.3 统筹按需接入标准套皮模板与《同人图鉴》知识库（仅在玩家提到套皮/同人/外貌/图鉴/user套皮时注入，无关请求零开销）
+    let presetTaopiBlock = '';
+    const mentionTaopiOrLook = !usedCasualModel && /套皮|同人|皮肤|换皮|外貌|服装|ctag|撞脸|形象|图鉴|立绘|user套皮|通用套皮/i.test(cleanText);
+    if (mentionTaopiOrLook) {
+      const activeTaopiBook = typeof getActiveTaopiTargetBook === 'function'
+        ? getActiveTaopiTargetBook()
+        : (typeof GLOBAL_TAOPI_BOOK === 'string' ? GLOBAL_TAOPI_BOOK : '幕后工坊_通用套皮资料库');
+      const isGlobalTaopiTarget = typeof GLOBAL_TAOPI_BOOK === 'string'
+        && typeof sanitizeBookName === 'function'
+        && sanitizeBookName(activeTaopiBook) === GLOBAL_TAOPI_BOOK;
+      const cardTagPrefix = typeof getGlobalCardPrefix === 'function' && curCardInfo?.name
+        ? getGlobalCardPrefix(curCardInfo.name)
+        : '';
+      const taopiSpec = [
+        '=== 【统筹联动套皮规范与标准字段模板（仅涉及套皮/同人/user套皮时生效）】 ===',
+        `- 默认目标套皮书：《${activeTaopiBook}》（${isGlobalTaopiTarget && cardTagPrefix ? `通用库模式：NPC 标题必须以「${cardTagPrefix}」开头；user 条目严禁加任何 [卡名] 前缀` : '单卡专属模式：直接写角色名'}）。`,
+        '- 括号布局由系统自动维护：绝不要在条目正文中写 `<套皮角色库>` 或 `</套皮角色库>`；普通 NPC 用 `position=1, order=2000, constant=false, selective=true`，多套 user 人设用 `user_` 开头、`order=1999`、关键词含 `{{user}}`。',
+        '- 【套皮正文标准字段模板（必须严格遵守，严禁自创「[外貌套皮映射]」「视觉基底」等非标格式）】：',
+        (typeof DEFAULT_TAOPI_TEMPLATE === 'string' ? DEFAULT_TAOPI_TEMPLATE : ''),
+      ].filter(Boolean).join('\n');
+      try {
+        if (typeof collectKnowledgeContext === 'function') {
+          const kbCfg = {
+            ...curCfgNow,
+            knowledge: { ...(curCfgNow?.knowledge || {}), useAtlasLive: true, useLocalKb: true, useModelKnowledge: true },
+          };
+          const explicitMask = typeof extractAtlasTraits === 'function' ? extractAtlasTraits(cleanText) : [];
+          const kbCtx = await collectKnowledgeContext(kbCfg, {
+            manualQuery: cleanText.slice(0, 120),
+            explicitTraitMask: explicitMask,
+            warnNonHumanTags: false,
+          });
+          if (kbCtx?.text) {
+            presetTaopiBlock = [
+              taopiSpec,
+              '',
+              '=== 《同人图鉴》与知识库真实候选（严禁编造不存在的 Danbooru 变体 tag！） ===',
+              kbCtx.text,
+            ].join('\n');
+          } else {
+            presetTaopiBlock = taopiSpec;
+          }
+        } else {
+          presetTaopiBlock = taopiSpec;
+        }
+      } catch {
+        presetTaopiBlock = taopiSpec;
+      }
+    }
+
+    let presetPersonaMemBlock = '';
+    const presetActivePersona = typeof MKW_Personas !== 'undefined' && MKW_Personas.isEnabled()
+      ? MKW_Personas.getActivePersona('preset', curCardKey)
+      : null;
+    const looksLikePresetWork = (Array.isArray(attachments) && attachments.length > 0)
+      || /预设|条目|世界书|正则|脚本|补丁|json|修改|新增|删除|套皮|导出|文件篮|排序|关闭|开启/i.test(cleanText);
+    if (presetActivePersona?.id && typeof loadPersonaMemory === 'function') {
+      try {
+        const pMem = await loadPersonaMemory(presetActivePersona.id);
+        const pLongMem = typeof loadPersonaLongMemory === 'function'
+          ? await loadPersonaLongMemory(presetActivePersona.id)
+          : null;
+        presetPersonaMemBlock = MKW_Personas.formatPersonaCrossCardMemory(pMem, {
+          currentUserText: cleanText,
+          existingRoomMsgs: rawRecent,
+          maxRecentMsgs: 100,
+          longMemory: pLongMem,
+          workModeLite: !usedCasualModel,
+        });
+      } catch {}
+    }
+
+    const presetShiftBlock = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildShiftRosterBlock === 'function'
+      ? MKW_Personas.buildShiftRosterBlock({ dept: 'preset', cardKey: curCardKey, existingRoomMsgs: rawRecent })
+      : '';
+
+    const dynamicContextBlock = usedCasualModel
+      ? [dynamicLedgerBlock, presetShiftBlock, presetPersonaMemBlock].filter(Boolean).join('\n\n')
+      : [
+          dynamicLedgerBlock,
+          presetShiftBlock,
+          presetPersonaMemBlock,
+          presetTaopiBlock,
+          '=== 当前实时预设与参考上下文 ===\n' + ctxText,
+        ].filter(Boolean).join('\n\n');
+
+    // 纯日常闲聊且无附件/修改词时自动跳过破限前后缀，避免 Linux 终端/随机数字流穿帮并节省 Token
+    const jb = (!usedCasualModel && looksLikePresetWork && typeof jbBuildMessages === 'function')
+      ? jbBuildMessages('preset', 'preset')
+      : { prefix: [], suffix: [], toolChannel: false };
+    const timedUserText = typeof MKW_Personas !== 'undefined'
+      ? MKW_Personas.formatUserTurnWithTime(cleanText)
+      : cleanText;
+    const messages = [
+      ...(jb.prefix || []),
+      { role: 'system', content: sysStatic },
+      ...recentHist,
+      { role: 'user', content: dynamicContextBlock ? `${dynamicContextBlock}\n\n${usedCasualModel ? timedUserText : `=== 本轮玩家指令 ===\n${timedUserText}`}` : timedUserText },
+      ...(jb.suffix || []),
+    ];
+
+    const routeTag = routeDec?.reason ? `(${routeDec.reason})` : '';
+    const workSendFn = typeof sendModuleChatCompletion === 'function'
+      ? (msgs, opts) => sendModuleChatCompletion(curCfgNow, 'preset', msgs, { ...opts, source: `${opts?.source || '统筹'}${routeTag}` })
+      : (msgs, opts) => sendChatCompletion(curCfgNow, msgs, opts);
+    const sendFn = (usedCasualModel && typeof sendCasualChatCompletion === 'function')
+      ? (msgs, opts) => sendCasualChatCompletion(curCfgNow, msgs, { ...opts, source: `统筹·闲聊${routeTag}`, fallbackModuleKey: 'preset' })
+      : workSendFn;
+
+    let reply = '';
+    const toolTrace = [];
+    let apiRequestCount = 0;
+    let toolFallbackNote = (ptWanted && isProfileMode)
+      ? '酒馆连接预设模式暂不支持自定义工具调用，已自动降级为单轮回复'
+      : '';
+
+    const extractFromResObj = (resObj) => {
+      const allCalls = Array.isArray(resObj?.toolCalls) ? resObj.toolCalls : [];
+      const sinkCalls = allCalls.filter((tc) => tc?.function?.name === JB_TOOL_NAME);
+      const bizCalls = allCalls.filter((tc) => tc?.function?.name && tc.function.name !== JB_TOOL_NAME);
+      const sinkText = sinkCalls.map((tc) => jbExtractPayload(tc)).filter(Boolean).join('\n\n');
+      return { sinkCalls, bizCalls, sinkText, content: String(resObj?.content || '') };
+    };
+
+    if (!usedCasualModel && businessToolDefs.length > 0) {
+      const activeTools = [
+        ...(jb.toolChannel && typeof getDisplayStreamTool === 'function' ? [getDisplayStreamTool()] : []),
+        ...businessToolDefs,
+      ];
+      const loopMsgs = [...messages];
+      const toolCtxBag = {
+        moduleKey: 'preset',
+        currentPresetName: curPresetName,
+        currentEntries: curEntries,
+        externalPresets,
+        wbItems,
+        attachments,
+      };
+      let round = 0;
+      while (true) {
+        if (signal?.aborted) {
+          const abErr = new Error('已取消本次请求');
+          abErr.name = 'AbortError';
+          throw abErr;
+        }
+        // v1.6.1 严格 1+N 次请求收口：当已执行满 maxToolRounds 轮工具调用时，本次（第 1+N 次）直接剥离业务工具并要求输出最终答复
+        const isFinalWrapRound = Number.isFinite(maxToolRounds) && round >= maxToolRounds;
+        if (isFinalWrapRound) {
+          loopMsgs.push({
+            role: 'user',
+            content: `【系统提示】已完成本轮允许的 ${maxToolRounds} 轮工具调用。本轮已关闭业务工具，请直接基于已获取的查证信息给出最终答复与改动方案。`,
+          });
+        }
+        let resObj = null;
+        try {
+          if (typeof onToolProgress === 'function' && round > 0) {
+            onToolProgress({
+              round,
+              maxRounds: maxToolRounds,
+              phase: isFinalWrapRound ? 'wrapping' : 'thinking',
+              label: isFinalWrapRound ? `已达 ${maxToolRounds} 轮上限，正在整理最终答复…` : `第 ${round + 1} 轮思考中…`,
+              trace: [...toolTrace],
+            });
+          }
+          const reqOpts = {
+            signal,
+            returnFull: true,
+            source: isFinalWrapRound ? '统筹·收口' : (round === 0 ? '统筹' : `统筹·工具第${round}轮`),
+          };
+          if (isFinalWrapRound) {
+            if (jb.toolChannel && typeof getDisplayStreamTool === 'function') {
+              reqOpts.tools = [getDisplayStreamTool()];
+            }
+          } else {
+            reqOpts.tools = activeTools;
+          }
+          apiRequestCount += 1;
+          resObj = await sendFn(loopMsgs, reqOpts);
+        } catch (err) {
+          const errMsg = String(err?.message || err || '');
+          const isAbort = err?.name === 'AbortError' || signal?.aborted;
+          const looksUnsupported = !isAbort && round === 0 && /(tool|function|unsupported|not support|400|422|invalid_request)/i.test(errMsg);
+          if (looksUnsupported) {
+            toolFallbackNote = '当前接口不支持工具调用，已自动降级为单轮回复';
+            if (typeof onToolProgress === 'function') {
+              onToolProgress({ round: 0, maxRounds: maxToolRounds, phase: 'fallback', label: toolFallbackNote, trace: [] });
+            }
+            if (jb.toolChannel && typeof getDisplayStreamTool === 'function') {
+              apiRequestCount += 1;
+              const fbRes = await sendFn(messages, { signal, tools: [getDisplayStreamTool()], returnFull: true, source: '统筹(降级单轮)' });
+              const fb = extractFromResObj(fbRes);
+              reply = fb.sinkText || fb.content;
+            } else {
+              apiRequestCount += 1;
+              reply = await sendFn(messages, { signal, source: '统筹(降级单轮)' });
+            }
+            break;
+          }
+          throw err;
+        }
+
+        const { sinkText, bizCalls, content } = extractFromResObj(resObj);
+        if (isFinalWrapRound) {
+          reply = sinkText || content;
+          break;
+        }
+        if (sinkText && bizCalls.length === 0) {
+          reply = sinkText;
+          break;
+        }
+        if (bizCalls.length === 0) {
+          reply = content;
+          break;
+        }
+
+        loopMsgs.push({
+          role: 'assistant',
+          content: content || '',
+          tool_calls: bizCalls,
+        });
+        round += 1;
+        for (const tc of bizCalls) {
+          if (signal?.aborted) {
+            const abErr = new Error('已取消本次请求');
+            abErr.name = 'AbortError';
+            throw abErr;
+          }
+          const tName = String(tc?.function?.name || '');
+          const tLabel = MKW_PresetTools.getToolLabel(tName);
+          if (typeof onToolProgress === 'function') {
+            onToolProgress({
+              round,
+              maxRounds: maxToolRounds,
+              phase: 'calling',
+              toolName: tName,
+              label: `正在调用「${tLabel}」`,
+              trace: [...toolTrace],
+            });
+          }
+          const execRes = await MKW_PresetTools.executeTool(tc, toolCtxBag);
+          toolTrace.push({
+            round,
+            name: tName,
+            label: tLabel,
+            ok: Boolean(execRes?.ok),
+            summary: String(execRes?.summary || ''),
+          });
+          loopMsgs.push({
+            role: 'tool',
+            tool_call_id: String(tc.id || `call_${round}_${tName}`),
+            name: tName,
+            content: String(execRes?.resultText || ''),
+          });
+          if (typeof onToolProgress === 'function') {
+            onToolProgress({
+              round,
+              maxRounds: maxToolRounds,
+              phase: 'done',
+              toolName: tName,
+              label: `已完成「${tLabel}」：${execRes?.summary || ''}`,
+              trace: [...toolTrace],
+            });
+          }
+        }
+      }
+    } else if (jb.toolChannel && typeof getDisplayStreamTool === 'function') {
+      apiRequestCount += 1;
+      const resObj = await sendFn(messages, {
+        signal,
+        tools: [getDisplayStreamTool()],
+        returnFull: true,
+        source: '统筹',
+      });
+      const sinkCalls = (Array.isArray(resObj?.toolCalls) ? resObj.toolCalls : []).filter((tc) => tc?.function?.name === JB_TOOL_NAME);
+      reply = sinkCalls.map((tc) => jbExtractPayload(tc)).filter(Boolean).join('\n\n') || String(resObj?.content || '');
+    } else {
+      apiRequestCount += 1;
+      reply = await sendFn(messages, { signal, source: '统筹' });
+    }
+
+    let parsed = parsePresetAiReply(reply);
+    if (!parsed && typeof getLastLlmReasoning === 'function') {
+      const rTxt = getLastLlmReasoning();
+      if (rTxt) {
+        const fromR = parsePresetAiReply(rTxt);
+        if (fromR) parsed = { ...fromR, _fromReasoning: true };
+      }
+    }
+    const { validOps, blockedOps } = parsed
+      ? validatePresetOperations(parsed.presetOperations, curEntries)
+      : { validOps: [], blockedOps: [] };
+
+    let validWbOps = [];
+    let blockedWbOps = [];
+    if (parsed && Array.isArray(parsed.worldbookOperations) && parsed.worldbookOperations.length > 0) {
+      const checkedBooks = Array.from(new Set((Array.isArray(wbItems) ? wbItems : []).map((w) => w?.book).filter(Boolean)));
+      const fallbackBook = checkedBooks.length === 1
+        ? checkedBooks[0]
+        : (typeof getActiveTaopiTargetBook === 'function' ? getActiveTaopiTargetBook() : '');
+      if (typeof validateOperations === 'function') {
+        try {
+          const vList = await validateOperations(parsed.worldbookOperations, fallbackBook, {
+            enforceUniqueCtag: false,
+            enforceTopCtagInAppearance: true,
+            cardName: curCardInfo?.name || '',
+          });
+          for (const item of (Array.isArray(vList) ? vList : [])) {
+            const normOp = {
+              ...(item.op || {}),
+              book: item.book || item.op?.book || fallbackBook,
+              action: item.action || item.op?.action || 'create',
+              _warnings: Array.isArray(item.warnings) ? item.warnings : [],
+              _errors: Array.isArray(item.errors) ? item.errors : [],
+            };
+            if (item.hasHardError || (Array.isArray(item.errors) && item.errors.length > 0)) {
+              blockedWbOps.push({ op: normOp, reason: (item.errors || []).join('；') || '校验未通过' });
+            } else {
+              validWbOps.push(normOp);
+            }
+          }
+        } catch {
+          validWbOps = parsed.worldbookOperations.map((op) => ({ ...op, book: op.book || fallbackBook, _warnings: [], _errors: [] }));
+        }
+      } else {
+        validWbOps = parsed.worldbookOperations.map((op) => ({ ...op, book: op.book || fallbackBook, _warnings: [], _errors: [] }));
+      }
+    }
+    // 跨轮补丁池：本轮文件篮已启用附件优先 + 历史保活附件兜底（已按文件名去重）
+    const effectiveAttPool = [];
+    const seenAttNames = new Set();
+    for (const a of (Array.isArray(attachments) ? attachments : [])) {
+      if (!a || !a.name) continue;
+      seenAttNames.add(a.name);
+      effectiveAttPool.push(a);
+    }
+    for (const [name, a] of aliveHistAttMap.entries()) {
+      if (!seenAttNames.has(name)) {
+        seenAttNames.add(name);
+        effectiveAttPool.push(a);
+      }
+    }
+    let validRxOps = [];
+    let blockedRxOps = [];
+    if (parsed && Array.isArray(parsed.regexOperations) && parsed.regexOperations.length > 0) {
+      for (const op of parsed.regexOperations) {
+        const act = String(op.action || 'create').toLowerCase();
+        if (act !== 'create' && act !== 'add') {
+          blockedRxOps.push({ op, reason: `安全红线：统筹仅允许「新建(create)」局部正则，已拦截 ${act} 操作` });
+          continue;
+        }
+        const sn = String(op.scriptName || op.name || '').trim();
+        const fr = String(op.findRegex || '').trim();
+        if (!sn || !fr) {
+          blockedRxOps.push({ op, reason: '缺少 scriptName 或 findRegex' });
+          continue;
+        }
+        validRxOps.push({
+          ...op,
+          action: 'create',
+          target: 'regex',
+          scriptName: sn,
+          findRegex: fr,
+          replaceString: String(op.replaceString ?? ''),
+          placement: Array.isArray(op.placement) && op.placement.length > 0 ? op.placement : [2],
+          disabled: Boolean(op.disabled),
+          markdownOnly: Boolean(op.markdownOnly),
+          promptOnly: Boolean(op.promptOnly),
+          runOnEdit: op.runOnEdit !== false,
+        });
+      }
+    }
+    const generatedFiles = parsed && Array.isArray(parsed.fileOperations) && parsed.fileOperations.length > 0
+      ? applyFileOperations(effectiveAttPool, parsed.fileOperations)
+      : [];
+
+    const speakerMeta = typeof MKW_Personas !== 'undefined'
+      ? MKW_Personas.buildSpeakerMeta('preset', curCardKey)
+      : { mode: 'tool', id: 'tool', name: '冷静工具人' };
+    const hasAnyPresetOps = validOps.length > 0
+      || validWbOps.length > 0
+      || validRxOps.length > 0
+      || generatedFiles.length > 0
+      || Boolean(parsed && (parsed.presetOperations?.length || parsed.worldbookOperations?.length || parsed.regexOperations?.length || parsed.fileOperations?.length));
+    const presetRoutedWork = Boolean(routeDec?.casualActive && routeDec.mode === 'work');
+    const isPureChatPreset = !hasAnyPresetOps && (usedCasualModel || (!looksLikePresetWork && !presetRoutedWork));
+    try {
+      if (typeof MKW_Personas !== 'undefined' && MKW_Personas.isEnabled() && speakerMeta?.id && speakerMeta.id !== 'tool') {
+        MKW_Personas.recordPersonaInteraction(speakerMeta.id, { isWork: !isPureChatPreset, userText: cleanText });
+        const cleanRep = String(parsed?.summary || stripPresetCot(reply) || '').trim();
+        if (isPureChatPreset && cleanText && typeof appendPersonaMemory === 'function') {
+          if (cleanRep) {
+            const nowEndTs = Date.now();
+            await appendPersonaMemory(speakerMeta.id, [
+              { ts: nowEndTs - 500, role: 'user', text: cleanText, cardName: curCardInfo?.name || '', dept: 'preset' },
+              { ts: nowEndTs, role: 'assistant', text: cleanRep, cardName: curCardInfo?.name || '', dept: 'preset' },
+            ]).catch(() => {});
+          }
+        } else if (!isPureChatPreset && typeof appendPersonaWorkHighlight === 'function') {
+          const whText = String(parsed?.summary || cleanText || cleanRep || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+          if (whText) {
+            appendPersonaWorkHighlight(speakerMeta.id, {
+              ts: Date.now(),
+              cardName: curCardInfo?.name || '',
+              dept: 'preset',
+              text: whText,
+            }).catch(() => {});
+          }
+        }
+      }
+      if (typeof MKW_BackstageLedger !== 'undefined') {
+        const replyDigest = String(parsed?.summary || stripPresetCot(reply) || '').replace(/\s+/g, ' ').trim();
+        MKW_BackstageLedger.updateRoomSnapshot({
+          dept: 'preset',
+          cardKey: 'global',
+          cardName: curCardInfo?.name || '',
+          actor: speakerMeta.name,
+          lastUser: isPureChatPreset ? '（与同事私下闲聊）' : cleanText,
+          lastReply: isPureChatPreset ? '与老板闲聊了一会儿' : replyDigest,
+        });
+        if (generatedFiles.length > 0) {
+          const names = generatedFiles.map((g) => g.outputName).slice(0, 2).join('、');
+          MKW_BackstageLedger.record({
+            dept: 'preset',
+            actor: speakerMeta.name,
+            cardName: curCardInfo?.name || '',
+            summary: `处理文件篮并生成《${names}》`,
+          });
+        }
+      }
+    } catch {}
+
+    return {
+      presetName: curPresetName,
+      reply,
+      parsed,
+      validOps,
+      blockedOps,
+      validWbOps,
+      blockedWbOps,
+      validRxOps,
+      blockedRxOps,
+      generatedFiles,
+      speaker: speakerMeta,
+      isPureChat: isPureChatPreset,
+      routeKind: usedCasualModel ? 'casual' : 'work',
+      toolTrace,
+      apiRequestCount,
+      toolFallbackNote,
+      sourceWbRefs: (Array.isArray(wbItems) ? wbItems : []).map((w) => ({ book: w.book, uid: w.uid, name: w.name })),
+    };
+  }
+
+  async function disableWorldbookEntries(wbRefs = []) {
+    const refs = Array.isArray(wbRefs) ? wbRefs.filter((r) => r && r.book && r.uid !== undefined) : [];
+    if (refs.length === 0) return { ok: false, count: 0, reason: '没有可关闭的世界书条目' };
+    const byBook = new Map();
+    refs.forEach((r) => {
+      if (!byBook.has(r.book)) byBook.set(r.book, new Set());
+      byBook.get(r.book).add(Number(r.uid));
+    });
+    let closedCount = 0;
+    for (const [bookName, uidSet] of byBook.entries()) {
+      const data = await loadWorldbookData(bookName);
+      if (!data || !data.entries) continue;
+      let changed = false;
+      Object.values(data.entries).forEach((e) => {
+        if (e && uidSet.has(Number(e.uid)) && !e.disable) {
+          e.disable = true;
+          closedCount++;
+          changed = true;
+        }
+      });
+      if (changed) {
+        await saveWorldbookData(bookName, data);
+      }
+    }
+    try { await refreshHostWorldbookUI(); } catch {}
+    return { ok: true, count: closedCount };
+  }
+
+
+  // 纯静默读取酒馆已安装的其他预设（绝不调用 selectPreset / getPresetSettings，避免酒馆弹出“加载某预设”提示）
+  async function readInstalledPresetSilently(presetName) {
+    const name = String(presetName || '').trim();
+    if (!name) return { ok: false, name: '', entries: [], reason: '预设名称为空' };
+    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+    const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+    const pm = ctx?.getPresetManager?.('openai') || null;
+
+    // 1. 纯内存数组直读（零副作用、零事件、零弹窗）
+    try {
+      const list = pm?.getPresetList?.();
+      const presetsArr = list?.presets;
+      const names = list?.preset_names;
+      let raw = null;
+      let idx = -1;
+      if (Array.isArray(names)) idx = names.indexOf(name);
+      else if (names && typeof names === 'object' && name in names) idx = names[name];
+      if (idx !== -1 && presetsArr && presetsArr[idx] && Array.isArray(presetsArr[idx].prompts)) {
+        raw = presetsArr[idx];
+      } else if (presetsArr && typeof presetsArr === 'object' && presetsArr[name]?.prompts) {
+        raw = presetsArr[name];
+      }
+      if (raw) {
+        const parsed = parseExternalPresetJson(JSON.stringify(raw), name);
+        if (parsed.ok) return parsed;
+      }
+    } catch {}
+
+    // 2. 纯只读后端 HTTP 拉取兜底（同样不触碰酒馆当前预设状态与弹窗）
+    try {
+      const fetcher = topWin?.fetch || (typeof fetch === 'function' ? fetch : null);
+      if (fetcher) {
+        const headers = { 'Content-Type': 'application/json' };
+        try {
+          const extra = ctx?.getRequestHeaders?.() || topWin?.getRequestHeaders?.();
+          if (extra && typeof extra === 'object') Object.assign(headers, extra);
+        } catch {}
+        const resp = await fetcher('/api/presets/get', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ name, apiId: 'openai' }),
+        });
+        if (resp && resp.ok) {
+          const json = await resp.json();
+          const data = json?.preset || json;
+          if (data && Array.isArray(data.prompts)) {
+            const parsed = parseExternalPresetJson(JSON.stringify(data), name);
+            if (parsed.ok) return parsed;
+          }
+        }
+      }
+    } catch {}
+
+    return { ok: false, name, entries: [], reason: `未能静默读取预设《${name}》，可导出 JSON 后本地导入` };
+  }
+
+  // 纯内存草稿模拟器：将 AI 补丁或手动编辑暂存到预设工作台本地草稿（绝不触发酒馆保存/重载）
+  function applyOpsToDraftEntries(baseEntries = [], ops = []) {
+    const list = (Array.isArray(baseEntries) ? baseEntries : []).map((e) => ({ ...e }));
+    let appliedCount = 0;
+    const patchMisses = [];
+
+    for (const op of (Array.isArray(ops) ? ops : [])) {
+      const action = String(op?.action || '').trim().toLowerCase();
+      if (action === 'add') {
+        const newId = String(op.id || `mkw_ai_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+        const entry = {
+          id: newId,
+          name: String(op.name || 'AI 新增条目').trim(),
+          role: ['system', 'user', 'assistant'].includes(op.role) ? op.role : 'system',
+          content: String(op.content || ''),
+          enabled: op.enabled !== false,
+          injection_position: op.injection_position !== undefined ? Number(op.injection_position) : 0,
+          injection_depth: op.injection_depth !== undefined ? Number(op.injection_depth) : 4,
+          injection_order: op.injection_order !== undefined ? Number(op.injection_order) : 100,
+          _dirty: true,
+        };
+        const pos = String(op.position || 'bottom');
+        if (pos === 'top') {
+          list.unshift(entry);
+        } else if ((pos === 'before' || pos === 'after') && op.anchorId) {
+          const idx = list.findIndex((x) => String(x.id) === String(op.anchorId));
+          if (idx !== -1) list.splice(pos === 'before' ? idx : idx + 1, 0, entry);
+          else list.push(entry);
+        } else {
+          list.push(entry);
+        }
+        appliedCount++;
+      } else if (action === 'toggle') {
+        const target = list.find((x) => String(x.id) === String(op.id));
+        if (target) {
+          target.enabled = Boolean(op.enabled);
+          target._dirty = true;
+          appliedCount++;
+        }
+      } else if (action === 'update') {
+        const target = list.find((x) => String(x.id) === String(op.id));
+        if (target) {
+          if (op.name !== undefined) target.name = String(op.name);
+          if (op.role !== undefined && ['system', 'user', 'assistant'].includes(op.role)) target.role = op.role;
+          if (op.content !== undefined) target.content = String(op.content);
+          if (op.enabled !== undefined) target.enabled = Boolean(op.enabled);
+          if (op.injection_position !== undefined) target.injection_position = Number(op.injection_position);
+          if (op.injection_depth !== undefined) target.injection_depth = Number(op.injection_depth);
+          target._dirty = true;
+          appliedCount++;
+        }
+      } else if (action === 'patch') {
+        const target = list.find((x) => String(x.id) === String(op.id));
+        if (target) {
+          const findStr = String(op.find || '');
+          const repStr = String(op.replace || '');
+          if (findStr && String(target.content || '').includes(findStr)) {
+            target.content = String(target.content).replace(findStr, repStr);
+            target._dirty = true;
+            appliedCount++;
+          } else {
+            patchMisses.push(target.name || op.id);
+          }
+        }
+      } else if (action === 'move') {
+        const idx = list.findIndex((x) => String(x.id) === String(op.id));
+        if (idx !== -1) {
+          const [item] = list.splice(idx, 1);
+          item._dirty = true;
+          const pos = String(op.position || 'top');
+          if (pos === 'top') list.unshift(item);
+          else if (pos === 'bottom') list.push(item);
+          else if ((pos === 'before' || pos === 'after') && op.anchorId) {
+            const aIdx = list.findIndex((x) => String(x.id) === String(op.anchorId));
+            if (aIdx !== -1) list.splice(pos === 'before' ? aIdx : aIdx + 1, 0, item);
+            else list.push(item);
+          } else {
+            list.push(item);
+          }
+          appliedCount++;
+        }
+      } else if (action === 'delete') {
+        const idx = list.findIndex((x) => String(x.id) === String(op.id));
+        if (idx !== -1 && !isSystemAnchor(op.id) && !list[idx].marker) {
+          list.splice(idx, 1);
+          appliedCount++;
+        }
+      }
+    }
+
+    return { entries: list, appliedCount, patchMisses };
+  }
+
+
+  function estimateTokens(text) {
+    if (typeof estimateAttachmentTokens === 'function') return estimateAttachmentTokens(text);
+    const s = String(text || '');
+    if (!s) return 0;
+    const cjk = (s.match(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/g) || []).length;
+    const other = s.length - cjk;
+    return Math.max(1, Math.round(cjk * 1.15 + other / 3.2));
+  }
+
+  function makeModifiedFilename(name) {
+    const clean = String(name || 'modified.json').trim() || 'modified.json';
+    const dot = clean.lastIndexOf('.');
+    if (dot > 0) return `${clean.slice(0, dot)}_已修改${clean.slice(dot)}`;
+    return `${clean}_已修改`;
+  }
+
+  function computeCompactLineDiff(beforeText = '', afterText = '', maxLines = 80) {
+    const a = String(beforeText || '').split(/\r?\n/);
+    const b = String(afterText || '').split(/\r?\n/);
+    const aSet = new Set(a);
+    const bSet = new Set(b);
+    const out = [];
+    let removed = 0;
+    let added = 0;
+    for (let i = 0; i < a.length; i++) {
+      if (!bSet.has(a[i])) {
+        removed++;
+        if (out.length < maxLines) out.push({ type: 'del', text: a[i] });
+      }
+    }
+    for (let i = 0; i < b.length; i++) {
+      if (!aSet.has(b[i])) {
+        added++;
+        if (out.length < maxLines) out.push({ type: 'add', text: b[i] });
+      }
+    }
+    if (out.length === 0 && beforeText !== afterText) {
+      out.push({ type: 'del', text: String(beforeText || '').slice(0, 300) });
+      out.push({ type: 'add', text: String(afterText || '').slice(0, 300) });
+    }
+    return { lines: out, removed, added, truncated: (removed + added) > out.length };
+  }
+
+  function extractPresetRegexNames(obj) {
+    const names = [];
+    const seen = new Set();
+    const pushList = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (const r of arr) {
+        const nm = String(r?.scriptName || r?.name || r?.id || '').trim();
+        if (nm && !seen.has(nm)) { seen.add(nm); names.push(nm); }
+      }
+    };
+    pushList(obj?.extensions?.SPreset?.RegexBinding?.regexes);
+    pushList(obj?.extensions?.regex_scripts);
+    return names;
+  }
+
+  function buildFileDiffSummary(beforeContent = '', afterContent = '', isJson = false, maxLines = 0) {
+    const entryLineLimit = maxLines > 0 ? maxLines : 80;
+    const textLineLimit = maxLines > 0 ? maxLines : 300;
+    const beforeStr = String(beforeContent || '');
+    const afterStr = String(afterContent || '');
+    const changed = beforeStr !== afterStr;
+    const base = {
+      kind: 'text',
+      changed,
+      beforeLen: beforeStr.length,
+      afterLen: afterStr.length,
+    };
+    if (!changed) return base;
+
+    if (isJson && beforeStr.trim() && afterStr.trim()) {
+      try {
+        const bObj = JSON.parse(beforeStr);
+        const aObj = JSON.parse(afterStr);
+        if (bObj && aObj && Array.isArray(bObj.prompts) && Array.isArray(aObj.prompts)) {
+          const bMap = new Map();
+          bObj.prompts.forEach((p, idx) => {
+            const k = String(p?.identifier || p?.name || `idx_${idx}`);
+            bMap.set(k, p);
+          });
+          const aMap = new Map();
+          aObj.prompts.forEach((p, idx) => {
+            const k = String(p?.identifier || p?.name || `idx_${idx}`);
+            aMap.set(k, p);
+          });
+
+          const added = [];
+          const deleted = [];
+          const modified = [];
+
+          aObj.prompts.forEach((p, idx) => {
+            const k = String(p?.identifier || p?.name || `idx_${idx}`);
+            if (!bMap.has(k)) {
+              added.push({
+                id: k,
+                name: String(p?.name || k),
+                role: String(p?.role || 'system'),
+                enabled: p?.enabled !== false,
+                content: String(p?.content || ''),
+              });
+            } else {
+              const oldP = bMap.get(k);
+              const bName = String(oldP?.name || '');
+              const aName = String(p?.name || '');
+              const bRole = String(oldP?.role || 'system');
+              const aRole = String(p?.role || 'system');
+              const bEn = oldP?.enabled !== false;
+              const aEn = p?.enabled !== false;
+              const bTxt = String(oldP?.content || '');
+              const aTxt = String(p?.content || '');
+              if (bName !== aName || bRole !== aRole || bEn !== aEn || bTxt !== aTxt) {
+                modified.push({
+                  id: k,
+                  name: aName || k,
+                  beforeName: bName,
+                  beforeRole: bRole,
+                  afterRole: aRole,
+                  beforeEnabled: bEn,
+                  afterEnabled: aEn,
+                  beforeLen: bTxt.length,
+                  afterLen: aTxt.length,
+                  contentChanged: bTxt !== aTxt,
+                  lineDiff: bTxt !== aTxt ? computeCompactLineDiff(bTxt, aTxt, entryLineLimit) : null,
+                });
+              }
+            }
+          });
+
+          bObj.prompts.forEach((p, idx) => {
+            const k = String(p?.identifier || p?.name || `idx_${idx}`);
+            if (!aMap.has(k)) {
+              deleted.push({
+                id: k,
+                name: String(p?.name || k),
+                role: String(p?.role || 'system'),
+              });
+            }
+          });
+
+          const bRegex = new Set(extractPresetRegexNames(bObj));
+          const aRegex = new Set(extractPresetRegexNames(aObj));
+          const regexAdded = [...aRegex].filter((n) => !bRegex.has(n));
+          const regexDeleted = [...bRegex].filter((n) => !aRegex.has(n));
+          const presetNameChanged = String(bObj.name || '') !== String(aObj.name || '')
+            ? { before: String(bObj.name || ''), after: String(aObj.name || '') }
+            : null;
+
+          return {
+            kind: 'preset',
+            changed: true,
+            beforeLen: beforeStr.length,
+            afterLen: afterStr.length,
+            added,
+            deleted,
+            modified,
+            regexAdded,
+            regexDeleted,
+            presetNameChanged,
+          };
+        }
+      } catch {
+        // 非标准预设 JSON，降级走文本 diff
+      }
+    }
+
+    return {
+      ...base,
+      lineDiff: computeCompactLineDiff(beforeStr, afterStr, textLineLimit),
+    };
+  }
+
+  function applyPresetOpsToJsonObj(obj, opsList = []) {
+    if (!obj || typeof obj !== 'object') throw new Error('目标文件不是有效 JSON 对象');
+    if (!Array.isArray(obj.prompts)) obj.prompts = [];
+    const prompts = obj.prompts;
+    const orderBlocks = Array.isArray(obj.prompt_order) ? obj.prompt_order.filter((b) => b && Array.isArray(b.order)) : [];
+
+    let appliedCount = 0;
+    const misses = [];
+
+    const resolvePromptIdx = (key) => {
+      const clean = String(key || '').trim();
+      if (!clean) return -1;
+      let idx = prompts.findIndex((p) => String(p?.identifier || '').trim() === clean);
+      if (idx >= 0) return idx;
+      idx = prompts.findIndex((p) => String(p?.name || '').trim() === clean);
+      return idx;
+    };
+
+    const resolveAnchorId = (key) => {
+      const idx = resolvePromptIdx(key);
+      if (idx >= 0) return String(prompts[idx].identifier || '');
+      return String(key || '').trim();
+    };
+
+    const insertIntoOrderBlocks = (identifier, enabled, posMode, anchorId) => {
+      for (const blk of orderBlocks) {
+        blk.order = blk.order.filter((o) => String(o?.identifier || '') !== identifier);
+        const item = { identifier, enabled: Boolean(enabled) };
+        if (posMode === 'top') {
+          blk.order.unshift(item);
+        } else if ((posMode === 'after' || posMode === 'before') && anchorId) {
+          const aIdx = blk.order.findIndex((o) => String(o?.identifier || '') === anchorId);
+          if (aIdx >= 0) blk.order.splice(posMode === 'after' ? aIdx + 1 : aIdx, 0, item);
+          else blk.order.push(item);
+        } else {
+          blk.order.push(item);
+        }
+      }
+    };
+
+    const makeUuid = () => `mkw_rx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+    for (let i = 0; i < opsList.length; i++) {
+      const raw = opsList[i];
+      if (!raw || typeof raw !== 'object') continue;
+      const act = String(raw.action || '').trim().toLowerCase();
+      const targetKey = String(raw.id || raw.identifier || raw.targetId || raw.name || '').trim();
+
+      if (act === 'add') {
+        const id = String(raw.id || raw.identifier || `mkw_p_${Date.now().toString(36)}_${i}`).trim();
+        const role = ['system', 'user', 'assistant'].includes(String(raw.role || '').toLowerCase())
+          ? String(raw.role).toLowerCase()
+          : 'system';
+        const enabled = raw.enabled !== undefined ? Boolean(raw.enabled) : true;
+        const entry = {
+          identifier: id,
+          name: String(raw.name || id).trim(),
+          role,
+          enabled,
+          content: String(raw.content ?? ''),
+          injection_position: Number.isFinite(Number(raw.injection_position)) ? Number(raw.injection_position) : 0,
+          injection_depth: Number.isFinite(Number(raw.injection_depth)) ? Number(raw.injection_depth) : 4,
+          injection_order: Number.isFinite(Number(raw.injection_order)) ? Number(raw.injection_order) : 100,
+          marker: false,
+          system_prompt: false,
+          forbid_overrides: false,
+        };
+        const anchorRaw = raw.afterId || raw.beforeId || raw.anchorId || '';
+        const posMode = raw.afterId ? 'after' : (raw.beforeId ? 'before' : String(raw.position || raw.insertMode || 'bottom').toLowerCase());
+        const anchorId = resolveAnchorId(anchorRaw);
+
+        const existingIdx = prompts.findIndex((p) => String(p?.identifier || '') === id);
+        if (existingIdx >= 0) prompts.splice(existingIdx, 1);
+
+        if (posMode === 'top') {
+          prompts.unshift(entry);
+        } else if ((posMode === 'after' || posMode === 'before') && anchorId) {
+          const aIdx = prompts.findIndex((p) => String(p?.identifier || '') === anchorId);
+          if (aIdx >= 0) prompts.splice(posMode === 'after' ? aIdx + 1 : aIdx, 0, entry);
+          else prompts.push(entry);
+        } else {
+          prompts.push(entry);
+        }
+        insertIntoOrderBlocks(id, enabled, posMode, anchorId);
+        appliedCount++;
+      } else if (act === 'update') {
+        const idx = resolvePromptIdx(targetKey);
+        if (idx < 0) { misses.push(`update 未找到条目: ${targetKey}`); continue; }
+        const t = prompts[idx];
+        if (raw.name !== undefined) t.name = String(raw.name);
+        if (raw.role !== undefined && ['system', 'user', 'assistant'].includes(String(raw.role).toLowerCase())) {
+          t.role = String(raw.role).toLowerCase();
+        }
+        if (raw.content !== undefined) t.content = String(raw.content);
+        if (raw.enabled !== undefined) {
+          t.enabled = Boolean(raw.enabled);
+          for (const blk of orderBlocks) {
+            const ord = blk.order.find((o) => String(o?.identifier || '') === String(t.identifier || ''));
+            if (ord) ord.enabled = t.enabled;
+          }
+        }
+        if (Number.isFinite(Number(raw.injection_position))) t.injection_position = Number(raw.injection_position);
+        if (Number.isFinite(Number(raw.injection_depth))) t.injection_depth = Number(raw.injection_depth);
+        if (Number.isFinite(Number(raw.injection_order))) t.injection_order = Number(raw.injection_order);
+        appliedCount++;
+      } else if (act === 'patch') {
+        const idx = resolvePromptIdx(targetKey);
+        if (idx < 0) { misses.push(`patch 未找到条目: ${targetKey}`); continue; }
+        const t = prompts[idx];
+        const list = Array.isArray(raw.patches) && raw.patches.length > 0
+          ? raw.patches
+          : (raw.find !== undefined ? [{ find: raw.find, replace: raw.replace }] : []);
+        let hitAny = false;
+        for (const pt of list) {
+          if (typeof applyTolerantTextPatch === 'function') {
+            const res = applyTolerantTextPatch(String(t.content || ''), pt);
+            if (res.hit) {
+              t.content = res.text;
+              hitAny = true;
+              appliedCount++;
+            } else if (res.missReason) {
+              misses.push(`条目「${t.name || targetKey}」${res.missReason}`);
+            }
+            continue;
+          }
+          const f = String(pt?.find || '');
+          const r = String(pt?.replace ?? '');
+          if (f && String(t.content || '').includes(f)) {
+            t.content = String(t.content || '').replace(f, r);
+            hitAny = true;
+            appliedCount++;
+          } else if (f) {
+            misses.push(`条目「${t.name || targetKey}」未命中片段: ${f.slice(0, 40)}`);
+          }
+        }
+        if (raw.name !== undefined) { t.name = String(raw.name); if (!hitAny) appliedCount++; }
+      } else if (act === 'toggle') {
+        const idx = resolvePromptIdx(targetKey);
+        if (idx < 0) { misses.push(`toggle 未找到条目: ${targetKey}`); continue; }
+        const t = prompts[idx];
+        const nextEn = raw.enabled !== undefined ? Boolean(raw.enabled) : !t.enabled;
+        t.enabled = nextEn;
+        for (const blk of orderBlocks) {
+          const ord = blk.order.find((o) => String(o?.identifier || '') === String(t.identifier || ''));
+          if (ord) ord.enabled = nextEn;
+        }
+        appliedCount++;
+      } else if (act === 'move') {
+        const idx = resolvePromptIdx(targetKey);
+        if (idx < 0) { misses.push(`move 未找到条目: ${targetKey}`); continue; }
+        const [moved] = prompts.splice(idx, 1);
+        const anchorRaw = raw.afterId || raw.beforeId || raw.anchorId || '';
+        const posMode = raw.afterId ? 'after' : (raw.beforeId ? 'before' : String(raw.position || raw.insertMode || 'bottom').toLowerCase());
+        const anchorId = resolveAnchorId(anchorRaw);
+        if (posMode === 'top') prompts.unshift(moved);
+        else if ((posMode === 'after' || posMode === 'before') && anchorId) {
+          const aIdx = prompts.findIndex((p) => String(p?.identifier || '') === anchorId);
+          if (aIdx >= 0) prompts.splice(posMode === 'after' ? aIdx + 1 : aIdx, 0, moved);
+          else prompts.push(moved);
+        } else {
+          prompts.push(moved);
+        }
+        insertIntoOrderBlocks(String(moved.identifier || ''), moved.enabled !== false, posMode, anchorId);
+        appliedCount++;
+      } else if (act === 'delete') {
+        const idx = resolvePromptIdx(targetKey);
+        if (idx < 0) { misses.push(`delete 未找到条目: ${targetKey}`); continue; }
+        const [del] = prompts.splice(idx, 1);
+        const delId = String(del?.identifier || '');
+        for (const blk of orderBlocks) {
+          blk.order = blk.order.filter((o) => String(o?.identifier || '') !== delId);
+        }
+        appliedCount++;
+      } else if (act === 'add_regex') {
+        const scriptName = String(raw.scriptName || raw.name || '新建正则').trim();
+        const rule = {
+          id: String(raw.id || makeUuid()),
+          scriptName,
+          findRegex: String(raw.findRegex || ''),
+          replaceString: String(raw.replaceString ?? ''),
+          trimStrings: Array.isArray(raw.trimStrings) ? raw.trimStrings : [],
+          placement: Array.isArray(raw.placement) ? raw.placement : [2],
+          disabled: Boolean(raw.disabled),
+          markdownOnly: Boolean(raw.markdownOnly),
+          promptOnly: Boolean(raw.promptOnly),
+          runOnEdit: raw.runOnEdit !== undefined ? Boolean(raw.runOnEdit) : true,
+          substituteRegex: Number.isFinite(Number(raw.substituteRegex)) ? Number(raw.substituteRegex) : 0,
+          minDepth: raw.minDepth ?? null,
+          maxDepth: raw.maxDepth ?? null,
+        };
+        if (!obj.extensions || typeof obj.extensions !== 'object') obj.extensions = {};
+        let wrote = false;
+        const spArr = obj.extensions?.SPreset?.RegexBinding?.regexes;
+        if (Array.isArray(spArr) && !spArr.some((r) => String(r?.scriptName || '') === scriptName)) {
+          spArr.push({ ...rule });
+          wrote = true;
+        }
+        if (Array.isArray(obj.extensions.regex_scripts)) {
+          if (!obj.extensions.regex_scripts.some((r) => String(r?.scriptName || '') === scriptName)) {
+            obj.extensions.regex_scripts.push({ ...rule });
+            wrote = true;
+          }
+        } else if (!wrote) {
+          obj.extensions.regex_scripts = [{ ...rule }];
+          wrote = true;
+        }
+        if (wrote) appliedCount++;
+      } else if (act === 'delete_regex') {
+        const rKey = String(raw.scriptName || raw.name || raw.id || '').trim();
+        let removedAny = false;
+        const filterOut = (arr) => {
+          if (!Array.isArray(arr)) return arr;
+          const next = arr.filter((r) => String(r?.scriptName || '') !== rKey && String(r?.id || '') !== rKey);
+          if (next.length !== arr.length) removedAny = true;
+          return next;
+        };
+        if (Array.isArray(obj.extensions?.SPreset?.RegexBinding?.regexes)) {
+          obj.extensions.SPreset.RegexBinding.regexes = filterOut(obj.extensions.SPreset.RegexBinding.regexes);
+        }
+        if (Array.isArray(obj.extensions?.regex_scripts)) {
+          obj.extensions.regex_scripts = filterOut(obj.extensions.regex_scripts);
+        }
+        if (removedAny) appliedCount++;
+        else misses.push(`delete_regex 未找到正则: ${rKey}`);
+      } else if (act === 'set_field') {
+        const pathParts = String(raw.path || '').split('.').filter(Boolean);
+        if (pathParts.length > 0) {
+          let cur = obj;
+          for (let j = 0; j < pathParts.length - 1; j++) {
+            const pk = pathParts[j];
+            if (cur[pk] === null || typeof cur[pk] !== 'object') cur[pk] = {};
+            cur = cur[pk];
+          }
+          cur[pathParts[pathParts.length - 1]] = raw.value;
+          appliedCount++;
+        }
+      }
+    }
+
+    return { appliedCount, misses };
+  }
+
+  function applyFileOperations(attachments = [], fileOps = []) {
+    const attList = Array.isArray(attachments) ? attachments : [];
+    const ops = Array.isArray(fileOps) ? fileOps : [];
+    const results = [];
+
+    for (const op of ops) {
+      let action = String(op?.action || '').trim().toLowerCase();
+      if (!action && op && op.content !== undefined) action = 'create';
+      if (['preset_ops', 'preset_patch', 'presetops'].includes(action)) action = 'preset_ops';
+      if (!['create', 'patch', 'json_set', 'rewrite', 'preset_ops'].includes(action)) continue;
+      const fname = String(op.filename || op.fileName || '').trim();
+      const matched = action === 'create'
+        ? null
+        : (attList.find((a) => String(a?.name || '').trim() === fname)
+          || (attList.length === 1 ? attList[0] : null));
+      const baseName = fname || matched?.name || String(op.outputName || op.name || '').trim() || 'new_file.txt';
+      const outputName = action === 'create'
+        ? (String(op.outputName || op.fileName || op.filename || op.name || '').trim() || 'new_file.txt')
+        : (String(op.outputName || '').trim() || makeModifiedFilename(baseName));
+      const beforeContent = action === 'create' ? '' : String(matched?.content || '');
+      let afterContent = beforeContent;
+      let appliedCount = 0;
+      const misses = [];
+
+      if (action === 'create' || action === 'rewrite') {
+        afterContent = (op.content !== null && typeof op.content === 'object')
+          ? JSON.stringify(op.content, null, 2)
+          : String(op.content ?? '');
+        appliedCount = 1;
+      } else if (action === 'preset_ops') {
+        try {
+          const obj = JSON.parse(beforeContent || '{}');
+          const subOps = Array.isArray(op.ops) ? op.ops : (Array.isArray(op.presetOperations) ? op.presetOperations : []);
+          const res = applyPresetOpsToJsonObj(obj, subOps);
+          appliedCount += res.appliedCount;
+          if (res.misses.length > 0) misses.push(...res.misses);
+          afterContent = JSON.stringify(obj, null, 2);
+        } catch (err) {
+          misses.push(`预设 JSON 结构化修改失败: ${err?.message || err}`);
+        }
+      } else if (action === 'patch') {
+        const patches = Array.isArray(op.patches) ? op.patches : [];
+        for (const pt of patches) {
+          if (typeof applyTolerantTextPatch === 'function') {
+            const res = applyTolerantTextPatch(afterContent, pt);
+            if (res.hit) {
+              afterContent = res.text;
+              appliedCount++;
+            } else if (res.missReason) {
+              misses.push(res.missReason);
+            }
+            continue;
+          }
+          const findStr = String(pt?.find || '');
+          const repStr = String(pt?.replace ?? '');
+          if (findStr && afterContent.includes(findStr)) {
+            afterContent = afterContent.replace(findStr, repStr);
+            appliedCount++;
+          } else if (findStr) {
+            misses.push(findStr.slice(0, 60));
+          }
+        }
+      } else if (action === 'json_set') {
+        try {
+          const obj = JSON.parse(beforeContent || '{}');
+          const sets = Array.isArray(op.sets) ? op.sets : [];
+          for (const st of sets) {
+            const pathParts = String(st?.path || '').split('.').filter(Boolean);
+            if (pathParts.length === 0) continue;
+            let cur = obj;
+            for (let i = 0; i < pathParts.length - 1; i++) {
+              const k = pathParts[i];
+              if (cur[k] === null || typeof cur[k] !== 'object') cur[k] = {};
+              cur = cur[k];
+            }
+            cur[pathParts[pathParts.length - 1]] = st.value;
+            appliedCount++;
+          }
+          afterContent = JSON.stringify(obj, null, 2);
+        } catch (err) {
+          misses.push(`JSON 解析失败: ${err?.message || err}`);
+        }
+      }
+
+      const isJson = /\.json$/i.test(outputName) || /\.json$/i.test(baseName);
+      let jsonValid = true;
+      let jsonError = '';
+      if (isJson) {
+        try {
+          JSON.parse(afterContent);
+        } catch (err) {
+          jsonValid = false;
+          jsonError = String(err?.message || 'JSON 格式无效');
+        }
+      }
+
+      const diffSummary = action === 'create'
+        ? { kind: 'create', changed: afterContent.length > 0, beforeLen: 0, afterLen: afterContent.length }
+        : buildFileDiffSummary(beforeContent, afterContent, isJson);
+
+      results.push({
+        action,
+        filename: baseName,
+        outputName,
+        beforeContent,
+        afterContent,
+        appliedCount,
+        changed: action === 'create' ? afterContent.length > 0 : (beforeContent !== afterContent),
+        diffSummary,
+        misses,
+        isJson,
+        jsonValid,
+        jsonError,
+        reason: String(op.reason || '').trim(),
+      });
+    }
+    return results;
+  }
+
+  async function compressPresetMemoryIfNeeded({ history = [], summary = '', presetName = '' } = {}) {
+    const cfg = typeof loadConfig === 'function' ? loadConfig() : {};
+    const route = typeof resolveModuleRoute === 'function'
+      ? resolveModuleRoute(cfg, 'preset')
+      : { memMode: 'disabled', keepRounds: 25 };
+    const mode = route.memMode || 'disabled';
+    if (mode === 'disabled') return { changed: false, mode, summary: String(summary || '') };
+
+    // 严格 x / +x 轮等距工作压缩：只计工作消息，跳过纯闲聊，满 x 轮(2x条)一次性归档这 x 轮并保留 [时间 · 经手人] 标签
+    const cycleCount = Math.max(2, (Number(route.keepRounds) || 25) * 2);
+    const workMsgs = (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.extractWorkMessagesForCompression === 'function')
+      ? MKW_Personas.extractWorkMessagesForCompression(history)
+      : (Array.isArray(history) ? history : []).filter((m) => m && !m.isError && !m.archivedInSummary && !m.isMemNotice && m.role !== 'notice' && !m._isPureChat && m.routeKind !== 'casual');
+    if (workMsgs.length < cycleCount) return { changed: false, mode, summary: String(summary || '') };
+    const toArchive = workMsgs.slice(0, cycleCount);
+    const tagOf = (m) => (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.formatWorkMsgTagForCompression === 'function')
+      ? MKW_Personas.formatWorkMsgTagForCompression(m)
+      : (m.role === 'user' ? '[玩家]' : '[统筹]');
+
+    if (mode === 'local') {
+      const lines = [];
+      for (const m of toArchive) {
+        const tg = tagOf(m);
+        if (m.role === 'user') {
+          lines.push(`• ${tg} 指令: ${String(m.content || '').replace(/\s+/g, ' ').slice(0, 220)}`);
+        } else {
+          const opSum = m.parsed?.summary ? String(m.parsed.summary).replace(/\s+/g, ' ').slice(0, 220) : '';
+          const txt = opSum || stripPresetCot(m.content).replace(/\s+/g, ' ').slice(0, 220);
+          lines.push(`• ${tg} 改动: ${txt}`);
+        }
+        m.archivedInSummary = true;
+      }
+      const merged = [String(summary || ''), lines.join('\n')].filter(Boolean).join('\n');
+      const nextSummary = typeof trimMemoryLines === 'function' ? trimMemoryLines(merged, 8000) : merged.slice(-8000);
+      return { changed: true, mode, summary: nextSummary, archivedCount: toArchive.length };
+    }
+
+    // mode === 'ai': 满 x 轮工作对话后走「记忆压缩」专用线路，不强行关流式以兼容假流式中转
+    const transcript = toArchive.map((m) => {
+      const body = m.role === 'user' ? String(m.content || '') : stripPresetCot(m.content);
+      return `${tagOf(m)}：${body.slice(0, 2000)}`;
+    }).join('\n\n');
+    const sumPrompt = typeof buildMemoryCompressionMessages === 'function'
+      ? buildMemoryCompressionMessages('preset', summary, transcript, presetName ? `【当前预设】${presetName}` : '')
+      : [
+          { role: 'system', content: '你是预设工作台工作交接备忘录提炼助手。请将已有备忘与早期工作记录融合重写为高密度中文分点备忘，保留每条改动的 [时间 · 经手人] 标签，后轮覆盖前轮冲突决定。' },
+          { role: 'user', content: `${presetName ? `【当前预设】${presetName}\n` : ''}${summary ? `【此前已有备忘】\n${summary}\n\n` : ''}【需要压缩归档的早期工作记录】\n${transcript}` },
+        ];
+    const sender = typeof sendModuleChatCompletion === 'function'
+      ? (c, msgs, ov) => sendModuleChatCompletion(c, 'memory', msgs, ov)
+      : (typeof sendChatCompletion === 'function' ? sendChatCompletion : null);
+    if (!sender) return { changed: false, mode, summary: String(summary || '') };
+    const nextMemo = await sender(cfg, sumPrompt, { source: '静默压缩预设工作记忆' });
+    const cleanMemo = String(nextMemo || '').trim();
+    if (!cleanMemo) return { changed: false, mode, summary: String(summary || '') };
+    for (const m of toArchive) m.archivedInSummary = true;
+    history.push({
+      id: `psn_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      role: 'notice',
+      isMemNotice: true,
+      timestamp: Date.now(),
+      content: '工作记忆已压缩',
+      memNoticeType: 'work',
+    });
+    return { changed: true, mode, summary: cleanMemo, archivedCount: toArchive.length };
+  }
+
+  return {
+    SYSTEM_ANCHOR_IDS,
+    PRESET_AI_SYSTEM_PROMPT,
+    isSystemAnchor,
+    parseExternalPresetJson,
+    parseChatFloorSpec,
+    collectChatFloorsContext,
+    buildPresetAiContext,
+    parsePresetAiReply,
+    validatePresetOperations,
+    runPresetAiTurn,
+    compressPresetMemoryIfNeeded,
+    collectTavernRuntimeManifest,
+    stripPresetCot,
+    extractPresetCot,
+    toolRegistry,
+    readInstalledPresetSilently,
+    applyOpsToDraftEntries,
+    estimateTokens,
+    applyFileOperations,
+    buildFileDiffSummary,
+    disableWorldbookEntries,
+  };
+})();

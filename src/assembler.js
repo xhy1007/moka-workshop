@@ -1,0 +1,92 @@
+// 零依赖模块装配器：按依赖顺序拼接 CSS 与模块化 JS，输出单文件 IIFE
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const JS_MODULE_ORDER = [
+  'src/core/constants.js',
+  'src/core/defaultStandards.js',
+  'src/core/eventBus.js',
+  'src/core/tabRegistry.js',
+  'src/core/storage.js',
+  'src/core/updater.js',
+  'src/core/backstageLedger.js',
+  'src/core/personas.js',
+  'src/core/llmClient.js',
+  'src/bridges/lorebookService.js',
+  'src/bridges/cardService.js',
+  'src/bridges/globalEnvService.js',
+  'src/bridges/presetBridge.js',
+  'src/bridges/variableBridge.js',
+  'src/bridges/extensionBridge.js',
+  'src/core/toolEngine.js',
+  'src/bridges/atlasService.js',
+  'src/core/contextCollector.js',
+  'src/core/patchValidator.js',
+  'src/modules/album/albumService.js',
+  'src/modules/album/albumUi.js',
+  'src/modules/diag_assistant/presetManager.js',
+  'src/modules/diag_assistant/varEditor.js',
+  'src/modules/diag_assistant/autoDiag.js',
+  'src/modules/diag_assistant/autoDiagPill.js',
+  'src/modules/diag_assistant/autoDiagUi.js',
+  'src/modules/diag_assistant/index.js',
+  'src/modules/preset_studio/presetAi.js',
+  'src/modules/preset_studio/presetStudioUi.js',
+  'src/modules/workbench/ui.js',
+  'src/entry/index.js'
+];
+
+export const CSS_FILES = [
+  'src/styles/main.css',
+  'src/modules/diag_assistant/style.css'
+];
+
+export function assembleBundle(rootDir) {
+  const combinedCss = CSS_FILES
+    .map((rel) => fs.readFileSync(path.join(rootDir, rel), 'utf8').trim())
+    .join('\n');
+
+  const parts = JS_MODULE_ORDER.map((rel) => fs.readFileSync(path.join(rootDir, rel), 'utf8'));
+
+  return `/**
+ * 幕后工坊 1.9.7（原《万能助手》升级版，完全兼容旧版数据与备份）
+ * 兼容：TT酒馆（安卓/iOS/桌面）与 SillyTavern 1.19+
+ */
+(() => {
+  'use strict';
+  const INLINE_CSS = ${JSON.stringify(combinedCss)};
+
+  function injectInlineStyle() {
+    try {
+      const wins = [window];
+      let cur = window;
+      while (true) {
+        try {
+          if (!cur.parent || cur.parent === cur) break;
+          cur = cur.parent;
+          void cur.document;
+          wins.push(cur);
+        } catch { break; }
+      }
+      const rev = wins.reverse();
+      const topWin = rev.find((w) => { try { return Boolean(w.document?.getElementById('chat') || w.SillyTavern?.getContext); } catch { return false; } }) || rev[0] || window;
+      const topDoc = topWin.document;
+      const oldStyle = topDoc.getElementById('trtp_wn_inline_style');
+      if (oldStyle) oldStyle.remove();
+      const st = topDoc.createElement('style');
+      st.id = 'trtp_wn_inline_style';
+      st.textContent = INLINE_CSS;
+      topDoc.head.appendChild(st);
+      for (const id of ['trtp_wn_backdrop', 'trtp_wn_toast', 'trtp_wn_ext_menu_item', 'trtp_wn_input_btn', 'trtp_wn_float_orb', 'mkw_ad_float_pill']) {
+        const el = topDoc.getElementById(id);
+        if (el) el.remove();
+      }
+    } catch {}
+  }
+  injectInlineStyle();
+
+${parts.join('\n\n')}
+
+})();
+`;
+}

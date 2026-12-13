@@ -1,0 +1,2102 @@
+// ===== src/modules/diag_assistant/autoDiag.js =====
+// 🤖 自动诊断与对话引擎（单请求双轨：正文/美化修复 + 变量修正写回 + 独立应用/撤回 + 记忆持久化与时间戳）
+const MKW_AutoDiag = (function () {
+  const CFG_KEY = 'mkw_auto_diag_cfg_v1';
+  const WB_SEL_PREFIX = 'mkw_auto_diag_wb_v1::';
+  const DIAGNOSED_KEYS_STORAGE = 'mkw_auto_diag_done_keys_v1';
+  const MAX_DIAGNOSED_KEYS = 80;
+
+  const DEFAULT_SETTINGS = {
+    masterEnabled: false,
+    enableMsgFix: true,
+    enableVarFix: true,
+    autoTrigger: false,
+    skipAutoOnTextCard: true,
+    autoApply: true,
+    writeBackToMsg: false,
+    retryOnFail: false,
+    contextFloors: 3,
+    useCustomWb: false
+  };
+
+  let settings = loadSettings();
+  let history = [];
+  let diagSummary = '';
+  let isCompressingDiagMem = false;
+  let loadedKey = '';
+  let isBusy = false;
+  let selfFixUntil = 0;
+  let selfFixKey = '';
+  let lastAutoFloorSig = '';
+  const diagnosedFloorKeys = loadPersistedDiagnosedKeys();
+
+  function loadPersistedDiagnosedKeys() {
+    try {
+      const raw = localStorage.getItem(DIAGNOSED_KEYS_STORAGE);
+      if (!raw) return new Set();
+      const arr = JSON.parse(raw);
+      if (!Array.isArray(arr)) return new Set();
+      return new Set(arr.filter((x) => typeof x === 'string' && x).slice(-MAX_DIAGNOSED_KEYS));
+    } catch {
+      return new Set();
+    }
+  }
+
+  function markFloorDiagnosed(key) {
+    if (!key) return;
+    diagnosedFloorKeys.add(key);
+    while (diagnosedFloorKeys.size > MAX_DIAGNOSED_KEYS) {
+      const oldest = diagnosedFloorKeys.values().next().value;
+      if (oldest === undefined) break;
+      diagnosedFloorKeys.delete(oldest);
+    }
+    try {
+      localStorage.setItem(DIAGNOSED_KEYS_STORAGE, JSON.stringify(Array.from(diagnosedFloorKeys)));
+    } catch {}
+  }
+  let listenerBound = false;
+  let onUpdateCb = null;
+  let currentAbortCtrl = null;
+  let userAbortedFlag = false;
+  let autoRunToken = 0;
+  let activeAutoFloor = -1;
+  let activeAutoPhase = 'idle'; // 'idle' | 'pre_popup' | 'grace' | 'running'
+  let activeAutoSig = '';
+  let pendingTimers = [];
+  let prePopupDelayMs = 1000;
+  let graceCancelMs = 2000;
+
+  function clearPendingTimers() {
+    while (pendingTimers.length > 0) {
+      clearTimeout(pendingTimers.pop());
+    }
+  }
+
+  function waitCancelable(ms, token) {
+    return new Promise((resolve) => {
+      if (token !== autoRunToken) { resolve(false); return; }
+      const tid = setTimeout(() => {
+        pendingTimers = pendingTimers.filter((x) => x !== tid);
+        resolve(token === autoRunToken);
+      }, ms);
+      pendingTimers.push(tid);
+    });
+  }
+
+  function openAutoDiagPanel() {
+    try {
+      if (typeof openModal === 'function') openModal();
+      const topDoc = typeof getTopWin === 'function' ? getTopWin().document : document;
+      const diagTab = topDoc?.querySelector?.('.tr-tab[data-tab="diag"]');
+      if (diagTab && typeof diagTab.click === 'function') diagTab.click();
+    } catch {}
+  }
+
+  function loadSettings() {
+    try {
+      const raw = localStorage.getItem(CFG_KEY);
+      if (!raw) return { ...DEFAULT_SETTINGS };
+      const parsed = JSON.parse(raw);
+      const merged = { ...DEFAULT_SETTINGS, ...parsed };
+      if (parsed && parsed.masterEnabled === undefined && parsed.autoTrigger) {
+        merged.masterEnabled = true;
+      }
+      return merged;
+    } catch {
+      return { ...DEFAULT_SETTINGS };
+    }
+  }
+
+  function saveSettings() {
+    try {
+      localStorage.setItem(CFG_KEY, JSON.stringify(settings));
+    } catch {}
+  }
+
+  function getSettings() {
+    return { ...settings };
+  }
+
+  function restoreMvuButtons() {
+    try {
+      const topDoc = typeof getTopWin === 'function' ? getTopWin().document : document;
+      const marked = topDoc?.querySelectorAll?.('[data-mkw-mvu-disabled="1"]');
+      if (!marked) return;
+      marked.forEach((btn) => {
+        btn.removeAttribute('data-mkw-mvu-disabled');
+        btn.style.pointerEvents = '';
+        btn.style.opacity = '';
+        if (btn.dataset.mkwOrigTitle !== undefined) {
+          btn.title = btn.dataset.mkwOrigTitle;
+          delete btn.dataset.mkwOrigTitle;
+        }
+      });
+    } catch {}
+  }
+
+  function syncMvuButtonsTakeover() {
+    // v1.8.18 永久取消禁用酒馆/MVU 原生按钮（重新处理变量、重新读取初始变量、重试额外模型解析）
+    // 玩家可随时点击原生按钮重新拉取/初始化状态栏，此处仅保留清理历史标记的兼容入口
+    restoreMvuButtons();
+  }
+
+  function getFloorDedupeKey(ctx, floor) {
+    const msg = ctx?.chat?.[floor];
+    const chatId = String(ctx?.chatId || 'default_chat');
+    const swipeId = msg?.swipe_id ?? 0;
+    const sendDate = String(msg?.send_date || msg?.gen_finished || '');
+    return `${chatId}::${floor}::${swipeId}::${sendDate}`;
+  }
+
+  function updateSetting(k, v) {
+    if (!(k in DEFAULT_SETTINGS)) return;
+    if (k === 'contextFloors') {
+      const n = Number(v);
+      settings.contextFloors = [1, 3, 5, 8].includes(n) ? n : 3;
+    } else {
+      settings[k] = Boolean(v);
+    }
+    saveSettings();
+    syncMvuButtonsTakeover();
+  }
+
+  function getDiagSessionKey() {
+    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+    const cardKey = typeof getSnapshotCardKey === 'function' ? getSnapshotCardKey() : 'default_card';
+    const chatId = String(ctx?.chatId || 'default_chat');
+    return `${cardKey}::${chatId}`;
+  }
+
+  function getDiagWbMapKey() {
+    return `mkw_auto_diag_wb_v2::${getDiagSessionKey()}`;
+  }
+
+  function getSelectedWbMap() {
+    try {
+      const raw = localStorage.getItem(getDiagWbMapKey());
+      const obj = raw ? JSON.parse(raw) : {};
+      return (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveSelectedWbMap(mapObj) {
+    try {
+      localStorage.setItem(getDiagWbMapKey(), JSON.stringify(mapObj || {}));
+    } catch {}
+  }
+
+  function countSelectedWbEntries() {
+    const map = getSelectedWbMap();
+    let n = 0;
+    for (const arr of Object.values(map)) {
+      if (Array.isArray(arr)) n += arr.length;
+    }
+    return n;
+  }
+
+  function toggleWbEntry(bookName, uid, checked) {
+    const map = getSelectedWbMap();
+    const cur = new Set(Array.isArray(map[bookName]) ? map[bookName].map(String) : []);
+    if (checked) cur.add(String(uid));
+    else cur.delete(String(uid));
+    if (cur.size > 0) map[bookName] = Array.from(cur);
+    else delete map[bookName];
+    saveSelectedWbMap(map);
+    return map;
+  }
+
+  function toggleWholeWorldbook(bookName, uids, checked) {
+    const map = getSelectedWbMap();
+    if (checked && Array.isArray(uids) && uids.length > 0) {
+      map[bookName] = Array.from(new Set(uids.map(String)));
+    } else {
+      delete map[bookName];
+    }
+    saveSelectedWbMap(map);
+    return map;
+  }
+
+  function clearAllWbSelections() {
+    saveSelectedWbMap({});
+    return {};
+  }
+
+  function estimateTokens(text) {
+    const str = String(text || '');
+    if (!str) return 0;
+    let cjk = 0;
+    let other = 0;
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3000 && code <= 0x303f) || (code >= 0xff00 && code <= 0xffef)) {
+        cjk++;
+      } else {
+        other++;
+      }
+    }
+    return Math.round(cjk * 0.85 + other * 0.28);
+  }
+
+  function formatTokens(tokens) {
+    const n = Math.max(0, Math.round(Number(tokens) || 0));
+    if (n >= 10000) return `${(n / 10000).toFixed(2).replace(/\.?0+$/, '')}w`;
+    if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+    return String(n);
+  }
+
+  function getSelectedWbStats(entriesCacheMap) {
+    const map = getSelectedWbMap();
+    const bookNames = Object.keys(map).filter((k) => Array.isArray(map[k]) && map[k].length > 0);
+    let entryCount = 0;
+    let totalTokens = 0;
+    let missingBooks = [];
+    for (const bName of bookNames) {
+      const uids = new Set(map[bName].map(String));
+      entryCount += uids.size;
+      const cached = entriesCacheMap && typeof entriesCacheMap.get === 'function' ? entriesCacheMap.get(bName) : null;
+      if (!cached) {
+        missingBooks.push(bName);
+        continue;
+      }
+      for (const e of cached) {
+        if (uids.has(String(e.uid))) {
+          totalTokens += estimateTokens(`${e.comment || ''} ${e.content || ''}`);
+        }
+      }
+    }
+    return {
+      bookCount: bookNames.length,
+      entryCount,
+      totalTokens,
+      missingBooks,
+      formattedTokens: formatTokens(totalTokens)
+    };
+  }
+
+  async function listDiagWorldbooks() {
+    const boundSet = new Set();
+    try {
+      const cardInfo = typeof inspectCurrentCharacterCard === 'function' ? inspectCurrentCharacterCard() : null;
+      if (cardInfo?.boundBook) boundSet.add(String(cardInfo.boundBook));
+    } catch {}
+    try {
+      const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+      const helperGet = (typeof getCharWorldbookNames === 'function' ? getCharWorldbookNames : null) || topWin?.getCharWorldbookNames;
+      if (typeof helperGet === 'function') {
+        const res = helperGet('current');
+        if (res?.primary) boundSet.add(String(res.primary));
+        if (Array.isArray(res?.additional)) res.additional.forEach((b) => b && boundSet.add(String(b)));
+      }
+    } catch {}
+    const allNames = new Set(boundSet);
+    try {
+      if (typeof listWorldbookNames === 'function') {
+        const names = await listWorldbookNames();
+        if (Array.isArray(names)) names.forEach((n) => n && allNames.add(String(n)));
+      }
+    } catch {}
+    const list = Array.from(allNames).map((name) => ({ name, isBound: boundSet.has(name) }));
+    list.sort((a, b) => (a.isBound === b.isBound ? a.name.localeCompare(b.name, 'zh-CN') : (a.isBound ? -1 : 1)));
+    return list;
+  }
+
+  async function loadDiagWorldbookEntries(bookName) {
+    if (!bookName) return [];
+    let rawEntries = null;
+    try {
+      if (typeof loadWorldbookData === 'function') {
+        const data = await loadWorldbookData(bookName);
+        rawEntries = data?.entries || null;
+      }
+    } catch {}
+    if (!rawEntries && typeof getWorldbook === 'function') {
+      try { rawEntries = await getWorldbook(bookName); } catch {}
+    }
+    const arr = Array.isArray(rawEntries)
+      ? rawEntries
+      : (rawEntries && typeof rawEntries === 'object' ? Object.values(rawEntries) : []);
+    return arr.map((e, idx) => ({
+      uid: String(e?.uid ?? idx),
+      comment: String(e?.comment || (Array.isArray(e?.key) ? e.key.slice(0, 2).join(', ') : '') || `条目 #${idx + 1}`),
+      disable: Boolean(e?.disable),
+      constant: Boolean(e?.constant),
+      key: Array.isArray(e?.key) ? e.key.map(String).filter(Boolean) : [],
+      keysecondary: Array.isArray(e?.keysecondary) ? e.keysecondary.map(String).filter(Boolean) : [],
+      content: String(e?.content || '')
+    }));
+  }
+
+  function getCustomWbSelection() { return getSelectedWbMap(); }
+  function saveCustomWbSelection() {}
+
+  async function ensureSessionLoaded(force = false) {
+    const key = getDiagSessionKey();
+    if (!force && loadedKey === key) return history;
+    loadedKey = key;
+    try {
+      if (typeof loadDiagChatSession === 'function') {
+        const res = await loadDiagChatSession(key);
+        history = Array.isArray(res?.history) ? res.history : [];
+        diagSummary = String(res?.summary || '');
+      }
+    } catch {
+      history = [];
+      diagSummary = '';
+    }
+    return history;
+  }
+
+  async function persistSession() {
+    const key = getDiagSessionKey();
+    loadedKey = key;
+    try {
+      if (typeof saveDiagChatSession === 'function') {
+        await saveDiagChatSession(key, history, diagSummary);
+      }
+    } catch {}
+  }
+
+  async function clearHistory() {
+    history = [];
+    diagSummary = '';
+    try {
+      if (typeof MKW_BackstageLedger !== 'undefined') {
+        MKW_BackstageLedger.clearDept('diag', (typeof getSnapshotCardKey === 'function' ? getSnapshotCardKey() : '') || 'default', '');
+      }
+    } catch {}
+    await persistSession();
+    onUpdateCb?.();
+  }
+
+  async function updateUserMessage(msgId, newContent) {
+    const idx = history.findIndex((m) => m.id === msgId && m.role === 'user');
+    if (idx < 0) return { ok: false };
+    const clean = String(newContent || '').trim();
+    if (!clean) return { ok: false };
+    history[idx].content = clean;
+    await persistSession();
+    onUpdateCb?.();
+    return { ok: true };
+  }
+
+  async function retryUserMessage(msgId) {
+    if (isBusy) return { ok: false, reason: '正在运行中' };
+    const idx = history.findIndex((m) => m.id === msgId && m.role === 'user');
+    if (idx < 0) return { ok: false };
+    const userTxt = String(history[idx].content || '').trim();
+    if (!userTxt) return { ok: false };
+    // 若紧跟一条 AI 回复，一并清理后按该指令重跑
+    if (history[idx + 1] && history[idx + 1].role === 'assistant') {
+      history.splice(idx, 2);
+    } else {
+      history.splice(idx, 1);
+    }
+    await persistSession();
+    onUpdateCb?.();
+    return runDiagnosis({ userPrompt: userTxt, isAuto: false });
+  }
+
+  async function deleteMessage(msgId) {
+    const idx = history.findIndex((m) => m.id === msgId);
+    if (idx < 0) return { ok: false };
+    const removed = history[idx];
+    history.splice(idx, 1);
+    if (removed?.role !== 'user') {
+      try {
+        if (typeof MKW_BackstageLedger !== 'undefined') {
+          MKW_BackstageLedger.popRoomSnapshot('diag', (typeof getSnapshotCardKey === 'function' ? getSnapshotCardKey() : '') || 'default');
+        }
+      } catch {}
+    }
+    await persistSession();
+    onUpdateCb?.();
+    return { ok: true };
+  }
+
+  function getCardPinNoteKey() {
+    const cardKey = typeof getSnapshotCardKey === 'function' ? getSnapshotCardKey() : 'default_card';
+    return `mkw_auto_diag_pin_v1::${cardKey || 'default_card'}`;
+  }
+
+  function getCardPinNote() {
+    try { return String(localStorage.getItem(getCardPinNoteKey()) || ''); } catch { return ''; }
+  }
+
+  function setCardPinNote(text) {
+    try { localStorage.setItem(getCardPinNoteKey(), String(text || '').trim().slice(0, 1200)); } catch {}
+  }
+
+  function getHistory() {
+    return history;
+  }
+
+  function getIsBusy() {
+    return isBusy;
+  }
+
+  function setOnUpdate(fn) {
+    onUpdateCb = typeof fn === 'function' ? fn : null;
+  }
+
+  function findTargetAiFloor(preferredFloor = -1) {
+    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    if (preferredFloor >= 0 && preferredFloor < chat.length && chat[preferredFloor] && !chat[preferredFloor].is_user) {
+      return preferredFloor;
+    }
+    for (let i = chat.length - 1; i >= 0; i--) {
+      if (chat[i] && !chat[i].is_user) return i;
+    }
+    return -1;
+  }
+
+  function isStatusBarOpenOnFloor(floor) {
+    try {
+      const topDoc = typeof getTopWin === 'function' ? getTopWin().document : document;
+      const mesEl = topDoc?.querySelector?.(`.mes[mesid="${floor}"]`);
+      if (!mesEl) return false;
+      // v1.8.19 精准识别已展开的状态栏：扫描完整 srcdoc（避开前300字纯CSS盲区），明确排除 StoryController/抉择时刻/场景概览，且必须正向命中状态栏特征才算已展开
+      const iframes = mesEl.querySelectorAll ? Array.from(mesEl.querySelectorAll('iframe')) : [];
+      const hasExpandedStatusIframe = iframes.some((f) => {
+        const h = Number(f.offsetHeight) || Number(f.clientHeight) || 0;
+        if (h <= 260) return false;
+        const srcdocHead = f.getAttribute?.('srcdoc') ? String(f.getAttribute('srcdoc')).slice(0, 12000) : '';
+        const hint = `${f.id || ''} ${f.className || ''} ${f.title || ''} ${srcdocHead}`;
+        const isStatusHint = /仪表盘|状态栏|stat_data|dashboard|mvu/i.test(hint);
+        const isBeautifyHint = /StoryController|抉择时刻|场景概览|choice|option_card/i.test(hint);
+        if (isBeautifyHint && !isStatusHint) return false;
+        return isStatusHint;
+      });
+      if (hasExpandedStatusIframe) return true;
+      const details = mesEl.querySelectorAll ? Array.from(mesEl.querySelectorAll('details')) : [];
+      const hasExpandedStatusDetails = details.some((d) => {
+        if (!d.open) return false;
+        const sumTxt = String(d.querySelector?.('summary')?.textContent || '').trim();
+        if (/变量更新|UpdateVariable|思维链|思考|think|抉择时刻|场景概览/i.test(sumTxt)) return false;
+        return /状态栏|仪表盘|面板|属性|背包|status|dashboard/i.test(sumTxt);
+      });
+      if (hasExpandedStatusDetails) return true;
+    } catch {}
+    return false;
+  }
+
+  function refreshHostFloorUi(floor, { save = true, onlyIfNotOpen = false, mesModified = false, pendingWritePromise = null } = {}) {
+    if (typeof floor !== 'number' || floor < 0) return;
+    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+    const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+    const topDoc = topWin?.document;
+    const th = topWin?.TavernHelper || (typeof TavernHelper !== 'undefined' ? TavernHelper : null);
+    if (save && !(mesModified && th && typeof th.setChatMessages === 'function')) {
+      try { ctx?.saveChat?.(); } catch {}
+    }
+    if (onlyIfNotOpen && isStatusBarOpenOnFloor(floor)) {
+      try { if (typeof MKW_VariableBridge !== 'undefined') MKW_VariableBridge.notifyMvuDataUpdated?.(floor); } catch {}
+      return;
+    }
+
+    // 记录重绘前已展开的 <details> 索引，防止重绘后被折叠关闭
+    const openDetailIdxs = [];
+    try {
+      const mesEl = topDoc?.querySelector?.(`.mes[mesid="${floor}"]`);
+      if (mesEl?.querySelectorAll) {
+        Array.from(mesEl.querySelectorAll('details')).forEach((d, idx) => {
+          if (d.open) openDetailIdxs.push(idx);
+        });
+      }
+    } catch {}
+
+    selfFixKey = getFloorDedupeKey(typeof getSTContext === 'function' ? getSTContext() : null, floor);
+    selfFixUntil = Date.now() + 2500;
+    try {
+      // v1.8.20 严格对齐 MVU 官方 handleVariablesInMessage 三步序列：
+      // 1) 正文有改动时先 setChatMessages([{ message_id, message }], { refresh: 'none' }) 静默落盘；
+      // 2) 等待变量写入 Promise 完成；
+      // 3) 仅发一次 setChatMessages([{ message_id }], { refresh: 'affected' }) 单次干净重绘。
+      if (th && typeof th.setChatMessages === 'function' && ctx?.chat?.[floor]) {
+        (async () => {
+          try {
+            if (mesModified) {
+              await th.setChatMessages([{ message_id: floor, message: String(ctx.chat[floor].mes || '') }], { refresh: 'none' });
+            }
+            if (pendingWritePromise) {
+              await pendingWritePromise;
+            }
+            await th.setChatMessages([{ message_id: floor }], { refresh: 'affected' });
+          } catch {}
+        })();
+      } else {
+        try {
+          if (th && typeof th.refreshOneMessage === 'function') {
+            th.refreshOneMessage(floor);
+          } else if (typeof ctx?.updateMessageBlock === 'function' && ctx.chat?.[floor]) {
+            ctx.updateMessageBlock(floor, ctx.chat[floor]);
+          } else if (typeof topWin?.updateMessageBlock === 'function' && ctx?.chat?.[floor]) {
+            topWin.updateMessageBlock(floor, ctx.chat[floor]);
+          }
+        } catch {}
+      }
+      if (openDetailIdxs.length > 0) {
+        setTimeout(() => {
+          try {
+            const mesEl2 = topDoc?.querySelector?.(`.mes[mesid="${floor}"]`);
+            const ds = mesEl2?.querySelectorAll ? Array.from(mesEl2.querySelectorAll('details')) : [];
+            openDetailIdxs.forEach((idx) => { if (ds[idx]) ds[idx].open = true; });
+          } catch {}
+        }, 60);
+      }
+    } finally {
+      selfFixKey = getFloorDedupeKey(typeof getSTContext === 'function' ? getSTContext() : null, floor);
+      selfFixUntil = Date.now() + 2500;
+    }
+  }
+
+  function deepMergeObj(target, patch) {
+    const out = (target && typeof target === 'object' && !Array.isArray(target)) ? structuredClone(target) : {};
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return out;
+    for (const [k, v] of Object.entries(patch)) {
+      if (v && typeof v === 'object' && !Array.isArray(v) && out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
+        out[k] = deepMergeObj(out[k], v);
+      } else {
+        out[k] = structuredClone(v);
+      }
+    }
+    return out;
+  }
+
+  function setNestedPathValue(target, pathStr, val) {
+    // v1.8.17 同时兼容 JSON Pointer (/a/b/c) 与点号路径 (a.b.c)，统一拆成标准嵌套 {} 对象
+    const segs = String(pathStr || '').replace(/^\/+/, '').split(/[/.]/).map((s) => s.trim()).filter(Boolean);
+    if (!segs.length) return;
+    let cur = target;
+    for (let i = 0; i < segs.length - 1; i++) {
+      const k = segs[i];
+      if (!cur[k] || typeof cur[k] !== 'object' || Array.isArray(cur[k])) cur[k] = {};
+      cur = cur[k];
+    }
+    const last = segs[segs.length - 1];
+    if (val && typeof val === 'object' && !Array.isArray(val) && cur[last] && typeof cur[last] === 'object' && !Array.isArray(cur[last])) {
+      cur[last] = deepMergeObj(cur[last], val);
+    } else {
+      cur[last] = val;
+    }
+  }
+
+  function normalizeVariablePatchInput(rawPatch) {
+    if (!rawPatch) return {};
+    // 兼容数组写法：[{ path: "/a/b/c" 或 "a.b.c", value: 100 }] 或 [{ key: "...", val: ... }]
+    if (Array.isArray(rawPatch)) {
+      const out = {};
+      for (const item of rawPatch) {
+        if (!item || typeof item !== 'object') continue;
+        const p = item.path || item.key || item.target || item.field;
+        const hasVal = ('value' in item) || ('val' in item) || ('newValue' in item) || ('to' in item);
+        if (p && hasVal) {
+          const rawV = ('value' in item) ? item.value : (('val' in item) ? item.val : (('newValue' in item) ? item.newValue : item.to));
+          const v = (rawV && typeof rawV === 'object' && !Array.isArray(rawV)) ? normalizeVariablePatchInput(rawV) : rawV;
+          setNestedPathValue(out, p, v);
+        }
+      }
+      return out;
+    }
+    if (typeof rawPatch !== 'object') return {};
+    const out = {};
+    for (const [k, rawV] of Object.entries(rawPatch)) {
+      const v = (rawV && typeof rawV === 'object' && !Array.isArray(rawV)) ? normalizeVariablePatchInput(rawV) : rawV;
+      if ((k.includes('.') || k.includes('/')) && !k.startsWith('$')) {
+        setNestedPathValue(out, k, v);
+      } else if (v && typeof v === 'object' && !Array.isArray(v) && out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
+        out[k] = deepMergeObj(out[k], v);
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+
+  // 严格判定是否属于「纯闲聊轻装分流」：自动诊断(isAuto)与「诊本楼」(空指令) 100% 永不进入闲聊分流
+  function isCasualDiagPrompt(userPrompt, isAuto = false) {
+    if (isAuto) return false;
+    const s = String(userPrompt || '').trim();
+    if (!s) return false;
+    if (/诊断|诊本楼|诊一下|查错|排查|修复|修改|改数|改一下|调高|调低|拉满|清零|清空|删掉|删除|同步|报错|异常|标签|状态栏|变量|楼层|第\s*\d+\s*楼|上一楼|补丁|patch|json|血量|扣血|回血|hp|mp|金币|好感|堕落|属性|数值|恢复|重置|补全|补丁|漏更|漏改|写错|算错|格式错|标签坏|崩了|正文|美化|世界书|角色卡|预设|正则|脚本|套皮|GM|stat|mvu|重跑|检查|核对|写入|覆盖|撤回|回滚|失败|重试|测试|测单次|测失败|(?:加|减)\s*\d+/i.test(s)) {
+      return false;
+    }
+    return true;
+  }
+
+  function detectProseClaimsEdit(narrative) {
+    const s = String(narrative || '').trim();
+    if (!s) return false;
+    if (/无异常|无需修复|无需改动|保持不变|无需调整|双轨均正常|完全正确|无须修改/.test(s) && !/全部拉到|拉满|同步改|已修改|已更新|设为\s*\d+|改为\s*\d+|拉到\s*\d+/.test(s)) {
+      return false;
+    }
+    return /全部拉到|拉满|拉到\s*\d+|同步改|同步更新|已修改|已将.*(?:改为|设为|调为|拉到)|修改为\s*\d+|调整为\s*\d+|三处同步|补丁已生成|变量这边只动/.test(s);
+  }
+
+  function parseDiagJson(rawText) {
+    const txt = String(rawText || '').trim();
+    if (!txt) return null;
+    const parseLoose = (s) => (typeof safeParseJsonLoose === 'function' ? safeParseJsonLoose(s) : (() => { try { return JSON.parse(s); } catch { return null; } })());
+    const objs = [];
+    if (typeof extractBalancedJsonObjects === 'function') {
+      const balanced = extractBalancedJsonObjects(txt);
+      for (const b of balanced) {
+        if (b && b.obj) objs.push(b.obj);
+      }
+    }
+    if (objs.length === 0) {
+      const blocks = [];
+      const re = /(?:```(?:json|javascript|js)?|<mkw_patch>)\s*([\s\S]*?)(?:```|<\/mkw_patch>)/gi;
+      let m;
+      while ((m = re.exec(txt)) !== null) blocks.push(m[1].trim());
+      if (blocks.length === 0) {
+        const s = txt.indexOf('{');
+        const e = txt.lastIndexOf('}');
+        if (s >= 0 && e > s) blocks.push(txt.slice(s, e + 1));
+        else if (s >= 0) blocks.push(txt.slice(s));
+      }
+      for (const blk of blocks) {
+        const parsed = parseLoose(blk);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) objs.push(parsed);
+      }
+    }
+    const isDiagSchema = (o) => Boolean(
+      o && typeof o === 'object' && (
+        o.messageFix !== undefined || o.message_fix !== undefined || o.msgFix !== undefined ||
+        o.variableFix !== undefined || o.variable_fix !== undefined || o.varFix !== undefined ||
+        (o.patch !== undefined && typeof o.patch === 'object')
+      )
+    );
+    for (let i = objs.length - 1; i >= 0; i--) {
+      try {
+        const obj = objs[i];
+        if (!isDiagSchema(obj)) continue;
+        const mf = obj.messageFix || obj.message_fix || obj.msgFix || {};
+        const rawMsgPatches = Array.isArray(mf.patches) ? mf.patches : (Array.isArray(mf.patch) ? mf.patch : []);
+        const patches = rawMsgPatches.filter((p) => p && typeof p.find === 'string' && p.find.length > 0 && typeof p.replace === 'string' && p.find !== p.replace);
+        // 只要解析出有效正文补丁，自动视为 needed=true（防止轻量模型忘改 false）
+        const msgNeeded = patches.length > 0;
+        const vf = obj.variableFix || obj.variable_fix || obj.varFix || (obj.patch && !obj.messageFix ? { needed: true, patch: obj.patch, reason: obj.reason || obj.summary } : {});
+        const rawVarPatch = vf.patch ?? vf.patches ?? vf.updates ?? vf.changes ?? vf.data ?? vf.stat_data;
+        const patchObj = normalizeVariablePatchInput(rawVarPatch);
+        // 只要解析出非空变量补丁，自动视为 needed=true（防止 DeepSeek 等模型忘把 needed:false 改成 true）
+        const varNeeded = Object.keys(patchObj).length > 0;
+        return {
+          summary: String(obj.summary || '').trim(),
+          messageFix: {
+            needed: msgNeeded,
+            reason: msgNeeded ? String(mf.reason || '检测到格式/思维链异常') : String(mf.reason || '无异常'),
+            patches: msgNeeded ? patches : []
+          },
+          variableFix: {
+            needed: varNeeded,
+            reason: varNeeded ? String(vf.reason || '检测到变量需修正') : String(vf.reason || '无异常'),
+            patch: varNeeded ? patchObj : {}
+          }
+        };
+      } catch {}
+    }
+    return null;
+  }
+
+  function extractNarrativeText(rawText) {
+    if (typeof cleanAssistantDisplayText === 'function') {
+      const resClean = cleanAssistantDisplayText(
+        rawText,
+        (obj) => Boolean(obj && (obj.messageFix !== undefined || obj.variableFix !== undefined || typeof obj.summary === 'string'))
+      );
+      return resClean.text;
+    }
+    const stripped = String(rawText || '').trim().replace(/```(?:json)?[\s\S]*?```/gi, '').trim();
+    return stripped || '';
+  }
+
+  function isNoiseDrawingBook(bookName, comment = '') {
+    return /套皮资料库|danbooru|画师串|生图词/i.test(String(bookName || '')) || /danbooru_character_tag/i.test(String(comment || ''));
+  }
+
+  async function autoPickWorldbookEntries(scanText) {
+    const books = await listDiagWorldbooks();
+    const targetBooks = books.filter((b) => b.isBound && !isNoiseDrawingBook(b.name));
+    try {
+      const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+      const getActive = typeof getActiveSelectedWorldbooks === 'function' ? getActiveSelectedWorldbooks : topWin?.getActiveSelectedWorldbooks;
+      if (typeof getActive === 'function') {
+        const actives = await getActive();
+        if (Array.isArray(actives)) {
+          const seen = new Set(targetBooks.map((b) => b.name));
+          for (const n of actives) {
+            if (n && !seen.has(n) && !isNoiseDrawingBook(n)) {
+              seen.add(n);
+              targetBooks.push({ name: n, isBound: false });
+            }
+          }
+        }
+      }
+    } catch {}
+
+    const VAR_RULE_RE = /\[mvu_update\]|\[initvar\]|\[InitialVariables\]|@@initial_variables|@@if|@@preload|UpdateVariable|\bstat_data\b|\b(?:getvar|setvar)\s*\(|变量更新|变量规则|数值规则|结算规则|属性规则/i;
+    const lowerScan = String(scanText || '').toLowerCase();
+    const picked = [];
+    const seenKey = new Set();
+
+    for (const b of targetBooks) {
+      let entries = [];
+      try { entries = await loadDiagWorldbookEntries(b.name); } catch {}
+      for (const e of entries) {
+        if (!e.content || isNoiseDrawingBook(b.name, e.comment)) continue;
+        const uniq = `${b.name}::${e.uid}`;
+        if (seenKey.has(uniq)) continue;
+
+        // 第一层：变量规则白名单（无视启用/禁用状态，适配默认关闭的 MVU 变量条目）
+        const isVarRule = VAR_RULE_RE.test(e.comment) || VAR_RULE_RE.test(e.content.slice(0, 600));
+        if (isVarRule) {
+          seenKey.add(uniq);
+          picked.push({ book: b.name, layer: '规则白名单', entry: e });
+          continue;
+        }
+        if (e.disable) continue;
+
+        // 第二层：已启用的核心蓝灯条目
+        if (e.constant) {
+          seenKey.add(uniq);
+          picked.push({ book: b.name, layer: '核心蓝灯', entry: e });
+          continue;
+        }
+
+        // 第三层：已启用的本轮剧情命中绿灯条目
+        if (lowerScan && e.key.length > 0) {
+          const hitPrimary = e.key.some((kw) => kw.trim().length > 0 && lowerScan.includes(kw.trim().toLowerCase()));
+          const hitSec = e.keysecondary.length === 0 || e.keysecondary.some((kw) => kw.trim().length > 0 && lowerScan.includes(kw.trim().toLowerCase()));
+          if (hitPrimary && hitSec) {
+            seenKey.add(uniq);
+            picked.push({ book: b.name, layer: '本轮命中绿灯', entry: e });
+          }
+        }
+      }
+    }
+    return picked;
+  }
+
+  async function collectDiagContext(floorIdx, userPrompt = '', skipKeys = [], isAuto = false) {
+    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    const aiMsg = chat[floorIdx] || null;
+    const profile = typeof MKW_VariableBridge !== 'undefined' && MKW_VariableBridge.detectCardVariableProfile
+      ? MKW_VariableBridge.detectCardVariableProfile()
+      : { isVariableCard: false, kind: 'text_card' };
+
+    const runMsg = Boolean(settings.enableMsgFix);
+    const runVar = Boolean(settings.enableVarFix && profile.isVariableCard);
+    const ctxFloorCount = [1, 3, 5, 8].includes(Number(settings.contextFloors)) ? Number(settings.contextFloors) : 3;
+
+    let cardInfo = null;
+    try {
+      if (typeof inspectCurrentCharacterCard === 'function') cardInfo = inspectCurrentCharacterCard();
+    } catch {}
+
+    const systemPrompt = [
+      '你是酒馆「幕后工坊 · 质检双轨审校专家」。你必须在单次回复中严格遵循以下审校思维链：',
+      '【第0步·GM 最高豁免 & 跨模块边界拦截（最高优先级）】',
+      '  - (A) 跨模块拦截：本模块只负责审校当前楼层正文技术异常与读写实时变量 stat_data，无权修改角色卡设定、世界书条目、正则脚本或执行同人套皮。若玩家要求「新增/修改人设、写进世界书、做美化正则/脚本或套皮」，请礼貌说明当前处于「🩺 质检」模块，引导玩家切换到「🛠️ 策划」或「🎭 选角」操作，并输出双 needed: false 的空补丁，严禁假装已修改或把人设乱塞进 stat_data。',
+      '  - (B) GM 批量改数豁免：若玩家在本次附加指令中明确要求直接修改/批量调整变量（如「把所有女角色好感拉满」「给我加 10000 金币」），视为 GM 最高指令——无条件按玩家意图生成 variableFix.patch，**直接豁免第 1~2 步的剧情依据与单回合增减幅上限限制**；仅需严守第 3 步键名/数据类型结构，并顺带同步规则中明确绑定的阶段/称号联动字段。若某角色的性别或归属在当前上下文中无法确认，仅修改能确认的角色，并在审校正文中如实点出未确认名单，绝不盲猜误改。',
+      '【第1步·完整通读与时间线划界】必须从头到尾完整通读「本轮待诊断楼层」的全部段落（严禁因为正文篇幅长而只看开头或跳过结尾转折），并严格区分「历史前情」与「本轮待诊断楼层」——只提取本轮待诊断楼层中新发生的剧情推进与状态变化，历史前情中已结算的旧事件严禁重复加减。',
+      '【第2步·全树状态跃迁对照（基准态 → 终态）】以「剧情发生前的完整变量快照（基准态 stat_data）」为出发点，结合卡内变量规则与本轮命中的世界书设定，沿当前 stat_data 的全部顶层与嵌套分支逐一核对本轮剧情从开头到结尾带来的每一处实际变化及规则要求的联动变化；凡有变动必须完整写入 variableFix.patch，不限制输出字数、绝不偷懒省略；若通读全文核对后确实毫无变动，再输出 variableFix.needed: false 且 patch 为 {}。',
+      '【第3步·严守数据结构】严格沿用现有变量树的原键名、原层级与原数据类型；局部对象只输出变更字段（插件会深度合并），若修改数组必须保留未删的旧元素；除非规则明确允许新增物品/NPC，严禁自创顶层键名。',
+      '【第4步·正文/美化审校红线】明确区分两类组件：(1) MVU 仪表盘/状态栏由 stat_data 变量驱动，归变量轨管，绝不在正文手写状态栏；(2) 主预设自带的正文美化块（如「场景概览」「抉择时刻」等剧情卡片）由正文模型生成——只要外层标签闭合、能被正则正常渲染，严禁改动其中的任何描写或选项文案！仅当开启正文轨且出现未闭合 <think>、爆思维链、美化标签残缺/未闭合导致裸露源码等纯技术异常时，才可只修补外层标签壳并原样保留内部文字；若无格式异常，messageFix.needed 必须为 false 且 patches 为 []。',
+      '【第5步·双段输出格式】先输出自然清晰的中文审校说明（严禁在正文里背诵“GM最高豁免通道/剧情依据/单回合幅度/深度合并”等内部规则词；若是改数或排雷请清晰列出修改项及未确认名单），然后在回复最末尾静默附带一个严格 ```json 代码块（不限字数，确保所有变动字段完整无漏）：',
+      '```json',
+      '{',
+      '  "summary": "一句话诊断结论",',
+      '  "messageFix": { "needed": false, "reason": "无异常或修改原因", "patches": [] },',
+      '  "variableFix": { "needed": true, "reason": "说明修改了哪些字段（无改动时改为 false 且 patch 为 {}）", "patch": {} }',
+      '}',
+      '```'
+    ].join('\n');
+
+    const parts = [
+      `本次诊断开启轨道：正文/美化诊断=${runMsg ? '开启' : '关闭'}；变量诊断=${runVar ? '开启' : '关闭'}。`
+    ];
+    const tokenStats = { total: 0, floors: 0, card: 0, regex: 0, vars: 0, wb: 0, note: 0 };
+    const pushPart = (cat, text) => {
+      parts.push(text);
+      const t = estimateTokens(text);
+      if (cat && cat in tokenStats) tokenStats[cat] += t;
+    };
+
+    // 收集最近 ctxFloorCount 层聊天上下文（区分前情与本轮待诊楼层）
+    const startFloor = Math.max(0, floorIdx - (ctxFloorCount - 1));
+    const historyFloors = [];
+    const scanTexts = [];
+    for (let i = startFloor; i < floorIdx; i++) {
+      if (!chat[i]) continue;
+      const roleLbl = chat[i].is_user ? '玩家' : 'AI';
+      const mes = String(chat[i].mes || '');
+      scanTexts.push(mes);
+      historyFloors.push(`[第 ${i} 楼 · ${roleLbl}]\n${mes}`);
+    }
+    if (historyFloors.length > 0) {
+      pushPart('floors', `=== 历史前情（仅作背景与排版参考，严禁重复结算其中的变量） ===\n${historyFloors.join('\n\n')}`);
+    }
+    if (aiMsg) {
+      const curMes = String(aiMsg.mes || '');
+      scanTexts.push(curMes);
+      pushPart('floors', `=== 本轮待诊断楼层（第 ${floorIdx} 楼 · AI回复） ===\n${curMes}`);
+    }
+
+    if (cardInfo?.available && cardInfo.fields?.description) {
+      pushPart('card', `=== 角色卡基础设定参考 ===\n${String(cardInfo.fields.description).slice(0, 4000)}`);
+    }
+
+    if (runMsg) {
+      const isSelfAsset = (nm, id) => (typeof MKW_PresetTools !== 'undefined' && typeof MKW_PresetTools.isSelfWorkshopAsset === 'function')
+        ? MKW_PresetTools.isSelfWorkshopAsset(nm, id)
+        : /幕后工坊|魔卡工坊|万能助手|st-waneng-assistant|backstage-workshop/i.test(`${nm || ''} ${id || ''}`);
+
+      if (cardInfo?.available) {
+        const rxList = (cardInfo.regexScripts || [])
+          .filter((r) => !r.disabled && !isSelfAsset(r.scriptName, r.id))
+          .slice(0, 16)
+          .map((r) => `- [${r.scriptName || '未命名'}] find: ${r.findRegex} | replace骨架: ${String(r.replaceString || '').slice(0, 500)}`);
+        if (rxList.length > 0) {
+          pushPart('regex', `=== 角色卡已启用局部正则格式参考（只读，请勿修改正则本身，仅修正文使其匹配） ===\n${rxList.join('\n')}`);
+        }
+      }
+
+      // v1.6.2 补充只读收集已启用的全局正则与当前活跃预设绑定正则，避免全局/预设美化规则盲诊
+      const extraRxLines = [];
+      try {
+        const ctxNow = typeof getSTContext === 'function' ? getSTContext() : null;
+        const gRx = Array.isArray(ctxNow?.extensionSettings?.regex) ? ctxNow.extensionSettings.regex : [];
+        gRx.filter((r) => r && !r.disabled && !isSelfAsset(r.scriptName, r.id)).slice(0, 14).forEach((r) => {
+          extraRxLines.push(`- [全局·${r.scriptName || '未命名'}] find: ${r.findRegex || ''} | replace骨架: ${String(r.replaceString || '').slice(0, 380)}`);
+        });
+      } catch {}
+      try {
+        const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+        const activePreset = topWin?.TavernHelper?.getPreset?.('in_use');
+        const pRx = [
+          ...(Array.isArray(activePreset?.extensions?.SPreset?.RegexBinding?.regexes) ? activePreset.extensions.SPreset.RegexBinding.regexes : []),
+          ...(Array.isArray(activePreset?.extensions?.regex_scripts) ? activePreset.extensions.regex_scripts : []),
+        ];
+        pRx.filter((r) => r && !r.disabled && !isSelfAsset(r.scriptName || r.name, r.id)).slice(0, 12).forEach((r) => {
+          extraRxLines.push(`- [预设·${r.scriptName || r.name || '未命名'}] find: ${r.findRegex || ''} | replace骨架: ${String(r.replaceString || '').slice(0, 380)}`);
+        });
+      } catch {}
+      if (extraRxLines.length > 0) {
+        pushPart('regex', `=== 全局及当前预设已启用正则格式参考（只读，请勿修改正则本身，仅修正文使其匹配） ===\n${extraRxLines.join('\n')}`);
+      }
+      // v1.8.16 按标签名精准摘录主预设中的美化格式定义（不塞整套主预设，仅用于美化外壳写坏时对照修壳）
+      try {
+        const topWinP = typeof getTopWin === 'function' ? getTopWin() : window;
+        const activePresetP = topWinP?.TavernHelper?.getPreset?.('in_use');
+        const allPrompts = Array.isArray(activePresetP?.prompts) ? activePresetP.prompts : [];
+        if (allPrompts.length > 0 && extraRxLines.length > 0) {
+          const tagTokens = new Set();
+          const rxJoined = extraRxLines.join('\n');
+          const xmlMatches = rxJoined.match(/<([a-zA-Z][\w-]{1,24})>/g) || [];
+          xmlMatches.forEach((m) => {
+            const name = m.slice(1, -1);
+            if (!/^(div|span|p|br|details|summary|table|tr|td|style|script|think|UpdateVariable)$/i.test(name)) {
+              tagTokens.add(name);
+            }
+          });
+          const zhMatches = rxJoined.match(/场景概览|抉择时刻|剧情选项|行动选项|状态栏|思维链|摘要卡片/g) || [];
+          zhMatches.forEach((z) => tagTokens.add(z));
+          const tokenList = Array.from(tagTokens).slice(0, 12);
+          if (tokenList.length > 0) {
+            const specSnippets = [];
+            let totalChars = 0;
+            for (const pr of allPrompts) {
+              if (!pr || pr.marker || pr.enabled === false || typeof pr.content !== 'string') continue;
+              const c = pr.content.trim();
+              if (!c || c.length < 16) continue;
+              const hitTok = tokenList.find((t) => c.includes(t));
+              if (!hitTok) continue;
+              const idx = c.indexOf(hitTok);
+              const start = Math.max(0, idx - 80);
+              const snip = c.slice(start, start + 380).trim();
+              if (totalChars + snip.length > 1500) break;
+              specSnippets.push(`- [${pr.name || pr.identifier || hitTok}]\n${snip}`);
+              totalChars += snip.length;
+              if (specSnippets.length >= 4) break;
+            }
+            if (specSnippets.length > 0) {
+              pushPart('regex', `=== 当前主预设美化块格式参考（只读，仅在对应美化标签破损时照原格式修补外壳，正常时严禁改写内容） ===\n${specSnippets.join('\n\n')}`);
+            }
+          }
+        }
+      } catch {}
+    }
+
+    if (runVar) {
+      const rawVars = typeof MKW_VariableBridge !== 'undefined' ? MKW_VariableBridge.readVariables(floorIdx) : { chatVars: {}, helperVars: {}, messageVars: {} };
+      const pickStat = (o) => (o?.stat_data && typeof o.stat_data === 'object' && Object.keys(o.stat_data).length > 0 ? o.stat_data : null);
+      const curFloorStat = pickStat(rawVars.messageVars);
+      let prevFloorIdx = -1;
+      let prevFloorStat = null;
+      if (typeof MKW_VariableBridge !== 'undefined' && typeof MKW_VariableBridge.readMessageVarsAtFloor === 'function' && floorIdx > 0) {
+        for (let i = floorIdx - 1; i >= 0; i--) {
+          const mv = MKW_VariableBridge.readMessageVarsAtFloor(i);
+          const st = pickStat(mv);
+          if (st) {
+            prevFloorIdx = i;
+            prevFloorStat = st;
+            break;
+          }
+        }
+      }
+      const fallbackStat = curFloorStat || pickStat(rawVars.helperVars) || pickStat(rawVars.chatVars)
+        || (rawVars.messageVars && Object.keys(rawVars.messageVars).length > 0 ? rawVars.messageVars : null)
+        || (rawVars.helperVars && Object.keys(rawVars.helperVars).length > 0 ? rawVars.helperVars : rawVars.chatVars);
+
+      if (prevFloorStat) {
+        pushPart('vars', `=== 剧情发生前的完整变量快照（第 ${prevFloorIdx} 楼基准态，stat_data） ===\n${JSON.stringify(prevFloorStat)}`);
+        if (curFloorStat) {
+          let isDifferent = false;
+          try { isDifferent = JSON.stringify(curFloorStat) !== JSON.stringify(prevFloorStat); } catch { isDifferent = true; }
+          if (isDifferent) {
+            pushPart('vars', `=== 本楼（第 ${floorIdx} 楼）当前已写入的变量快照（对照参考；若有漏改或错改，请以基准态与本楼完整正文为准补全修正） ===\n${JSON.stringify(curFloorStat)}`);
+          }
+        }
+      } else {
+        pushPart('vars', `=== 剧情发生前的完整变量快照（基准态，stat_data） ===\n${JSON.stringify(fallbackStat || {})}`);
+      }
+
+      if (skipKeys.length > 0) {
+        parts.push(`=== 卡内脚本刚改过的字段（请跳过不要覆盖） ===\n${skipKeys.join(', ')}`);
+      }
+    }
+
+    // 世界书：玩家手动勾选优先全量发送；未手动勾选则自动走四层漏斗（含默认禁用的变量规则白名单）
+    const wbMap = getSelectedWbMap();
+    const manualBooks = Object.keys(wbMap).filter((k) => Array.isArray(wbMap[k]) && wbMap[k].length > 0);
+    if (manualBooks.length > 0) {
+      const pickedTexts = [];
+      for (const bName of manualBooks) {
+        const uids = new Set(wbMap[bName].map(String));
+        try {
+          const entries = await loadDiagWorldbookEntries(bName);
+          for (const e of entries) {
+            if (uids.has(String(e.uid))) {
+              pickedTexts.push(`[${bName} · ${e.comment}]\n${String(e.content || '')}`);
+            }
+          }
+        } catch {}
+      }
+      if (pickedTexts.length > 0) {
+        pushPart('wb', `=== 玩家手动勾选的世界书参考（共 ${pickedTexts.length} 条） ===\n${pickedTexts.join('\n\n')}`);
+      }
+    } else if (runVar || runMsg) {
+      const autoPicked = await autoPickWorldbookEntries(scanTexts.join('\n'));
+      if (autoPicked.length > 0) {
+        pushPart('wb', `=== 自动精准筛选的世界书规则与本轮命中设定（共 ${autoPicked.length} 条） ===\n${autoPicked.map((x) => `[${x.layer} · ${x.book} · ${x.entry.comment}]\n${x.entry.content}`).join('\n\n')}`);
+      }
+    }
+
+    const pinNote = getCardPinNote();
+    if (pinNote) pushPart('note', `=== 玩家本卡固定备注（长期有效，必须遵守） ===\n${pinNote}`);
+    if (userPrompt) parts.push(`=== 玩家本次附加指令（优先级最高） ===\n${userPrompt}`);
+    parts.push('【输出协议硬要求】回复最末尾必须附带一个合法 ```json 代码块（含 summary、messageFix、variableFix）；只要有任何变量或正文修改，必须把对应 needed 设为 true 并把完整增量对象写入 variableFix.patch（或 messageFix.patches），严禁只写口头说明而留空 patch。');
+    tokenStats.total = tokenStats.floors + tokenStats.card + tokenStats.regex + tokenStats.vars + tokenStats.wb + tokenStats.note;
+    return { runMsg, runVar, systemPrompt, promptText: parts.join('\n\n'), tokenStats };
+  }
+
+  async function estimateReadableContextTokens(targetFloor = -1) {
+    try {
+      const floor = findTargetAiFloor(targetFloor);
+      const res = await collectDiagContext(floor >= 0 ? floor : 0, '', [], false);
+      return res?.tokenStats || { total: 0, floors: 0, card: 0, regex: 0, vars: 0, wb: 0, note: 0 };
+    } catch {
+      return { total: 0, floors: 0, card: 0, regex: 0, vars: 0, wb: 0, note: 0 };
+    }
+  }
+
+  function applyMessageFix(msgId) {
+    const item = history.find((m) => m.id === msgId);
+    if (!item || !item.diagResult?.messageFix?.needed || item.msgApplied) return { ok: false, reason: '无需应用或已应用' };
+    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+    const floor = findTargetAiFloor(item.targetFloor);
+    if (floor < 0 || !ctx?.chat?.[floor]) return { ok: false, reason: '未找到目标楼层' };
+
+    const origMes = String(ctx.chat[floor].mes || '');
+    let nextMes = origMes;
+    let hitCount = 0;
+    for (const p of item.diagResult.messageFix.patches) {
+      if (nextMes.includes(p.find)) {
+        nextMes = nextMes.replace(p.find, p.replace);
+        hitCount += 1;
+      }
+    }
+    if (hitCount === 0) return { ok: false, reason: '原片段在楼层正文中未匹配，无法替换' };
+
+    selfFixKey = getFloorDedupeKey(typeof getSTContext === 'function' ? getSTContext() : null, floor);
+    selfFixUntil = Date.now() + 1500;
+    ctx.chat[floor].mes = nextMes;
+    refreshHostFloorUi(floor);
+
+    item.msgApplied = true;
+    item.msgSnap = { floor, origMes };
+    persistSession();
+    onUpdateCb?.();
+    return { ok: true, hitCount };
+  }
+
+  function rollbackMessageFix(msgId) {
+    const item = history.find((m) => m.id === msgId);
+    if (!item || !item.msgApplied || !item.msgSnap) return { ok: false, reason: '暂无可撤回的正文快照' };
+    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+    const { floor, origMes } = item.msgSnap;
+    if (!ctx?.chat?.[floor]) return { ok: false, reason: '目标楼层不存在' };
+
+    selfFixKey = getFloorDedupeKey(typeof getSTContext === 'function' ? getSTContext() : null, floor);
+    selfFixUntil = Date.now() + 1500;
+    ctx.chat[floor].mes = origMes;
+    refreshHostFloorUi(floor, { save: true, onlyIfNotOpen: false, mesModified: true });
+
+    item.msgApplied = false;
+    item.msgSnap = null;
+    persistSession();
+    onUpdateCb?.();
+    return { ok: true };
+  }
+
+  function isMvuPlaceholderCard(ctx, profile) {
+    const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+    if (topWin?.Mvu) return true;
+    if (profile?.kind === 'mvu') return true;
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    for (let i = chat.length - 1; i >= Math.max(0, chat.length - 12); i--) {
+      if (String(chat[i]?.mes || '').includes('<StatusPlaceHolderImpl/>')) return true;
+    }
+    return false;
+  }
+
+  function ensureMvuStatusPlaceholder(mes) {
+    // v1.8.20 对齐 MVU 官方 update_variables.ts:1724-1732：清理残留 <status_current_variable> 并补齐 <StatusPlaceHolderImpl/> 状态栏占位符
+    let out = String(mes || '');
+    if (out.includes('<status_current_variable>')) {
+      out = out.replace(/<status_current_variable>[\s\S]*?<\/status_current_variable>/gi, '');
+    }
+    if (!out.includes('<StatusPlaceHolderImpl/>')) {
+      out = `${out.trimEnd()}\n\n<StatusPlaceHolderImpl/>`;
+    }
+    return out;
+  }
+
+  function upsertUpdateVariableInText(mes, patchObj) {
+    // v1.8.17 恢复标准 {} JSON 写回格式（且先规范化 / 与 . 路径，绝不再私自改成 _.set）
+    const cleanPatch = normalizeVariablePatchInput(patchObj);
+    const block = `<UpdateVariable>\n${JSON.stringify(cleanPatch, null, 2)}\n</UpdateVariable>`;
+    const re = /<UpdateVariable>[\s\S]*?<\/UpdateVariable>/i;
+    if (re.test(mes)) return mes.replace(re, block);
+    // 若正文末尾已有 <StatusPlaceHolderImpl/>，把 <UpdateVariable> 插在占位符之前，保持 MVU 官方顺序
+    if (mes.includes('<StatusPlaceHolderImpl/>')) {
+      return mes.replace('<StatusPlaceHolderImpl/>', `${block}\n\n<StatusPlaceHolderImpl/>`);
+    }
+    return `${mes.trimEnd()}\n\n${block}`;
+  }
+
+  function countDeepKeys(obj, limit = 400) {
+    if (!obj || typeof obj !== 'object') return 0;
+    let count = 0;
+    const stack = [obj];
+    while (stack.length > 0 && count < limit) {
+      const cur = stack.pop();
+      if (!cur || typeof cur !== 'object') continue;
+      if (Array.isArray(cur)) { count += cur.length; continue; }
+      for (const v of Object.values(cur)) {
+        count++;
+        if (count >= limit) break;
+        if (v && typeof v === 'object') stack.push(v);
+      }
+    }
+    return count;
+  }
+
+  function resolveCompleteBaseStat(targetFloor, raw) {
+    const isGoodStat = (o) => Boolean(o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length > 0);
+    const curMsgStat = raw?.messageVars?.stat_data;
+    const helperStat = raw?.helperVars?.stat_data;
+    const chatStat = raw?.chatVars?.stat_data;
+    let best = isGoodStat(curMsgStat) ? curMsgStat : null;
+    let bestScore = best ? countDeepKeys(best) : 0;
+
+    // v1.8.17 按深层键总数比较，防止「1个顶层键的残缺 stat_data」漏过回溯检查
+    let richPool = null;
+    let richScore = bestScore;
+    for (const cand of [helperStat, chatStat]) {
+      if (isGoodStat(cand)) {
+        const sc = countDeepKeys(cand);
+        if (sc > richScore) { richPool = cand; richScore = sc; }
+      }
+    }
+    if (typeof MKW_VariableBridge !== 'undefined' && typeof MKW_VariableBridge.peekVariables === 'function' && targetFloor > 0) {
+      for (let i = targetFloor - 1; i >= Math.max(0, targetFloor - 15); i--) {
+        const prev = MKW_VariableBridge.peekVariables(i);
+        const ps = prev?.messageVars?.stat_data;
+        if (isGoodStat(ps)) {
+          const sc = countDeepKeys(ps);
+          if (sc > richScore) { richPool = ps; richScore = sc; }
+          if (sc >= 30) break;
+        }
+      }
+    }
+    if (richPool) {
+      best = best ? deepMergeObj(richPool, best) : richPool;
+    }
+    return best;
+  }
+
+  function resolveMvuSiblingSkeleton(targetFloor, raw) {
+    // v1.8.18 补齐 MVU 楼层同级骨架（initialized_lorebooks / display_data / delta_data / schema），防止只写 stat_data 缺骨架导致状态栏无法渲染
+    const MVU_KEYS = ['initialized_lorebooks', 'display_data', 'delta_data', 'schema'];
+    const curMv = (raw?.messageVars && typeof raw.messageVars === 'object') ? raw.messageVars : {};
+    const out = {};
+    const hasKey = (obj, k) => Boolean(obj && typeof obj === 'object' && obj[k] !== undefined && obj[k] !== null);
+    const needKeys = () => MVU_KEYS.filter((k) => !hasKey(curMv, k) && !hasKey(out, k));
+
+    const trySource = (src) => {
+      if (!src || typeof src !== 'object') return;
+      for (const k of MVU_KEYS) {
+        if (!hasKey(curMv, k) && !hasKey(out, k) && hasKey(src, k)) {
+          out[k] = src[k];
+        }
+      }
+    };
+
+    trySource(raw?.helperVars);
+    trySource(raw?.chatVars);
+    if (needKeys().length > 0 && typeof MKW_VariableBridge !== 'undefined' && typeof MKW_VariableBridge.peekVariables === 'function' && targetFloor > 0) {
+      for (let i = targetFloor - 1; i >= Math.max(0, targetFloor - 15) && needKeys().length > 0; i--) {
+        const prev = MKW_VariableBridge.peekVariables(i);
+        trySource(prev?.messageVars);
+      }
+    }
+    return out;
+  }
+
+  function applyVariableFix(msgId, { isAuto = false } = {}) {
+    const item = history.find((m) => m.id === msgId);
+    if (!item || !item.diagResult?.variableFix?.needed || item.varApplied) return { ok: false, reason: '无需应用或已应用' };
+    if (typeof MKW_VariableBridge === 'undefined') return { ok: false, reason: '变量桥梁未就绪' };
+
+    const targetFloor = findTargetAiFloor(item.targetFloor);
+    const raw = typeof MKW_VariableBridge.peekVariables === 'function'
+      ? MKW_VariableBridge.peekVariables(targetFloor)
+      : MKW_VariableBridge.readVariables(targetFloor);
+    const hadFloorStatBefore = Boolean(raw?.messageVars?.stat_data && typeof raw.messageVars.stat_data === 'object' && Object.keys(raw.messageVars.stat_data).length > 0);
+    let baseStat = resolveCompleteBaseStat(targetFloor, raw);
+    if (!baseStat && typeof MKW_VariableBridge.resolveInitialStatData === 'function') {
+      baseStat = MKW_VariableBridge.resolveInitialStatData(targetFloor);
+    }
+    const normalizedPatch = normalizeVariablePatchInput(item.diagResult.variableFix.patch);
+    const siblingSkeleton = resolveMvuSiblingSkeleton(targetFloor, raw);
+    const profile = typeof MKW_VariableBridge.detectCardVariableProfile === 'function'
+      ? MKW_VariableBridge.detectCardVariableProfile()
+      : { isVariableCard: false };
+    const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+    const hasNestedObj = Object.values(normalizedPatch || {}).some((v) => v && typeof v === 'object' && !Array.isArray(v));
+    const shouldWrapStatData = Boolean(baseStat || profile.kind === 'mvu' || topWin?.Mvu || (profile.isVariableCard && hasNestedObj));
+
+    const patchArg = shouldWrapStatData
+      ? { ...siblingSkeleton, stat_data: baseStat ? deepMergeObj(baseStat, normalizedPatch) : normalizedPatch }
+      : normalizedPatch;
+    const baseDisplay = (raw?.messageVars?.display_data && typeof raw.messageVars.display_data === 'object' && !Array.isArray(raw.messageVars.display_data))
+      ? raw.messageVars.display_data
+      : ((siblingSkeleton.display_data && typeof siblingSkeleton.display_data === 'object' && !Array.isArray(siblingSkeleton.display_data)) ? siblingSkeleton.display_data : null);
+    if (shouldWrapStatData && baseDisplay) {
+      patchArg.display_data = deepMergeObj(baseDisplay, normalizedPatch);
+    }
+
+    // v1.8.21 严格按楼层隔离写入：对齐 MVU 默认（更新到聊天变量=false），仅写入目标楼层 message 变量且不向历史已渲染楼层广播全局事件，根治历史状态栏全变一样
+    const res = MKW_VariableBridge.patchVariables(patchArg, {
+      createSnapshot: true,
+      floor: targetFloor,
+      skipMessageUpdated: true,
+      writeChatVars: targetFloor < 0,
+      skipGlobalBroadcast: targetFloor >= 0,
+    });
+    if (!res.ok) return res;
+
+    item.varApplied = true;
+    item.varSnapId = res.snapshotId || '';
+
+    // 若本楼此前没有 stat_data（从 0 到 1 唤出状态栏），强制执行单次刷新而非跳过
+    const onlyIfNotOpen = Boolean(isAuto && hadFloorStatBefore);
+    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+    if (targetFloor >= 0 && ctx?.chat?.[targetFloor]) {
+      const origMes = String(ctx.chat[targetFloor].mes || '');
+      let nextMes = origMes;
+      if (settings.writeBackToMsg) {
+        nextMes = upsertUpdateVariableInText(nextMes, normalizedPatch);
+      }
+      // v1.8.20 MVU 状态栏占位符补齐：酒馆关闭原生解析后正文缺少 <StatusPlaceHolderImpl/>，导致状态栏正则无锚点无法唤出
+      if (targetFloor > 0 && isMvuPlaceholderCard(ctx, profile) && !nextMes.includes('<StatusPlaceHolderImpl/>')) {
+        nextMes = ensureMvuStatusPlaceholder(nextMes);
+      }
+      const mesChanged = nextMes !== origMes;
+      if (mesChanged) {
+        item.varWriteBackSnap = { floor: targetFloor, origMes };
+        ctx.chat[targetFloor].mes = nextMes;
+      }
+      refreshHostFloorUi(targetFloor, {
+        save: mesChanged,
+        onlyIfNotOpen: mesChanged && !hadFloorStatBefore ? false : onlyIfNotOpen,
+        mesModified: mesChanged,
+        pendingWritePromise: res.writePromise || null
+      });
+    }
+
+    try { if (typeof MKW_EventBus !== 'undefined') MKW_EventBus.emit('vars:dirty'); } catch {}
+    persistSession();
+    onUpdateCb?.();
+    return { ok: true };
+  }
+
+  function rollbackVariableFix(msgId) {
+    const item = history.find((m) => m.id === msgId);
+    if (!item || !item.varApplied) return { ok: false, reason: '暂无可撤回的变量快照' };
+
+    let varRolledBack = false;
+    if (item.varSnapId && typeof MKW_VariableBridge !== 'undefined') {
+      varRolledBack = Boolean(MKW_VariableBridge.rollback(item.varSnapId));
+    }
+    let writeBackRestored = false;
+    let floorToRefresh = findTargetAiFloor(item.targetFloor);
+    if (item.varWriteBackSnap) {
+      const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+      const { floor, origMes } = item.varWriteBackSnap;
+      floorToRefresh = floor;
+      if (ctx?.chat?.[floor]) {
+        ctx.chat[floor].mes = origMes;
+        try { ctx.saveChat?.(); } catch {}
+        writeBackRestored = true;
+      }
+    }
+    if (!varRolledBack && !writeBackRestored) {
+      return { ok: false, reason: '变量内存快照已因刷新页面失效，无法撤回（可在上方变量树手动调整）' };
+    }
+
+
+    item.varApplied = false;
+    item.varSnapId = '';
+    item.varWriteBackSnap = null;
+    try { if (typeof MKW_EventBus !== 'undefined') MKW_EventBus.emit('vars:dirty'); } catch {}
+    persistSession();
+    onUpdateCb?.();
+    return { ok: true };
+  }
+
+  function cancelOrAbort({ silent = false } = {}) {
+    autoRunToken += 1;
+    clearPendingTimers();
+    const hadInFlight = Boolean(currentAbortCtrl);
+    if (currentAbortCtrl) {
+      userAbortedFlag = true;
+      try { currentAbortCtrl.abort(); } catch {}
+    }
+    const floorToRefresh = activeAutoFloor;
+    activeAutoFloor = -1;
+    activeAutoPhase = 'idle';
+    activeAutoSig = '';
+    if (floorToRefresh >= 0) {
+      try { if (typeof MKW_VariableBridge !== 'undefined') MKW_VariableBridge.ensureFloorStatData?.(floorToRefresh); } catch {}
+      refreshHostFloorUi(floorToRefresh, { save: false, onlyIfNotOpen: true });
+    }
+    if (typeof MKW_AutoDiagPill !== 'undefined') {
+      if (silent) MKW_AutoDiagPill.hide();
+      else MKW_AutoDiagPill.show('cancelled', '已取消诊断', { onOpen: openAutoDiagPanel, autoHideMs: 1000 });
+    }
+    onUpdateCb?.();
+    return { ok: true, abortedInFlight: hadInFlight };
+  }
+
+  function setTimingsForTest({ prePopupMs, graceMs } = {}) {
+    if (typeof prePopupMs === 'number' && prePopupMs >= 0) prePopupDelayMs = prePopupMs;
+    if (typeof graceMs === 'number' && graceMs >= 0) graceCancelMs = graceMs;
+  }
+
+  function parseFloorFromNaturalText(text, chatArr) {
+    const s = String(text || '').trim();
+    if (!s || !Array.isArray(chatArr) || chatArr.length === 0) return -1;
+    const mNum = s.match(/(?:第\s*(\d{1,4})\s*[楼层]|#(\d{1,4})\b|\b(\d{1,4})\s*[楼层])/);
+    if (mNum) {
+      const n = Number(mNum[1] || mNum[2] || mNum[3]);
+      if (Number.isInteger(n) && n >= 0 && n < chatArr.length) return n;
+    }
+    if (/(?:上一[楼层回合]|前一[楼层回合]|上个回复|上一条回复)/.test(s)) {
+      let seen = 0;
+      for (let i = chatArr.length - 1; i >= 0; i--) {
+        if (chatArr[i] && !chatArr[i].is_user) {
+          seen++;
+          if (seen === 2) return i;
+        }
+      }
+    }
+    return -1;
+  }
+
+  async function runDiagnosis({ userPrompt = '', targetFloor = -1, isAuto = false } = {}) {
+    await ensureSessionLoaded();
+    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+    const inferredFloor = (!isAuto && targetFloor < 0 && userPrompt) ? parseFloorFromNaturalText(userPrompt, ctx?.chat) : -1;
+    const floor = findTargetAiFloor(inferredFloor >= 0 ? inferredFloor : targetFloor);
+    const profile = typeof MKW_VariableBridge !== 'undefined' && MKW_VariableBridge.detectCardVariableProfile
+      ? MKW_VariableBridge.detectCardVariableProfile()
+      : { isVariableCard: false, kind: 'text_card' };
+
+    const willRunMsg = Boolean(settings.enableMsgFix);
+    const willRunVar = Boolean(settings.enableVarFix && profile.isVariableCard);
+    if (isAuto) {
+      if (!settings.masterEnabled || !settings.autoTrigger) return { ok: false, skipped: true, reason: '自动诊断未开启' };
+      if (!profile.isVariableCard && settings.skipAutoOnTextCard) return { ok: false, skipped: true, reason: '纯文字卡已设为跳过自动诊断' };
+      if (!willRunMsg && !willRunVar) return { ok: false, skipped: true, reason: '无已开启的有效诊断轨道，已跳过' };
+    } else {
+      // 手动入口（诊本楼/输入框/重跑）优先静默取消正在倒计时的自动任务，避免双请求撞车
+      if (pendingTimers.length > 0 && !isBusy) {
+        cancelOrAbort({ silent: true });
+      }
+    }
+
+    if (floor >= 0 && ctx) {
+      markFloorDiagnosed(getFloorDedupeKey(ctx, floor));
+    }
+
+    if (userPrompt) {
+      history.push({
+        id: `du_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        role: 'user',
+        timestamp: Date.now(),
+        content: userPrompt
+      });
+      if (history.length > 120) {
+        const keepRawFrom = history.length - 40;
+        for (let i = 0; i < keepRawFrom; i++) {
+          if (history[i] && history[i].rawReply) history[i].rawReply = '';
+        }
+      }
+      await persistSession();
+      onUpdateCb?.();
+    }
+
+    const isCasualMode = isCasualDiagPrompt(userPrompt, isAuto);
+
+    if (floor < 0 && !isCasualMode) {
+      history.push({
+        id: `da_${Date.now()}`,
+        role: 'assistant',
+        timestamp: Date.now(),
+        isError: true,
+        content: '当前聊天还没有 AI 回复楼层可供诊断。'
+      });
+      await persistSession();
+      onUpdateCb?.();
+      return { ok: false };
+    }
+
+    isBusy = true;
+    userAbortedFlag = false;
+    currentAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    onUpdateCb?.();
+
+    try {
+      const { systemPrompt, promptText } = isCasualMode
+        ? {
+            systemPrompt: '当前是玩家在「质检」对话框里与你的日常闲聊（并非下达诊断、查错或改数任务）。请完全以当前值班同事的现代白话自然聊天、接梗或聊工坊日常，可自然分 2~3 个短段回复、段间空一行（像微信连发两三条消息一样轻松）；严禁主动检查或汇报任何楼层正文、状态栏或变量数据，也不要输出 JSON。',
+            promptText: userPrompt,
+          }
+        : await collectDiagContext(floor, userPrompt, [], isAuto);
+      let cfg = typeof loadConfig === 'function' ? loadConfig() : {};
+      if ((!Array.isArray(cfg.llmPresets) || cfg.llmPresets.length === 0) && typeof loadConfigFromIDB === 'function') {
+        try {
+          const idbCfg = await loadConfigFromIDB();
+          if (idbCfg && Array.isArray(idbCfg.llmPresets) && idbCfg.llmPresets.length > 0) {
+            cfg = { ...cfg, llmPresets: idbCfg.llmPresets };
+          }
+        } catch {}
+      }
+      const diagRoute = typeof resolveModuleRoute === 'function'
+        ? resolveModuleRoute(cfg, 'diag')
+        : { memMode: 'disabled', keepRounds: 8 };
+      const keepMsgLimit = Math.max(2, (Number(diagRoute.keepRounds) || 8) * 2);
+
+      const priorPool = history
+        .slice(0, userPrompt ? -1 : history.length)
+        .filter((m) => m && !m.isError && !m.archivedInSummary && !m.isMemNotice && m.role !== 'notice' && m.content);
+      const diagCardKey = typeof getCurrentCharacterKeyFast === 'function' ? getCurrentCharacterKeyFast() : '';
+      const diagCardName = (typeof getCurrentCharInfo === 'function' ? getCurrentCharInfo()?.name : '') || '';
+      // v1.8.21 极速轻量人设直接绑定自动诊断总开关（isAuto=true）；玩家在对话框内任何手动对话（重跑/改数/闲聊）一律恢复完整人设注入
+      const diagPersonaBlock = typeof MKW_Personas !== 'undefined'
+        ? MKW_Personas.buildPersonaSystemBlock({ dept: 'diag', cardKey: diagCardKey, cardName: diagCardName, isAuto, liteMode: Boolean(isAuto) })
+        : '';
+      const diagSpeakerMeta = typeof MKW_Personas !== 'undefined'
+        ? MKW_Personas.buildSpeakerMeta('diag', diagCardKey)
+        : { mode: 'tool', id: 'tool', name: '冷静工具人' };
+      const _diagRawPool = priorPool;
+      const priorPoolWindow = (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.selectHistoryWindowWithWorkReserve === 'function')
+        ? MKW_Personas.selectHistoryWindowWithWorkReserve(_diagRawPool, keepMsgLimit, { isCasualTurn: isCasualMode })
+        : _diagRawPool.slice(-keepMsgLimit);
+      priorPool.length = 0;
+      priorPool.push(...priorPoolWindow);
+      const priorMsgs = isAuto ? [] : priorPool
+        .map((m, idx, arr) => {
+          if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.isOtherPersonaPureChatMsg === 'function'
+              && MKW_Personas.isOtherPersonaPureChatMsg(m, arr[idx + 1], 'diag', diagCardKey)) {
+            return null;
+          }
+          const role = m.role === 'user' ? 'user' : 'assistant';
+          const rawTxt = (role === 'assistant' && typeof foldOldJsonPatchBlocksForApi === 'function' ? foldOldJsonPatchBlocksForApi(m.content) : String(m.content || '')).slice(0, 1200);
+          let isPureChatItem = Boolean(m.diagResult?._isPureChat || m._isPureChat || m.routeKind === 'casual');
+          let targetSpeakerId = '';
+          if (role === 'user') {
+            const nextMsg = arr[idx + 1];
+            if (nextMsg && nextMsg.role === 'assistant' && (nextMsg.diagResult?._isPureChat || nextMsg._isPureChat || nextMsg.routeKind === 'casual')) {
+              isPureChatItem = true;
+              targetSpeakerId = String(nextMsg.speaker?.id || '');
+            }
+          }
+          const content = typeof MKW_Personas !== 'undefined'
+            ? MKW_Personas.formatHistoryContentForApi(role, rawTxt, m.speaker, m.timestamp, 'diag', diagCardKey, { isPureChat: isPureChatItem, targetSpeakerId })
+            : rawTxt;
+          return { role, content };
+        })
+        .filter(Boolean);
+      let diagPersonaMemBlock = '';
+      if (!isAuto && typeof MKW_Personas !== 'undefined' && MKW_Personas.isEnabled() && diagSpeakerMeta?.id && diagSpeakerMeta.id !== 'tool' && typeof loadPersonaMemory === 'function') {
+        try {
+          const pMem = await loadPersonaMemory(diagSpeakerMeta.id);
+          const pLongMem = typeof loadPersonaLongMemory === 'function'
+            ? await loadPersonaLongMemory(diagSpeakerMeta.id)
+            : null;
+          diagPersonaMemBlock = MKW_Personas.formatPersonaCrossCardMemory(pMem, {
+            currentUserText: userPrompt,
+            existingRoomMsgs: priorPool,
+            maxRecentMsgs: 100,
+            longMemory: pLongMem,
+            workModeLite: !isCasualMode,
+          });
+        } catch {}
+      }
+
+      const presetSplit = typeof buildModulePresetSplit === 'function'
+        ? buildModulePresetSplit(cfg, 'diag')
+        : { prefix: [], suffix: [], useToolSink: false };
+      const useDiagToolSink = Boolean(presetSplit.useToolSink && diagRoute.apiMode !== 'profile' && typeof getDisplayStreamTool === 'function');
+      const diagBridgeSuffix = (!isCasualMode && presetSplit.useToolSink && typeof jbBridge === 'function')
+        ? [{ role: 'user', content: jbBridge('diag', useDiagToolSink ? 'tool' : 'text') }]
+        : [];
+      const summaryMsgs = (!isAuto && diagSummary && diagRoute.memMode !== 'disabled')
+        ? [{ role: 'system', content: `=== 较早一起排查修复过的问题的大概印象（仅作自然回忆参考，切勿在对话中提“压缩/备忘录/摘要”，回答时间只用模糊口语如“前几天/昨天下午/早上八点多”，绝不精确报几点几分） ===\n${diagSummary}` }]
+        : [];
+
+      const diagShiftBlock = (!isAuto && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildShiftRosterBlock === 'function')
+        ? MKW_Personas.buildShiftRosterBlock({ dept: 'diag', cardKey: diagCardKey, existingRoomMsgs: priorPool.slice(-keepMsgLimit) })
+        : '';
+      const fullDiagSysPrompt = [systemPrompt, diagPersonaBlock, diagShiftBlock, diagPersonaMemBlock].filter(Boolean).join('\n\n');
+      const timedDiagPrompt = typeof MKW_Personas !== 'undefined'
+        ? MKW_Personas.formatUserTurnWithTime(promptText)
+        : promptText;
+      const skipDiagJbForCasual = Boolean(!isAuto && isCasualMode && presetSplit.useToolSink);
+      const messages = [
+        ...(skipDiagJbForCasual ? [] : (presetSplit.prefix || [])),
+        { role: 'system', content: fullDiagSysPrompt },
+        ...summaryMsgs,
+        ...priorMsgs,
+        { role: 'user', content: timedDiagPrompt },
+        ...(skipDiagJbForCasual ? [] : (presetSplit.suffix || [])),
+        ...diagBridgeSuffix,
+      ];
+
+      const maxTries = settings.retryOnFail ? 2 : 1;
+      let parsed = null;
+      let lastRaw = '';
+      let lastErr = '';
+      let usedDiagCasualRoute = false;
+
+      for (let attempt = 0; attempt < maxTries; attempt++) {
+        if (userAbortedFlag || currentAbortCtrl?.signal?.aborted) break;
+        try {
+          let useDiagCasualRoute = false;
+          let diagRouteReason = '';
+          if (!isAuto && isCasualMode && typeof decideCasualOrWorkRoute === 'function') {
+            const lastAdAi = [...priorPool].reverse().find((x) => x && x.role === 'assistant');
+            const dec = await decideCasualOrWorkRoute({
+              cfg,
+              moduleKey: 'diag',
+              userText: userPrompt,
+              hasAttachments: false,
+              hasCheckedItems: false,
+              lastAssistantMsg: lastAdAi,
+              hardWorkRegex: /变量|状态栏|诊断|楼层|报错|修复|修改|补丁|json|重写|正文|美化|数值|异常|同步|错乱|漏更|没更新|不更新|没变化|排查|检查|好感|属性/i,
+              signal: currentAbortCtrl?.signal,
+            });
+            useDiagCasualRoute = dec.mode === 'casual';
+            diagRouteReason = dec.reason ? `(${dec.reason})` : '';
+            usedDiagCasualRoute = useDiagCasualRoute;
+          }
+          const sender = (useDiagCasualRoute && typeof sendCasualChatCompletion === 'function')
+            ? (c, msgs, ov) => sendCasualChatCompletion(c, msgs, { ...ov, fallbackModuleKey: 'diag' })
+            : (typeof sendModuleChatCompletion === 'function'
+              ? (c, msgs, ov) => sendModuleChatCompletion(c, 'diag', msgs, ov)
+              : (typeof sendChatCompletion === 'function' ? sendChatCompletion : null));
+          if (!sender) throw new Error('LLM 请求通道未就绪');
+          const baseDiagSrc = isAuto ? '自动诊断' : (attempt > 0 ? '诊断自动重试' : (useDiagCasualRoute ? '质检·闲聊' : '质检·工作'));
+          const sendOpts = {
+            source: `${baseDiagSrc}${diagRouteReason}`,
+            signal: currentAbortCtrl?.signal
+          };
+          if (useDiagToolSink) {
+            sendOpts.tools = [getDisplayStreamTool()];
+            sendOpts.returnFull = true;
+          }
+          const resp = await sender(cfg, messages, sendOpts);
+          if (useDiagToolSink && resp && typeof resp === 'object' && Array.isArray(resp.toolCalls)) {
+            const sinkCalls = resp.toolCalls.filter((tc) => tc && tc.function && tc.function.name === (typeof JB_TOOL_NAME !== 'undefined' ? JB_TOOL_NAME : 'display_stream'));
+            const extracted = typeof jbExtractPayload === 'function'
+              ? sinkCalls.map((tc) => jbExtractPayload(tc)).filter(Boolean).join('\n\n')
+              : '';
+            lastRaw = extracted || String(resp.content || resp.text || '');
+          } else {
+            lastRaw = typeof resp === 'string' ? resp : String(resp?.text || resp?.content || '');
+          }
+          if (isCasualMode) {
+            parsed = {
+              summary: '',
+              _isPureChat: true,
+              messageFix: { needed: false, reason: '无异常', patches: [] },
+              variableFix: { needed: false, reason: '无异常', patch: {} },
+            };
+            break;
+          }
+          parsed = parseDiagJson(lastRaw);
+          // 思考链兜底：若正文未产出有效补丁，尝试从本轮 reasoning_content 抢救完整诊断 JSON
+          const lastReasoning = (typeof resp === 'object' && resp?.reasoning)
+            ? String(resp.reasoning)
+            : (typeof getLastLlmReasoning === 'function' ? getLastLlmReasoning() : '');
+          if (lastReasoning && (!parsed || (!parsed.messageFix?.needed && !parsed.variableFix?.needed))) {
+            const fromReason = parseDiagJson(lastReasoning);
+            if (fromReason && (fromReason.messageFix?.needed || fromReason.variableFix?.needed)) {
+              parsed = { ...fromReason, _fromReasoning: true };
+            }
+          }
+          if (parsed) break;
+          lastErr = '未能解析出有效诊断 JSON';
+        } catch (err) {
+          const isAbort = userAbortedFlag || err?.name === 'AbortError' || /已取消本次请求/.test(String(err?.message || ''));
+          if (isAbort) {
+            userAbortedFlag = true;
+            break;
+          }
+          lastErr = err?.message || String(err);
+        }
+      }
+
+      if (userAbortedFlag || currentAbortCtrl?.signal?.aborted) {
+        if (isAuto) {
+          try { if (typeof MKW_VariableBridge !== 'undefined') MKW_VariableBridge.ensureFloorStatData?.(floor); } catch {}
+          refreshHostFloorUi(floor, { save: false, onlyIfNotOpen: true });
+        }
+        return { ok: false, aborted: true, reason: '已取消本次诊断' };
+      }
+
+      if (!parsed) {
+        history.push({
+          id: `da_${Date.now()}`,
+          role: 'assistant',
+          timestamp: Date.now(),
+          isError: true,
+          isAuto,
+          targetFloor: floor,
+          userPrompt,
+          content: `诊断失败：${lastErr || '模型返回为空'}`,
+          rawReply: lastRaw
+        });
+        await persistSession();
+        if (isAuto) {
+          try { if (typeof MKW_VariableBridge !== 'undefined') MKW_VariableBridge.ensureFloorStatData?.(floor); } catch {}
+          refreshHostFloorUi(floor, { save: false, onlyIfNotOpen: true });
+          if (typeof MKW_AutoDiagPill !== 'undefined') {
+            MKW_AutoDiagPill.show('error', '诊断失败 · 已保留原变量', { onOpen: openAutoDiagPanel, autoHideMs: 1600 });
+          }
+        }
+        return { ok: false, reason: lastErr, rawReply: lastRaw };
+      }
+
+      const narrative = extractNarrativeText(lastRaw);
+      if (parsed && !parsed.messageFix?.needed && !parsed.variableFix?.needed && detectProseClaimsEdit(narrative)) {
+        parsed._missingPatchWarn = true;
+      } else if (
+        parsed && !isAuto && !parsed.messageFix?.needed && !parsed.variableFix?.needed && !parsed._missingPatchWarn &&
+        userPrompt && !/诊|查|修|改|调|拉|加|减|删|同步|报错|异常|标签|状态栏|变量|楼|patch|json/i.test(userPrompt)
+      ) {
+        parsed._isPureChat = true;
+      }
+      const aiMsgId = `da_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      history.push({
+        id: aiMsgId,
+        role: 'assistant',
+        timestamp: Date.now(),
+        speaker: diagSpeakerMeta,
+        routeKind: usedDiagCasualRoute ? 'casual' : 'work',
+        isAuto,
+        targetFloor: floor,
+        userPrompt,
+        content: narrative || parsed.summary || '诊断完成',
+        rawReply: lastRaw,
+        diagResult: parsed,
+        msgApplied: false,
+        varApplied: false
+      });
+
+      try {
+        const isPureChatTurn = Boolean(parsed?._isPureChat || isCasualMode);
+        if (!isAuto && typeof MKW_Personas !== 'undefined' && MKW_Personas.isEnabled() && diagSpeakerMeta?.id && diagSpeakerMeta.id !== 'tool') {
+          MKW_Personas.recordPersonaInteraction(diagSpeakerMeta.id, { isWork: !isPureChatTurn, userText: userPrompt });
+          if (isPureChatTurn && userPrompt && typeof appendPersonaMemory === 'function') {
+            const aiReplyText = narrative || parsed.summary || '';
+            if (aiReplyText) {
+              const nowEndTs = Date.now();
+              await appendPersonaMemory(diagSpeakerMeta.id, [
+                { ts: nowEndTs - 500, role: 'user', text: userPrompt, cardName: diagCardName, dept: 'diag' },
+                { ts: nowEndTs, role: 'assistant', text: aiReplyText, cardName: diagCardName, dept: 'diag' },
+              ]).catch(() => {});
+            }
+          } else if (!isPureChatTurn && typeof appendPersonaWorkHighlight === 'function') {
+            const whText = String(parsed.summary || userPrompt || `巡检第 ${floor} 楼`).replace(/\s+/g, ' ').trim().slice(0, 120);
+            if (whText) {
+              appendPersonaWorkHighlight(diagSpeakerMeta.id, {
+                ts: Date.now(),
+                cardName: diagCardName,
+                dept: 'diag',
+                text: whText,
+              }).catch(() => {});
+            }
+          }
+        }
+        if (typeof MKW_BackstageLedger !== 'undefined') {
+          MKW_BackstageLedger.updateRoomSnapshot({
+            dept: 'diag',
+            cardKey: diagCardKey,
+            cardName: diagCardName,
+            actor: diagSpeakerMeta.name,
+            lastUser: isPureChatTurn ? '（与同事私下闲聊）' : (userPrompt || `自动巡检第 ${floor} 楼`),
+            lastReply: isPureChatTurn ? '与老板闲聊了一会儿' : (parsed.summary || narrative || '完成质检'),
+          });
+          if (parsed.messageFix?.needed || parsed.variableFix?.needed) {
+            MKW_BackstageLedger.record({
+              dept: '测试组·质检',
+              actor: diagSpeakerMeta.name,
+              cardName: diagCardName,
+              summary: `巡检第 ${floor} 楼：${parsed.summary || '产出修复补丁'}`,
+            });
+          }
+        }
+      } catch {}
+
+      // 严格规则：只有自动诊断(isAuto===true)且开启自动应用时才自动应用；手动触发一律由玩家点按钮应用
+      let didRefreshHost = false;
+      if (isAuto && settings.autoApply) {
+        if (willRunMsg && parsed.messageFix.needed) {
+          const mr = applyMessageFix(aiMsgId);
+          if (mr?.ok) didRefreshHost = true;
+        }
+        if (willRunVar && parsed.variableFix.needed) {
+          const vr = applyVariableFix(aiMsgId, { isAuto: true });
+          if (vr?.ok) didRefreshHost = true;
+        }
+      }
+      if (isAuto && !didRefreshHost) {
+        if (profile.isVariableCard) {
+          try { if (typeof MKW_VariableBridge !== 'undefined') MKW_VariableBridge.ensureFloorStatData?.(floor); } catch {}
+        }
+        refreshHostFloorUi(floor, { save: false, onlyIfNotOpen: true });
+      }
+
+      await persistSession();
+      // 后台静默记忆压缩（仅按玩家配置决定：ai 静默总结+插小字 / local 0请求提取 / disabled 仅截断）
+      if (!isCasualMode && !usedDiagCasualRoute) {
+        setTimeout(() => { maybeCompressDiagMemory().catch(() => {}); }, 20);
+      } else if (!isAuto && diagSpeakerMeta?.id && diagSpeakerMeta.id !== 'tool' && typeof compressPersonaMemoryIfNeeded === 'function') {
+        const spId = diagSpeakerMeta.id;
+        const spName = diagSpeakerMeta.nickname || diagSpeakerMeta.name || spId;
+        setTimeout(async () => {
+          try {
+            const pRes = await compressPersonaMemoryIfNeeded(spId, spName);
+            if (pRes?.compressed && pRes.mode === 'ai') {
+              history.push({
+                id: `diag_pmem_${Date.now()}`,
+                role: 'notice',
+                isMemNotice: true,
+                memNoticeType: 'persona',
+                targetPersonaId: spId,
+                timestamp: Date.now(),
+                content: `个人记忆已压缩 · ${spName}`,
+              });
+              await persistSession();
+              onUpdateCb?.();
+            } else if (pRes?.compressed) {
+              onUpdateCb?.();
+            }
+          } catch {}
+        }, 25);
+      }
+      if (isAuto && typeof MKW_AutoDiagPill !== 'undefined') {
+        const hasAny = Boolean((willRunMsg && parsed.messageFix.needed) || (willRunVar && parsed.variableFix.needed));
+        const pillMsg = !hasAny
+          ? '诊断完成 · 无异常'
+          : (settings.autoApply ? '诊断完成 · 已应用' : '诊断完成 · 待确认');
+        MKW_AutoDiagPill.show('success', pillMsg, { onOpen: openAutoDiagPanel, autoHideMs: 1200 });
+      }
+      return { ok: true, id: aiMsgId, diagResult: parsed };
+    } finally {
+      currentAbortCtrl = null;
+      isBusy = false;
+      activeAutoFloor = -1;
+      activeAutoPhase = 'idle';
+      onUpdateCb?.();
+    }
+  }
+
+
+  async function maybeCompressDiagMemory() {
+    if (isCompressingDiagMem) return;
+    let cfg = typeof loadConfig === 'function' ? loadConfig() : {};
+    const route = typeof resolveModuleRoute === 'function'
+      ? resolveModuleRoute(cfg, 'diag')
+      : { memMode: 'disabled', keepRounds: 15 };
+    const mode = route.memMode || 'disabled';
+    if (mode === 'disabled') return;
+
+    // 严格 x / +x 轮等距工作压缩：只计工作诊断记录，跳过纯闲聊，满 x 轮(2x条)一次性归档并保留 [时间 · 经手人] 标签
+    const cycleCount = Math.max(2, (Number(route.keepRounds) || 15) * 2);
+    const workMsgs = (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.extractWorkMessagesForCompression === 'function')
+      ? MKW_Personas.extractWorkMessagesForCompression(history)
+      : history.filter((m) => m && !m.isError && !m.archivedInSummary && !m.isMemNotice && m.role !== 'notice' && !m._isPureChat && !m.diagResult?._isPureChat && m.routeKind !== 'casual');
+    if (workMsgs.length < cycleCount) return;
+    const toArchive = workMsgs.slice(0, cycleCount);
+    const tagOf = (m) => (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.formatWorkMsgTagForCompression === 'function')
+      ? MKW_Personas.formatWorkMsgTagForCompression(m)
+      : (m.role === 'user' ? '[玩家]' : '[质检]');
+
+    if (mode === 'local') {
+      const lines = [];
+      for (const m of toArchive) {
+        const tg = tagOf(m);
+        if (m.role === 'user') {
+          lines.push(`• ${tg} 指令: ${String(m.content || '').replace(/\s+/g, ' ').slice(0, 220)}`);
+        } else {
+          const fl = typeof m.targetFloor === 'number' && m.targetFloor >= 0 ? `F${m.targetFloor}` : '本楼';
+          const sum = String(m.diagResult?.summary || m.content || '').replace(/\s+/g, ' ').slice(0, 220);
+          lines.push(`• ${tg} ${fl}诊断: ${sum}`);
+        }
+        m.archivedInSummary = true;
+      }
+      const merged = [diagSummary, lines.join('\n')].filter(Boolean).join('\n');
+      diagSummary = typeof trimMemoryLines === 'function' ? trimMemoryLines(merged, 8000) : merged.slice(-8000);
+      await persistSession();
+      return;
+    }
+
+    // mode === 'ai': 满 x 轮工作诊断后走「记忆压缩」专用线路，不强行关流式以兼容假流式中转
+    isCompressingDiagMem = true;
+    const sessionKeyAtStart = loadedKey;
+    try {
+      const transcript = toArchive.map((m) => {
+        const tg = tagOf(m);
+        if (m.role === 'user') return `${tg}：${String(m.content || '').slice(0, 300)}`;
+        const fl = typeof m.targetFloor === 'number' && m.targetFloor >= 0 ? `F${m.targetFloor}` : '';
+        return `${tg}(${fl})：${String(m.diagResult?.summary || m.content || '').slice(0, 500)}`;
+      }).join('\n');
+
+      const sumPrompt = typeof buildMemoryCompressionMessages === 'function'
+        ? buildMemoryCompressionMessages('diag', diagSummary, transcript)
+        : [
+            { role: 'system', content: '你是变量与剧情诊断工作交接备忘录提炼助手。请将已有备忘与早期工作记录融合重写为高密度中文分点备忘，保留每条记录的 [时间 · 经手人] 标签，后轮覆盖前轮冲突决定。' },
+            { role: 'user', content: `${diagSummary ? `【此前已有备忘】\n${diagSummary}\n\n` : ''}【需要压缩归档的早期诊断记录】\n${transcript}` },
+          ];
+      const sender = typeof sendModuleChatCompletion === 'function'
+        ? (c, msgs, ov) => sendModuleChatCompletion(c, 'memory', msgs, ov)
+        : (typeof sendChatCompletion === 'function' ? sendChatCompletion : null);
+      if (!sender) return;
+      const nextMemo = await sender(cfg, sumPrompt, { source: '静默压缩质检工作记忆' });
+      if (loadedKey !== sessionKeyAtStart) return;
+      const cleanMemo = String(nextMemo || '').trim();
+      if (!cleanMemo) return;
+
+      diagSummary = cleanMemo;
+      for (const m of toArchive) m.archivedInSummary = true;
+      history.push({
+        id: `dn_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        role: 'notice',
+        isMemNotice: true,
+        timestamp: Date.now(),
+        content: '工作记忆已压缩',
+        memNoticeType: 'work',
+      });
+      await persistSession();
+      onUpdateCb?.();
+    } catch {
+      // 静默压缩失败不弹窗打扰玩家
+    } finally {
+      isCompressingDiagMem = false;
+    }
+  }
+
+  async function rerunDiagnosis(msgId) {
+    const idx = history.findIndex((m) => m.id === msgId);
+    if (idx < 0) return { ok: false };
+    const item = history[idx];
+    const promptToRun = item.userPrompt || '';
+    const floorToRun = item.targetFloor;
+    // 顺带删除本条旧回复（若紧邻前一条为同一指令的用户气泡也一并去重移除）
+    history.splice(idx, 1);
+    if (promptToRun && idx > 0 && history[idx - 1]?.role === 'user' && String(history[idx - 1]?.content || '').trim() === String(promptToRun).trim()) {
+      history.splice(idx - 1, 1);
+    }
+    try {
+      if (typeof MKW_BackstageLedger !== 'undefined') {
+        MKW_BackstageLedger.popRoomSnapshot('diag', (typeof getSnapshotCardKey === 'function' ? getSnapshotCardKey() : '') || 'default');
+      }
+    } catch {}
+    await persistSession();
+    onUpdateCb?.();
+    return runDiagnosis({
+      userPrompt: promptToRun,
+      targetFloor: floorToRun,
+      isAuto: false
+    });
+  }
+
+  let isDisposed = false;
+  const listenerCleanups = [];
+
+  function dispose() {
+    isDisposed = true;
+    listenerBound = false;
+    while (listenerCleanups.length > 0) {
+      const fn = listenerCleanups.pop();
+      try { fn(); } catch {}
+    }
+    cancelOrAbort({ silent: true });
+    restoreMvuButtons();
+  }
+
+  function bindAutoListener() {
+    if (listenerBound && !isDisposed) return true;
+    isDisposed = false;
+    const initCtx = typeof getSTContext === 'function' ? getSTContext() : null;
+    const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+    const es = initCtx?.eventSource || topWin?.eventSource;
+    const et = initCtx?.event_types || topWin?.event_types || {};
+    const eon = (typeof eventOn === 'function' ? eventOn : null) || topWin?.eventOn;
+    if (!es?.on && typeof eon !== 'function') return false;
+    listenerBound = true;
+    syncMvuButtonsTakeover();
+
+    const triggerAutoForLatest = async (sourceEvent = 'message_received', eventFloorId = null) => {
+      if (isDisposed) return;
+      if (!settings.masterEnabled || !settings.autoTrigger) return;
+      const curCtx = typeof getSTContext === 'function' ? getSTContext() : null;
+      if (curCtx?.isGenerating) return;
+
+      const floor = findTargetAiFloor(-1);
+      const dedupeKey = getFloorDedupeKey(curCtx, floor);
+      if (Date.now() < selfFixUntil && dedupeKey === selfFixKey) return;
+      // 跳过第 0 楼开场白，且忽略对历史旧楼层的编辑重绘
+      if (floor <= 0) return;
+      if (typeof eventFloorId === 'number' && eventFloorId >= 0 && eventFloorId !== floor) return;
+      if (diagnosedFloorKeys.has(dedupeKey)) return;
+
+      // 严格事件门控：只有 MESSAGE_RECEIVED（AI 真正生成新回复/新 Swipe）允许发起新的自动诊断；
+      // CHARACTER_MESSAGE_RENDERED 绝不单独发起新诊断（避免外部变量脚本刷新或酒馆软重载误触发请求），
+      // 仅在同楼层已由 MESSAGE_RECEIVED 进入 1 秒预弹窗等待期时，用来对齐渲染完成后的 1 秒倒计时。
+      if (sourceEvent === 'character_message_rendered') {
+        if (dedupeKey === lastAutoFloorSig && activeAutoPhase === 'pre_popup' && activeAutoSig === dedupeKey) {
+          cancelOrAbort({ silent: true });
+        } else {
+          return;
+        }
+      } else if (dedupeKey === lastAutoFloorSig) {
+        return;
+      }
+
+      const profile = typeof MKW_VariableBridge !== 'undefined' && MKW_VariableBridge.detectCardVariableProfile
+        ? MKW_VariableBridge.detectCardVariableProfile()
+        : { isVariableCard: false };
+      syncMvuButtonsTakeover();
+
+      // 严格优先级 L3 & L4：纯文字卡开启跳过则静默终止；无有效轨道也静默终止
+      if (!profile.isVariableCard && settings.skipAutoOnTextCard) return;
+      if (!settings.enableMsgFix && !(settings.enableVarFix && profile.isVariableCard)) return;
+
+      lastAutoFloorSig = dedupeKey;
+
+      if (isBusy || pendingTimers.length > 0) {
+        cancelOrAbort({ silent: true });
+      }
+
+      const myToken = ++autoRunToken;
+      activeAutoFloor = floor;
+      activeAutoPhase = 'pre_popup';
+      activeAutoSig = dedupeKey;
+
+      // 阶段 1：正文完成后延迟 1 秒再弹出灵动胶囊
+      if (prePopupDelayMs > 0) {
+        const ok1 = await waitCancelable(prePopupDelayMs, myToken);
+        if (!ok1) return;
+      }
+
+      // 阶段 2：弹出胶囊并给玩家 2 秒取消缓冲期（此时尚未发送任何请求）
+      activeAutoPhase = 'grace';
+      const halfGrace = Math.floor(graceCancelMs / 2);
+      if (typeof MKW_AutoDiagPill !== 'undefined') {
+        MKW_AutoDiagPill.show('countdown', '即将诊断 (2s)', {
+          onCancel: () => cancelOrAbort({ silent: false }),
+          onOpen: openAutoDiagPanel
+        });
+      }
+      if (halfGrace > 0) {
+        const ok2a = await waitCancelable(halfGrace, myToken);
+        if (!ok2a) return;
+        if (typeof MKW_AutoDiagPill !== 'undefined') {
+          MKW_AutoDiagPill.updateText('即将诊断 (1s)');
+        }
+        const ok2b = await waitCancelable(Math.max(0, graceCancelMs - halfGrace), myToken);
+        if (!ok2b) return;
+      } else if (graceCancelMs > 0) {
+        const ok2 = await waitCancelable(graceCancelMs, myToken);
+        if (!ok2) return;
+      }
+
+      if (myToken !== autoRunToken) return;
+      activeAutoPhase = 'running';
+
+      // 阶段 3：真正发送后台诊断请求
+      if (typeof MKW_AutoDiagPill !== 'undefined') {
+        MKW_AutoDiagPill.show('running', '自动诊断中…', {
+          onCancel: () => cancelOrAbort({ silent: false }),
+          onOpen: openAutoDiagPanel
+        });
+      }
+
+      await runDiagnosis({ targetFloor: floor, isAuto: true });
+    };
+
+    let lastCtxSwitchAt = 0;
+    const onContextSwitched = async () => {
+      if (isDisposed) return;
+      const now = Date.now();
+      if (now - lastCtxSwitchAt < 180) return;
+      lastCtxSwitchAt = now;
+      const nextKey = getDiagSessionKey();
+      syncMvuButtonsTakeover();
+      if (loadedKey && nextKey === loadedKey) return;
+      cancelOrAbort({ silent: true });
+      loadedKey = '';
+      lastAutoFloorSig = '';
+      await ensureSessionLoaded(true);
+      onUpdateCb?.({ chatChanged: true });
+    };
+
+    const onRendered = (id) => triggerAutoForLatest('character_message_rendered', typeof id === 'number' ? id : null);
+    const onReceived = (id) => triggerAutoForLatest('message_received', typeof id === 'number' ? id : null);
+    let boundRenderedEs = false;
+    let boundReceivedEs = false;
+    let boundChatEs = false;
+
+    const addEs = (evName, fn) => {
+      if (!es?.on || !evName) return false;
+      es.on(evName, fn);
+      listenerCleanups.push(() => {
+        try {
+          if (typeof es.removeListener === 'function') es.removeListener(evName, fn);
+          else if (typeof es.off === 'function') es.off(evName, fn);
+        } catch {}
+      });
+      return true;
+    };
+    const addEon = (evName, fn) => {
+      if (typeof eon !== 'function' || !evName) return false;
+      const ret = eon(evName, fn);
+      listenerCleanups.push(() => {
+        try {
+          if (ret && typeof ret.stop === 'function') { ret.stop(); return; }
+          const rem = (typeof eventRemoveListener === 'function' ? eventRemoveListener : null) || topWin?.eventRemoveListener;
+          if (typeof rem === 'function') rem(evName, fn);
+        } catch {}
+      });
+      return true;
+    };
+
+    try {
+      if (es?.on) {
+        if (et.CHARACTER_MESSAGE_RENDERED) boundRenderedEs = addEs(et.CHARACTER_MESSAGE_RENDERED, onRendered);
+        if (et.MESSAGE_RECEIVED) boundReceivedEs = addEs(et.MESSAGE_RECEIVED, onReceived);
+        if (et.CHAT_CHANGED) boundChatEs = addEs(et.CHAT_CHANGED, onContextSwitched);
+        if (et.CHARACTER_SELECTED) addEs(et.CHARACTER_SELECTED, onContextSwitched);
+      }
+    } catch {}
+    try {
+      if (typeof eon === 'function') {
+        if (!boundRenderedEs) addEon('character_message_rendered', onRendered);
+        if (!boundReceivedEs) addEon('message_received', onReceived);
+        if (!boundChatEs) addEon('chat_changed', onContextSwitched);
+      }
+    } catch {}
+    try {
+      if (typeof MKW_EventBus !== 'undefined') {
+        MKW_EventBus.on('host:card_changed', onContextSwitched);
+      }
+    } catch {}
+    return true;
+  }
+
+  return {
+    getSettings,
+    updateSetting,
+    getSelectedWbMap,
+    countSelectedWbEntries,
+    toggleWbEntry,
+    toggleWholeWorldbook,
+    clearAllWbSelections,
+    estimateTokens,
+    formatTokens,
+    estimateReadableContextTokens,
+    getSelectedWbStats,
+    listDiagWorldbooks,
+    loadDiagWorldbookEntries,
+    autoPickWorldbookEntries,
+    getCustomWbSelection,
+    saveCustomWbSelection,
+    ensureSessionLoaded,
+    getHistory,
+    getSummary: () => diagSummary,
+    maybeCompressDiagMemory,
+    clearHistory,
+    updateUserMessage,
+    retryUserMessage,
+    deleteMessage,
+    getCardPinNote,
+    setCardPinNote,
+    getIsBusy,
+    setOnUpdate,
+    runDiagnosis,
+    rerunDiagnosis,
+    cancelOrAbort,
+    setTimingsForTest,
+    syncMvuButtonsTakeover,
+    restoreMvuButtons,
+    applyMessageFix,
+    rollbackMessageFix,
+    applyVariableFix,
+    rollbackVariableFix,
+    parseDiagJson,
+    isCasualDiagPrompt,
+    safeRefreshFloor: refreshHostFloorUi,
+    bindAutoListener,
+    dispose
+  };
+})();

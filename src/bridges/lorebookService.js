@@ -1,0 +1,1620 @@
+  // ===== src/lorebookService.js =====
+/**
+ * 世界书原生增删改查引擎（兼容 SillyTavern 1.19+、TauriTavern 及酒馆助手 API）
+ * 在酒馆助手脚本模式下优先调用 createWorldbook / createOrReplaceWorldbook / getWorldbook，确保 TT 安卓新建空书即时生效
+ */
+
+
+let worldInfoModCache = null;
+
+async function getWorldInfoModule() {
+  if (worldInfoModCache) return worldInfoModCache;
+  const paths = ['../../../world-info.js', '../../../../scripts/world-info.js'];
+  for (const p of paths) {
+    try {
+      const mod = await import(p);
+      if (mod) {
+        worldInfoModCache = mod;
+        return mod;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function getRequestHeaders() {
+  const ctx = getSTContext();
+  if (ctx && typeof ctx.getRequestHeaders === 'function') {
+    return ctx.getRequestHeaders();
+  }
+  return { 'Content-Type': 'application/json' };
+}
+
+function getHelperFn(fnName) {
+  const topWin = getTopWin();
+  try {
+    if (typeof globalThis !== 'undefined' && typeof globalThis[fnName] === 'function') {
+      return globalThis[fnName];
+    }
+  } catch {}
+  try {
+    if (typeof window !== 'undefined' && typeof window[fnName] === 'function') {
+      return window[fnName];
+    }
+  } catch {}
+  try {
+    if (topWin && typeof topWin[fnName] === 'function') {
+      return topWin[fnName];
+    }
+  } catch {}
+  try {
+    if (topWin?.TavernHelper && typeof topWin.TavernHelper[fnName] === 'function') {
+      return topWin.TavernHelper[fnName].bind(topWin.TavernHelper);
+    }
+    if (typeof TavernHelper !== 'undefined' && typeof TavernHelper?.[fnName] === 'function') {
+      return TavernHelper[fnName].bind(TavernHelper);
+    }
+  } catch {}
+  return null;
+}
+
+function sanitizeBookName(name) {
+  return String(name || '')
+    .replace(/[\\/:*?"<>|\r\n]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
+function getCurrentCharInfo() {
+  const topWin = getTopWin();
+  const ctx = getSTContext();
+  const chars = Array.isArray(ctx?.characters) ? ctx.characters : [];
+  let ch = null;
+
+  // 1) 标准 characterId（兼容数字与字符串索引）
+  const rawId = ctx?.characterId;
+  if (rawId !== undefined && rawId !== null && rawId !== '') {
+    const numId = Number(rawId);
+    if (Number.isInteger(numId) && numId >= 0 && chars[numId]) {
+      ch = chars[numId];
+    } else if (chars[rawId]) {
+      ch = chars[rawId];
+    }
+  }
+
+  // 2) 兜底 window.this_chid（TauriTavern / ST 经典全局句柄）
+  if (!ch && topWin && topWin.this_chid !== undefined && topWin.this_chid !== null && topWin.this_chid !== '') {
+    const tid = Number(topWin.this_chid);
+    if (Number.isInteger(tid) && tid >= 0 && chars[tid]) {
+      ch = chars[tid];
+    } else if (chars[topWin.this_chid]) {
+      ch = chars[topWin.this_chid];
+    }
+  }
+
+  // 3) 兜底按 ctx.name2 反查（严格排除 SillyTavern System 首页占位）
+  const ctxName2 = String(ctx?.name2 || '').trim();
+  if (!ch && ctxName2 && ctxName2 !== 'SillyTavern System' && !ctx?.groupId && chars.length > 0) {
+    ch = chars.find((c) => c && String(c.name || '').trim() === ctxName2) || null;
+  }
+
+  // 4) 兜底 TavernHelper.getCharData('current')（适配 TauriTavern / 酒馆助手环境）
+  if (!ch) {
+    try {
+      const helperGetChar = getHelperFn('getCharData');
+      if (helperGetChar) {
+        const hc = helperGetChar('current');
+        if (hc && typeof hc === 'object' && (hc.name || hc.data?.name) && hc.name !== 'SillyTavern System') {
+          ch = hc;
+        }
+      }
+    } catch {}
+  }
+
+  if (!ch) return { name: '', char: null, boundBook: '' };
+
+  const name = String(ch.name || ch.data?.name || '').trim();
+  if (!name || name === 'SillyTavern System') return { name: '', char: null, boundBook: '' };
+
+  let boundBook = String(
+    ch?.data?.extensions?.world
+    || ch?.extensions?.world
+    || ch?.data?.character_book?.name
+    || ''
+  ).trim();
+
+  if (!boundBook) {
+    try {
+      const helperGetWb = getHelperFn('getCharWorldbookNames');
+      if (helperGetWb) {
+        const wbInfo = helperGetWb('current');
+        if (wbInfo && typeof wbInfo.primary === 'string' && wbInfo.primary.trim()) {
+          boundBook = wbInfo.primary.trim();
+        }
+      }
+    } catch {}
+  }
+
+  return { name, char: ch, boundBook };
+}
+
+const GLOBAL_TAOPI_BOOK = '幕后工坊_通用套皮资料库';
+const LEGACY_GLOBAL_TAOPI_BOOKS = ['魔卡_通用套皮资料库'];
+
+function detectLegacyGlobalTaopiBook(allBooks = []) {
+  const list = Array.isArray(allBooks) ? allBooks.map((b) => sanitizeBookName(b)) : [];
+  for (const legacy of LEGACY_GLOBAL_TAOPI_BOOKS) {
+    if (list.includes(legacy)) return legacy;
+  }
+  return '';
+}
+
+function sanitizeGlobalCardTag(cardName) {
+  return String(cardName || '').replace(/[\[\]]/g, '_').trim() || '未命名角色卡';
+}
+
+function getGlobalCardPrefix(cardName) {
+  return `[${sanitizeGlobalCardTag(cardName)}] `;
+}
+
+function isEntryOwnedByCard(entry, cardName) {
+  const comment = String(entry?.comment || '').trim();
+  const tag = `[${sanitizeGlobalCardTag(cardName)}]`;
+  return comment === tag || comment.startsWith(tag + ' ') || comment.startsWith(tag);
+}
+
+function isAnyGlobalPrefixedEntry(entry) {
+  return /^\[[^\]]+\]/.test(String(entry?.comment || '').trim());
+}
+
+function isTaopiSystemEntry(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  const rawComment = String(entry.comment || '').trim();
+  const stripped = rawComment.replace(/^\[[^\]]+\]\s*/, '').trim();
+  if (
+    stripped === '元信息_同人套皮资料库'
+    || stripped === '套皮角色库_开始标签'
+    || stripped === '套皮角色库_结束标签'
+  ) {
+    return true;
+  }
+  const keys = Array.isArray(entry.key) ? entry.key.map((k) => String(k || '').trim()) : [];
+  if (
+    keys.includes('__trtp_meta_do_not_enable__')
+    || keys.includes('__trtp_skin_library_open__')
+    || keys.includes('__trtp_skin_library_close__')
+  ) {
+    return true;
+  }
+  const content = String(entry.content || '').trim();
+  if ((content === '<套皮角色库>' || content === '</套皮角色库>') && !stripped) return true;
+  return false;
+}
+
+function isTaopiUserEntry(entry) {
+  if (!entry || typeof entry !== 'object' || isTaopiSystemEntry(entry)) return false;
+  const rawComment = String(entry.comment || '').trim();
+  const stripped = rawComment.replace(/^\[[^\]]+\]\s*/, '').trim();
+  if (
+    rawComment.includes('{{user}}')
+    || /^(?:\{\{user\}\}|user(?:$|[\s_:：\-（(])|主角(?:$|[\s_:：\-（(]))/i.test(stripped)
+  ) {
+    return true;
+  }
+  const keys = Array.isArray(entry.key) ? entry.key.map((k) => String(k || '').trim()) : [];
+  if (keys.some((k) => k === '{{user}}' || /^user$/i.test(k))) {
+    return true;
+  }
+  return false;
+}
+
+function extractEntryCardTag(entry) {
+  const m = String(entry?.comment || '').trim().match(/^\[([^\]]+)\]/);
+  return m ? m[1].trim() : '';
+}
+
+function normalizeCardBaseName(name) {
+  return String(name || '')
+    .replace(/[（(][^）)]*(?:版|重制|v?\d+(?:\.\d+)*)[^）)]*[）)]/gi, '')
+    .replace(/\s+v?\d+(?:\.\d+)*(?:[a-z_-]+)?$/i, '')
+    .replace(/[_\-\s]+$/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+function extractGlobalCardGroups(entriesObj, currentCardName = '') {
+  const curTag = sanitizeGlobalCardTag(currentCardName);
+  const curBase = normalizeCardBaseName(currentCardName);
+  const map = new Map();
+  for (const entry of Object.values(entriesObj || {})) {
+    if (!entry || isTaopiSystemEntry(entry)) continue;
+    const tag = extractEntryCardTag(entry);
+    if (!tag) continue;
+    if (curTag && tag === curTag) continue;
+    if (!map.has(tag)) map.set(tag, { tag, count: 0, base: normalizeCardBaseName(tag) });
+    map.get(tag).count++;
+  }
+  const list = Array.from(map.values()).map((g) => ({
+    ...g,
+    recommended: Boolean(curBase && g.base && (g.base === curBase || g.base.includes(curBase) || curBase.includes(g.base))),
+  }));
+  list.sort((a, b) => Number(b.recommended) - Number(a.recommended) || b.count - a.count || a.tag.localeCompare(b.tag, 'zh-CN'));
+  return list;
+}
+
+function isTaopiWorldbook(bookName, data) {
+  const clean = sanitizeBookName(bookName);
+  if (clean === GLOBAL_TAOPI_BOOK || LEGACY_GLOBAL_TAOPI_BOOKS.includes(clean)) return true;
+  if (/(?:_套皮|套皮资料库|套皮库)$/i.test(clean)) return true;
+  const entries = (data && data.entries && typeof data.entries === 'object') ? Object.values(data.entries) : [];
+  return entries.some((e) => e && isTaopiSystemEntry(e));
+}
+
+function normalizeTaopiBookLayout(data, isGlobalBook = true) {
+  const rawEntries = (data && data.entries && typeof data.entries === 'object') ? data.entries : {};
+  const beforeJson = JSON.stringify(rawEntries);
+  const sysInit = buildInitialTaopiWorldbookData().entries;
+
+  const userEntries = [];
+  const grouped = new Map();
+  const groupOrder = [];
+  const ungrouped = [];
+  const externalEntries = [];
+
+  const sortedRaw = Object.entries(rawEntries)
+    .sort(([ka, a], [kb, b]) => {
+      const da = Number.isFinite(Number(a?.displayIndex)) ? Number(a.displayIndex) : Number(ka || 0);
+      const db = Number.isFinite(Number(b?.displayIndex)) ? Number(b.displayIndex) : Number(kb || 0);
+      return da - db || (Number(ka || 0) - Number(kb || 0));
+    })
+    .map(([, entry]) => entry);
+
+  for (const entry of sortedRaw) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (isTaopiSystemEntry(entry)) continue;
+    const cloned = JSON.parse(JSON.stringify(entry));
+    const origPos = Number.isFinite(Number(cloned.position)) ? Number(cloned.position) : 1;
+    const isUser = isTaopiUserEntry(cloned);
+
+    // 若玩家在改造模块里刻意放了非套皮定位条目（如 position=0 角色定义之前），保留在括号外部不强行拉入
+    if (!isUser && origPos !== 1) {
+      externalEntries.push(cloned);
+      continue;
+    }
+
+    cloned.position = 1;
+    const cardTag = extractEntryCardTag(cloned);
+    if (isUser) {
+      // 多 user 人设全部置顶于开始标签之后，严禁带方括号前缀，且绝不篡改玩家手动开关（disable）
+      if (cardTag) {
+        cloned.comment = String(cloned.comment || '').replace(/^\[[^\]]+\]\s*/, '').trim() || 'user_主角';
+      }
+      cloned.order = 1999;
+      userEntries.push(cloned);
+    } else if (isGlobalBook && cardTag) {
+      cloned.order = 2000;
+      if (!grouped.has(cardTag)) {
+        grouped.set(cardTag, []);
+        groupOrder.push(cardTag);
+      }
+      grouped.get(cardTag).push(cloned);
+    } else {
+      cloned.order = 2000;
+      ungrouped.push(cloned);
+    }
+  }
+
+  if (isGlobalBook && groupOrder.length > 1) {
+    groupOrder.sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  }
+
+  const nextEntries = {
+    '0': sysInit['0'],
+    '1': sysInit['1'],
+  };
+  let nextUid = 2;
+  for (const entry of userEntries) {
+    entry.uid = nextUid;
+    entry.displayIndex = nextUid;
+    nextEntries[String(nextUid)] = entry;
+    nextUid++;
+  }
+  for (const cardTag of groupOrder) {
+    for (const entry of grouped.get(cardTag)) {
+      entry.uid = nextUid;
+      entry.displayIndex = nextUid;
+      nextEntries[String(nextUid)] = entry;
+      nextUid++;
+    }
+  }
+  for (const entry of ungrouped) {
+    entry.uid = nextUid;
+    entry.displayIndex = nextUid;
+    nextEntries[String(nextUid)] = entry;
+    nextUid++;
+  }
+  const closeEntry = JSON.parse(JSON.stringify(sysInit['2']));
+  closeEntry.uid = nextUid;
+  closeEntry.displayIndex = nextUid;
+  nextEntries[String(nextUid)] = closeEntry;
+  nextUid++;
+
+  for (const entry of externalEntries) {
+    entry.uid = nextUid;
+    entry.displayIndex = nextUid;
+    nextEntries[String(nextUid)] = entry;
+    nextUid++;
+  }
+
+  const afterJson = JSON.stringify(nextEntries);
+  if (!data || typeof data !== 'object') data = { entries: nextEntries };
+  else data.entries = nextEntries;
+  return { data, changed: beforeJson !== afterJson };
+}
+
+function normalizeGlobalTaopiBookLayout(data) {
+  return normalizeTaopiBookLayout(data, true);
+}
+
+function filterEntriesForTaopiTarget(entriesObj, targetBook, cardName) {
+  if (sanitizeBookName(targetBook) !== GLOBAL_TAOPI_BOOK) return entriesObj || {};
+  const filtered = {};
+  for (const [uid, entry] of Object.entries(entriesObj || {})) {
+    if (entry && isEntryOwnedByCard(entry, cardName)) {
+      filtered[uid] = entry;
+    }
+  }
+  return filtered;
+}
+
+function getActiveTaopiTargetBook() {
+  if (cfg.taopiTargetMode === 'global') return GLOBAL_TAOPI_BOOK;
+  return getDefaultTargetBookName('');
+}
+
+let _taopiSyncInFlight = null;
+let _taopiLastSyncedCard = '';
+let _taopiLastSyncedAt = 0;
+let _taopiLastSyncStats = null;
+
+function invalidateGlobalTaopiSyncCache() {
+  _taopiLastSyncedCard = '';
+  _taopiLastSyncedAt = 0;
+  _taopiLastSyncStats = null;
+}
+
+async function syncGlobalTaopiBookActivation(force = false) {
+  const { name: charName, char } = getCurrentCharInfo();
+  if (!char || !charName) return { exists: false, total: 0, active: 0, dormant: 0, changed: 0 };
+  const now = Date.now();
+  if (!force && _taopiLastSyncStats && _taopiLastSyncedCard === charName && (now - _taopiLastSyncedAt) < 15000) {
+    return _taopiLastSyncStats;
+  }
+  if (_taopiSyncInFlight && _taopiSyncInFlight.charName === charName) {
+    return await _taopiSyncInFlight.promise;
+  }
+  const runPromise = (async () => {
+  try {
+    const allBooks = await listWorldbookNames().catch(() => []);
+    if (!allBooks.includes(GLOBAL_TAOPI_BOOK)) {
+      return { exists: false, total: 0, active: 0, dormant: 0, changed: 0 };
+    }
+    const data = await loadWorldbookData(GLOBAL_TAOPI_BOOK);
+    const normRes = normalizeGlobalTaopiBookLayout(data);
+    let total = 0;
+    let active = 0;
+    let dormant = 0;
+    let changed = normRes.changed ? 1 : 0;
+    for (const entry of Object.values(data.entries || {})) {
+      if (!entry) continue;
+      if (isTaopiSystemEntry(entry)) continue;
+      total++;
+      if (isTaopiUserEntry(entry)) {
+        if (!entry.disable) active++;
+        else dormant++;
+        continue;
+      }
+      if (!isAnyGlobalPrefixedEntry(entry)) continue;
+      const owned = isEntryOwnedByCard(entry, charName);
+      const wantDisable = !owned;
+      if (owned) active++;
+      else dormant++;
+      if (Boolean(entry.disable) !== wantDisable) {
+        entry.disable = wantDisable;
+        changed++;
+      }
+    }
+    if (changed > 0) {
+      await saveWorldbookData(GLOBAL_TAOPI_BOOK, data, false);
+      await refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], false).catch(() => {});
+    }
+    const res = { exists: true, total, active, dormant, changed };
+    _taopiLastSyncedCard = charName;
+    _taopiLastSyncedAt = Date.now();
+    _taopiLastSyncStats = res;
+    return res;
+  } catch {
+    return { exists: false, total: 0, active: 0, dormant: 0, changed: 0 };
+  } finally {
+    if (_taopiSyncInFlight && _taopiSyncInFlight.promise === runPromise) {
+      _taopiSyncInFlight = null;
+    }
+  }
+  })();
+  _taopiSyncInFlight = { charName, promise: runPromise };
+  return await runPromise;
+}
+
+async function migrateSingleBookToGlobal() {
+  const { name: charName, char } = getCurrentCharInfo();
+  if (!char || !charName) throw new Error('请先在酒馆打开角色卡');
+  const singleBook = getDefaultTargetBookName('');
+  const allBooks = await listWorldbookNames();
+  if (!singleBook || !allBooks.includes(singleBook)) {
+    throw new Error('未找到当前角色卡的独立套皮世界书');
+  }
+  await ensureWorldbookExists(GLOBAL_TAOPI_BOOK, true);
+  const singleData = await loadWorldbookData(singleBook);
+  const globalData = await loadWorldbookData(GLOBAL_TAOPI_BOOK);
+  globalData.entries = globalData.entries && typeof globalData.entries === 'object' ? globalData.entries : {};
+
+  const prefix = getGlobalCardPrefix(charName);
+  const existingComments = new Set(
+    Object.values(globalData.entries)
+      .filter((e) => e && (isEntryOwnedByCard(e, charName) || isTaopiUserEntry(e)))
+      .map((e) => String(e.comment || '').replace(/^\[[^\]]+\]\s*/, '').trim() && isTaopiUserEntry(e)
+        ? String(e.comment || '').replace(/^\[[^\]]+\]\s*/, '').trim()
+        : String(e.comment || '').trim()),
+  );
+  let maxUid = Object.keys(globalData.entries).reduce((m, k) => Math.max(m, Number(k) || 0), -1);
+  let migrated = 0;
+  for (const srcEntry of Object.values(singleData.entries || {})) {
+    if (!srcEntry || isTaopiSystemEntry(srcEntry)) continue;
+    const rawComment = String(srcEntry.comment || '未命名条目').trim();
+    const isUser = isTaopiUserEntry(srcEntry);
+    const newComment = isUser
+      ? (rawComment.replace(/^\[[^\]]+\]\s*/, '').trim() || 'user_主角')
+      : (isEntryOwnedByCard(srcEntry, charName) ? rawComment : `${prefix}${rawComment.replace(/^\[[^\]]+\]\s*/, '')}`);
+    if (existingComments.has(newComment)) continue;
+    maxUid += 1;
+    globalData.entries[String(maxUid)] = {
+      ...JSON.parse(JSON.stringify(srcEntry)),
+      uid: maxUid,
+      comment: newComment,
+      position: 1,
+      order: isUser ? 1999 : 2000,
+      disable: isUser ? Boolean(srcEntry.disable) : false,
+    };
+    existingComments.add(newComment);
+    migrated++;
+  }
+  const normMig = normalizeGlobalTaopiBookLayout(globalData);
+  if (migrated > 0 || normMig.changed) {
+    await saveWorldbookData(GLOBAL_TAOPI_BOOK, globalData, false);
+  }
+  await syncGlobalTaopiBookActivation();
+  await autoEnableWorldbookInHost(GLOBAL_TAOPI_BOOK).catch(() => {});
+  await refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], true).catch(() => {});
+  return migrated;
+}
+
+async function migrateLegacyGlobalTaopiBook(legacyBookName = '') {
+  const allBooks = await listWorldbookNames();
+  const srcBook = sanitizeBookName(legacyBookName) || detectLegacyGlobalTaopiBook(allBooks);
+  if (!srcBook || !allBooks.includes(srcBook)) {
+    throw new Error('未检测到旧版通用套皮资料库');
+  }
+  await ensureWorldbookExists(GLOBAL_TAOPI_BOOK, true);
+  const legacyData = await loadWorldbookData(srcBook);
+  const newData = await loadWorldbookData(GLOBAL_TAOPI_BOOK);
+  newData.entries = newData.entries && typeof newData.entries === 'object' ? newData.entries : {};
+
+  const existingComments = new Set(
+    Object.values(newData.entries)
+      .filter((e) => e && !isTaopiSystemEntry(e))
+      .map((e) => String(e.comment || '').trim()),
+  );
+  let maxUid = Object.keys(newData.entries).reduce((m, k) => Math.max(m, Number(k) || 0), -1);
+  let migrated = 0;
+  let skipped = 0;
+  for (const srcEntry of Object.values(legacyData?.entries || {})) {
+    if (!srcEntry || isTaopiSystemEntry(srcEntry)) continue;
+    const comment = String(srcEntry.comment || '未命名条目').trim();
+    if (existingComments.has(comment)) {
+      skipped++;
+      continue;
+    }
+    maxUid += 1;
+    const isUser = isTaopiUserEntry(srcEntry);
+    newData.entries[String(maxUid)] = {
+      ...JSON.parse(JSON.stringify(srcEntry)),
+      uid: maxUid,
+      comment: isUser ? (comment.replace(/^\[[^\]]+\]\s*/, '').trim() || 'user_主角') : comment,
+      position: Number.isFinite(Number(srcEntry.position)) ? Number(srcEntry.position) : 1,
+      order: isUser ? 1999 : (Number.isFinite(Number(srcEntry.order)) ? Number(srcEntry.order) : 2000),
+    };
+    existingComments.add(comment);
+    migrated++;
+  }
+  const normRes = normalizeGlobalTaopiBookLayout(newData);
+  if (migrated > 0 || normRes.changed) {
+    await saveWorldbookData(GLOBAL_TAOPI_BOOK, newData, false);
+  }
+  await syncGlobalTaopiBookActivation().catch(() => {});
+  await autoEnableWorldbookInHost(GLOBAL_TAOPI_BOOK).catch(() => {});
+  await refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], true).catch(() => {});
+  const totalInNew = Object.values(newData.entries).filter((e) => e && !isTaopiSystemEntry(e)).length;
+  return { legacyBook: srcBook, newBook: GLOBAL_TAOPI_BOOK, migrated, skipped, totalInNew };
+}
+
+async function adoptGlobalCardGroup(oldCardTag) {
+  const { name: charName, char } = getCurrentCharInfo();
+  if (!char || !charName) throw new Error('请先在酒馆打开角色卡');
+  const oldTag = String(oldCardTag || '').trim();
+  const newTag = sanitizeGlobalCardTag(charName);
+  if (!oldTag) throw new Error('请选择要接管的旧版分组');
+  if (oldTag === newTag) return { adopted: 0, snapshot: null, oldTag, newTag };
+
+  const globalData = await loadWorldbookData(GLOBAL_TAOPI_BOOK);
+  globalData.entries = globalData.entries && typeof globalData.entries === 'object' ? globalData.entries : {};
+  const origEntries = JSON.parse(JSON.stringify(globalData.entries));
+  const newPrefix = getGlobalCardPrefix(charName);
+  const existingNewComments = new Set(
+    Object.values(globalData.entries)
+      .filter((e) => e && !isTaopiSystemEntry(e) && isEntryOwnedByCard(e, charName))
+      .map((e) => String(e.comment || '').trim()),
+  );
+
+  let adopted = 0;
+  for (const entry of Object.values(globalData.entries)) {
+    if (!entry || isTaopiSystemEntry(entry)) continue;
+    if (extractEntryCardTag(entry) !== oldTag) continue;
+    const pureName = String(entry.comment || '').trim().replace(/^\[[^\]]+\]\s*/, '').trim() || '未命名条目';
+    const nextComment = `${newPrefix}${pureName}`;
+    if (existingNewComments.has(nextComment)) continue;
+    entry.comment = nextComment;
+    entry.disable = false;
+    entry.position = 1;
+    entry.order = 2000;
+    existingNewComments.add(nextComment);
+    adopted++;
+  }
+
+  let snapshot = null;
+  if (adopted > 0) {
+    normalizeGlobalTaopiBookLayout(globalData);
+    const newEntries = globalData.entries || {};
+    const modified = {};
+    const createdUids = [];
+    for (const [uid, origEntry] of Object.entries(origEntries)) {
+      const curEntry = newEntries[uid];
+      if (!curEntry || JSON.stringify(origEntry) !== JSON.stringify(curEntry)) {
+        modified[uid] = origEntry;
+      }
+    }
+    for (const uid of Object.keys(newEntries)) {
+      if (origEntries[uid] === undefined) createdUids.push(uid);
+    }
+    const snapId = `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    snapshot = {
+      id: snapId,
+      cardKey: getSnapshotCardKey(),
+      createdAt: Date.now(),
+      summary: `接管旧版分组 [${oldTag}] → [${newTag}]（${adopted}条）`,
+      deltas: { [GLOBAL_TAOPI_BOOK]: { existed: true, modified, createdUids } },
+    };
+    await saveRollbackSnapshot(snapshot);
+    await saveWorldbookData(GLOBAL_TAOPI_BOOK, globalData, false);
+    await syncGlobalTaopiBookActivation();
+    await autoEnableWorldbookInHost(GLOBAL_TAOPI_BOOK).catch(() => {});
+    await refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], true).catch(() => {});
+  }
+  return { adopted, snapshot, oldTag, newTag };
+}
+
+function getDefaultTargetBookName(overrideName = '') {
+  if (overrideName && overrideName.trim()) return sanitizeBookName(overrideName);
+  const { name, boundBook } = getCurrentCharInfo();
+  if (boundBook) {
+    const cleanBound = sanitizeBookName(boundBook).replace(/_套皮资料库$/, '').trim();
+    if (cleanBound) return sanitizeBookName(`${cleanBound}${TARGET_BOOK_SUFFIX}`);
+  }
+  if (!name) return '';
+  const cleanChar = sanitizeBookName(name).replace(/角色卡$/, '').trim() || sanitizeBookName(name);
+  return sanitizeBookName(`${cleanChar}${TARGET_BOOK_SUFFIX}`);
+}
+
+let _wbNamesCache = null;
+let _wbNamesCacheTs = 0;
+let _wbNamesInFlight = null;
+const _wbDataCache = new Map();
+const _wbDataInFlight = new Map();
+const WB_CACHE_TTL_MS = 1500;
+
+function invalidateWorldbookCache(bookName = '') {
+  _wbNamesCache = null;
+  _wbNamesCacheTs = 0;
+  if (bookName) _wbDataCache.delete(String(bookName).trim());
+  else _wbDataCache.clear();
+}
+
+async function listWorldbookNames(force = false) {
+  if (!force && _wbNamesInFlight) return (await _wbNamesInFlight).slice();
+  _wbNamesInFlight = (async () => {
+    const res = await _listWorldbookNamesUncached();
+    return Array.isArray(res) ? res.slice() : [];
+  })();
+  try {
+    return (await _wbNamesInFlight).slice();
+  } finally {
+    _wbNamesInFlight = null;
+  }
+}
+
+async function _listWorldbookNamesUncached() {
+  try {
+    const mod = await getWorldInfoModule();
+    if (mod && Array.isArray(mod.world_names)) {
+      return [...mod.world_names];
+    }
+  } catch {}
+  try {
+    const fn = getHelperFn('getWorldbookNames');
+    if (fn) {
+      const arr = fn();
+      if (Array.isArray(arr) && arr.length > 0) return arr;
+    }
+  } catch {}
+  try {
+    const res = await (getTopWin().fetch || fetch)('/api/settings/get', {
+      method: 'POST',
+      headers: getRequestHeaders(),
+      body: JSON.stringify({}),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data?.world_names)) return data.world_names;
+    }
+  } catch {}
+  return [];
+}
+
+async function getActiveSelectedWorldbooks() {
+  try {
+    const mod = await getWorldInfoModule();
+    if (mod && Array.isArray(mod.selected_world_info)) {
+      return [...mod.selected_world_info];
+    }
+  } catch {}
+  const ctx = getSTContext();
+  if (Array.isArray(ctx?.worldInfo?.selected_world_info)) {
+    return [...ctx.worldInfo.selected_world_info];
+  }
+  return [];
+}
+
+function normalizeHelperEntry(e, idx) {
+  const uid = Number.isInteger(Number(e?.uid)) ? Number(e.uid) : idx;
+  const keys = Array.isArray(e?.strategy?.keys)
+    ? e.strategy.keys
+    : (Array.isArray(e?.key) ? e.key : []);
+  const sec = Array.isArray(e?.strategy?.keys_secondary?.keys)
+    ? e.strategy.keys_secondary.keys
+    : (Array.isArray(e?.keysecondary) ? e.keysecondary : []);
+  const isConst = e?.strategy?.type === 'constant' || Boolean(e?.constant);
+  const disable = typeof e?.enabled === 'boolean' ? !e.enabled : Boolean(e?.disable);
+  return {
+    uid,
+    comment: String(e?.name || e?.comment || `条目_${uid}`),
+    key: keys.map(String),
+    keysecondary: sec.map(String),
+    content: String(e?.content || ''),
+    constant: isConst,
+    selective: !isConst,
+    disable,
+    order: Number(e?.position?.order ?? e?.order ?? 100),
+    position: Number.isFinite(Number(e?.position)) ? Number(e.position) : 1,
+    displayIndex: (e?.displayIndex !== null && e?.displayIndex !== undefined && e?.displayIndex !== '' && Number.isFinite(Number(e.displayIndex)))
+      ? Number(e.displayIndex)
+      : idx,
+  };
+}
+
+function sortEntriesInHostOrder(entriesObj) {
+  const toValidNum = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+  return Object.values(entriesObj || {})
+    .filter(Boolean)
+    .sort((a, b) => {
+      const da = toValidNum(a.displayIndex);
+      const db = toValidNum(b.displayIndex);
+      if (da !== null && db !== null && da !== db) return da - db;
+      if (da !== null && db === null) return -1;
+      if (da === null && db !== null) return 1;
+      const oa = toValidNum(a.order) ?? 100;
+      const ob = toValidNum(b.order) ?? 100;
+      if (oa !== ob) return oa - ob;
+      return Number(a.uid) - Number(b.uid);
+    });
+}
+
+function toHelperEntries(entriesMap) {
+  return sortEntriesInHostOrder(entriesMap).map((e) => ({
+    uid: Number(e.uid) || 0,
+    name: String(e.comment || ''),
+    enabled: !e.disable,
+    strategy: {
+      type: e.constant ? 'constant' : 'selective',
+      keys: Array.isArray(e.key) ? e.key : [],
+      keys_secondary: { logic: 'and_any', keys: Array.isArray(e.keysecondary) ? e.keysecondary : [] },
+      scan_depth: 'same_as_global',
+    },
+    position: {
+      type: Number(e.position) === 0 ? 'before_character_definition' : 'after_character_definition',
+      role: 'system',
+      depth: 4,
+      order: Number(e.order) || 100,
+    },
+    content: String(e.content || ''),
+    probability: 100,
+    recursion: { prevent_incoming: true, prevent_outgoing: true, delay_until: null },
+    effect: { sticky: null, cooldown: null, delay: null },
+  }));
+}
+
+function normalizeBookObject(raw) {
+  if (!raw || typeof raw !== 'object') return { entries: {} };
+  if (Array.isArray(raw)) {
+    const map = {};
+    raw.forEach((e, idx) => {
+      const norm = normalizeHelperEntry(e, idx);
+      norm.displayIndex = Number.isFinite(Number(e?.displayIndex)) ? Number(e.displayIndex) : idx;
+      map[String(norm.uid)] = norm;
+    });
+    return { entries: map };
+  }
+  if (raw.entries && typeof raw.entries === 'object' && !Array.isArray(raw.entries)) {
+    return { ...raw, entries: { ...raw.entries } };
+  }
+  if (Array.isArray(raw.entries)) {
+    const map = {};
+    raw.entries.forEach((e, idx) => {
+      const norm = normalizeHelperEntry(e, idx);
+      norm.displayIndex = Number.isFinite(Number(e?.displayIndex)) ? Number(e.displayIndex) : idx;
+      map[String(norm.uid)] = norm;
+    });
+    return { ...raw, entries: map };
+  }
+  return { entries: {} };
+}
+
+async function loadWorldbookData(bookName, force = false) {
+  const name = String(bookName || '').trim();
+  if (!name) return { entries: {} };
+  if (!force && _wbDataInFlight.has(name)) {
+    return await _wbDataInFlight.get(name);
+  }
+  const p = _loadWorldbookDataUncached(name).finally(() => {
+    _wbDataInFlight.delete(name);
+  });
+  _wbDataInFlight.set(name, p);
+  return await p;
+}
+
+async function _loadWorldbookDataUncached(name) {
+
+  try {
+    const mod = await getWorldInfoModule();
+    if (mod && typeof mod.loadWorldInfo === 'function') {
+      const data = await mod.loadWorldInfo(name);
+      if (data && typeof data === 'object') {
+        const norm = normalizeBookObject(data);
+        if (Object.keys(norm.entries).length > 0) return norm;
+      }
+    }
+  } catch {}
+
+  try {
+    const fn = getHelperFn('getWorldbook');
+    if (fn) {
+      const arr = await fn(name);
+      if (Array.isArray(arr)) return normalizeBookObject(arr);
+    }
+  } catch {}
+
+  try {
+    const res = await (getTopWin().fetch || fetch)('/api/worldinfo/get', {
+      method: 'POST',
+      headers: getRequestHeaders(),
+      body: JSON.stringify({ name }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      return normalizeBookObject(data);
+    }
+  } catch {}
+
+  return { entries: {} };
+}
+
+async function saveWorldbookData(bookName, dataObj, isCreateNew = false) {
+  invalidateWorldbookCache(bookName);
+  const name = sanitizeBookName(bookName);
+  if (!name) throw new Error('目标世界书名称为空');
+  const payload = normalizeBookObject(dataObj);
+
+  // 1) 原生扩展模式（world-info.js 可用）
+  try {
+    const mod = await getWorldInfoModule();
+    if (mod && typeof mod.saveWorldInfo === 'function') {
+      if (isCreateNew && typeof mod.createNewWorldInfo === 'function') {
+        await mod.createNewWorldInfo(name, { interactive: false });
+      }
+      await mod.saveWorldInfo(name, payload, true);
+      if (typeof mod.updateWorldInfoList === 'function') {
+        try { await mod.updateWorldInfoList(); } catch {}
+      }
+      return true;
+    }
+  } catch {}
+
+  // 2) 酒馆助手脚本模式（TT 安卓 / 标准酒馆最稳定，直接同步刷新世界书列表）
+  const helperEntries = toHelperEntries(payload.entries);
+  if (isCreateNew) {
+    const createFn = getHelperFn('createWorldbook');
+    if (createFn) {
+      try {
+        await createFn(name, helperEntries);
+        return true;
+      } catch (e) {
+        const names = await listWorldbookNames();
+        if (names.includes(name)) return true;
+        // 失败则继续走下面兜底
+      }
+    }
+  }
+  const replaceFn = getHelperFn('createOrReplaceWorldbook');
+  if (replaceFn) {
+    await replaceFn(name, helperEntries, { render: 'immediate' });
+    return true;
+  }
+
+  // 3) 标准酒馆 REST 接口兜底
+  const res = await (getTopWin().fetch || fetch)('/api/worldinfo/edit', {
+    method: 'POST',
+    headers: getRequestHeaders(),
+    body: JSON.stringify({ name, data: payload }),
+  });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(`保存世界书《${name}》失败 (HTTP ${res.status})${txt ? `：${txt.slice(0, 120)}` : ''}`);
+  }
+  return true;
+}
+
+function buildStandardEntry(uid, op, stdRules = {}) {
+  const keys = Array.isArray(op.key)
+    ? op.key.map((k) => String(k || '').trim()).filter(Boolean)
+    : String(op.key || '').split(/[,，\n]+/).map((k) => k.trim()).filter(Boolean);
+  const sec = Array.isArray(op.keysecondary)
+    ? op.keysecondary.map((k) => String(k || '').trim()).filter(Boolean)
+    : [];
+
+  const isUserEntry = isTaopiUserEntry(op);
+  const forceGreen = (stdRules.enforceGreenLight !== false) && !(isUserEntry && (op.constant !== undefined || op.selective !== undefined));
+  const defaultConst = stdRules.defaultLight === 'blue';
+  const constant = forceGreen ? false : (op.constant !== undefined ? Boolean(op.constant) : defaultConst);
+  const selective = forceGreen ? true : (op.selective !== undefined ? Boolean(op.selective) : !constant);
+  const position = Number.isFinite(Number(op.position))
+    ? Number(op.position)
+    : (Number.isFinite(Number(stdRules.defaultPosition)) ? Number(stdRules.defaultPosition) : 1);
+  const order = Number.isFinite(Number(op.order))
+    ? Number(op.order)
+    : (isUserEntry ? 1999 : (Number.isFinite(Number(stdRules.defaultOrder)) ? Number(stdRules.defaultOrder) : 100));
+
+  return {
+    uid,
+    key: keys.length > 0 ? keys : [String(op.comment || `条目_${uid}`)],
+    keysecondary: sec,
+    comment: String(op.comment || keys[0] || `条目_${uid}`).trim(),
+    content: String(op.content || ''),
+    constant,
+    vectorized: false,
+    selective,
+    selectiveLogic: 0,
+    addMemo: true,
+    order,
+    position,
+    disable: false,
+    ignoreBudget: false,
+    excludeRecursion: true,
+    preventRecursion: true,
+    delayUntilRecursion: false,
+    probability: 100,
+    useProbability: true,
+    depth: 4,
+    group: '',
+    groupOverride: false,
+    groupWeight: 100,
+    scanDepth: null,
+    caseSensitive: null,
+    matchWholeWords: null,
+    useGroupScoring: null,
+    automationId: '',
+    role: null,
+    sticky: 0,
+    cooldown: 0,
+    delay: 0,
+    triggers: [],
+    displayIndex: uid,
+  };
+}
+
+function getNextUid(entriesMap) {
+  const nums = Object.keys(entriesMap || {})
+    .map((k) => Number(k))
+    .filter((n) => Number.isInteger(n) && n >= 0);
+  return nums.length > 0 ? Math.max(...nums) + 1 : 0;
+}
+
+function buildInitialTaopiWorldbookData() {
+  const entries = {};
+  entries['0'] = {
+    ...buildStandardEntry(0, {
+      comment: '元信息_同人套皮资料库',
+      key: ['__trtp_meta_do_not_enable__'],
+      content: '本世界书由「同人套皮」扩展自动创建，此条目默认禁用。',
+    }, { enforceGreenLight: false }),
+    disable: true,
+  };
+  entries['0'].displayIndex = 0;
+  entries['1'] = {
+    ...buildStandardEntry(1, {
+      comment: '套皮角色库_开始标签',
+      key: ['__trtp_skin_library_open__'],
+      content: '<套皮角色库>',
+      constant: true,
+      selective: false,
+      order: 1998,
+      position: 1,
+    }, { enforceGreenLight: false }),
+    constant: true,
+    selective: false,
+    order: 1998,
+    displayIndex: 1,
+    disable: false,
+  };
+  entries['2'] = {
+    ...buildStandardEntry(2, {
+      comment: '套皮角色库_结束标签',
+      key: ['__trtp_skin_library_close__'],
+      content: '</套皮角色库>',
+      constant: true,
+      selective: false,
+      order: 2001,
+      position: 1,
+    }, { enforceGreenLight: false }),
+    constant: true,
+    selective: false,
+    order: 2001,
+    displayIndex: 2,
+    disable: false,
+  };
+  return { entries };
+}
+
+function buildInitialBlankWorldbookData() {
+  const entries = {};
+  entries['0'] = {
+    ...buildStandardEntry(0, {
+      comment: '元信息_世界书说明',
+      key: ['__mkw_blank_meta_do_not_enable__'],
+      content: '本世界书由「幕后工坊」新建，此元信息条目默认禁用，不影响正文注入。',
+    }, { enforceGreenLight: false }),
+    disable: true,
+    constant: false,
+  };
+  entries['0'].displayIndex = 0;
+  return { entries };
+}
+
+async function ensureWorldbookExists(bookName, isTaopi = false) {
+  const clean = sanitizeBookName(bookName);
+  if (!clean) throw new Error('目标世界书名称为空');
+  const existing = await listWorldbookNames();
+  if (existing.includes(clean)) {
+    return { name: clean, created: false };
+  }
+  const useTaopiTemplate = Boolean(isTaopi) || isTaopiWorldbook(clean, null);
+  const initData = useTaopiTemplate ? buildInitialTaopiWorldbookData() : buildInitialBlankWorldbookData();
+  await saveWorldbookData(clean, initData, true);
+  await refreshHostWorldbookUI([clean], false);
+  await autoEnableWorldbookInHost(clean);
+  return { name: clean, created: true, isTaopi: useTaopiTemplate };
+}
+
+async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary = '') {
+  if (!Array.isArray(selectedOps) || selectedOps.length === 0) {
+    throw new Error('没有可应用的改动');
+  }
+
+  const byBook = new Map();
+  for (const op of selectedOps) {
+    const bName = sanitizeBookName(op.book);
+    if (!bName) continue;
+    if (!byBook.has(bName)) byBook.set(bName, []);
+    byBook.get(bName).push(op);
+  }
+
+  const existingBooks = await listWorldbookNames();
+  const snapshotBooks = {};
+  const bookStates = new Map();
+
+  for (const bName of byBook.keys()) {
+    const existed = existingBooks.includes(bName);
+    const data = existed ? await loadWorldbookData(bName) : { entries: {} };
+    snapshotBooks[bName] = {
+      existed,
+      data: JSON.parse(JSON.stringify(data)),
+    };
+    bookStates.set(bName, { existed, data });
+  }
+
+  const stats = { createdBooks: [], created: 0, updated: 0, patched: 0, deleted: 0, patchMisses: [] };
+
+  for (const [bName, ops] of byBook.entries()) {
+    const st = bookStates.get(bName);
+    if (!st.existed) {
+      stats.createdBooks.push(bName);
+      if (Object.keys(st.data.entries).length === 0 && isTaopiWorldbook(bName, null)) {
+        st.data = buildInitialTaopiWorldbookData();
+      }
+    }
+
+    const entries = st.data.entries;
+    for (const op of ops) {
+      if (bName === GLOBAL_TAOPI_BOOK && op && op.action !== 'delete' && isTaopiUserEntry(op)) {
+        op.comment = String(op.comment || 'user_主角').replace(/^\[[^\]]+\]\s*/, '').trim() || 'user_主角';
+      }
+      const action = String(op.action || 'create').toLowerCase();
+      if (action === 'create') {
+        const uid = getNextUid(entries);
+        entries[String(uid)] = buildStandardEntry(uid, op, stdRules);
+        stats.created++;
+      } else if (action === 'update') {
+        const targetUid = resolveTargetUid(entries, op);
+        if (targetUid === null) {
+          const uid = getNextUid(entries);
+          entries[String(uid)] = buildStandardEntry(uid, op, stdRules);
+          stats.created++;
+        } else {
+          const old = entries[String(targetUid)];
+          entries[String(targetUid)] = {
+            ...old,
+            comment: op.comment ? String(op.comment).trim() : old.comment,
+            key: Array.isArray(op.key) && op.key.length > 0 ? op.key : old.key,
+            keysecondary: Array.isArray(op.keysecondary) ? op.keysecondary : old.keysecondary,
+            content: typeof op.content === 'string' ? op.content : old.content,
+            ...(op.constant !== undefined ? { constant: Boolean(op.constant) } : {}),
+            ...(op.selective !== undefined ? { selective: Boolean(op.selective) } : (op.constant !== undefined ? { selective: !Boolean(op.constant) } : {})),
+            ...(Number.isFinite(Number(op.order)) ? { order: Number(op.order) } : {}),
+            ...(Number.isFinite(Number(op.position)) ? { position: Number(op.position) } : {}),
+            ...(op.disable !== undefined ? { disable: Boolean(op.disable) } : {}),
+            ...(Number.isFinite(Number(op.displayIndex)) ? { displayIndex: Number(op.displayIndex) } : {}),
+          };
+          stats.updated++;
+        }
+      } else if (action === 'patch') {
+        const targetUid = resolveTargetUid(entries, op);
+        if (targetUid !== null && entries[String(targetUid)]) {
+          let text = String(entries[String(targetUid)].content || '');
+          let hit = 0;
+          for (const p of (Array.isArray(op.patches) ? op.patches : [])) {
+            const resP = applySingleWorldbookPatch(text, p);
+            if (resP.hit) {
+              text = resP.text;
+              hit++;
+            } else {
+              const findPreview = String(p?.find || '').replace(/\s+/g, ' ').trim().slice(0, 28);
+              stats.patchMisses.push(`${bName}#${targetUid}: 未找到片段「${findPreview || '(空)'}」`);
+            }
+          }
+          if (hit > 0) {
+            entries[String(targetUid)] = { ...entries[String(targetUid)], content: text };
+            stats.patched++;
+          }
+        } else {
+          stats.patchMisses.push(`${bName}: 未找到待补丁条目「${op.comment || op.uid}」`);
+        }
+      } else if (action === 'delete') {
+        const targetUid = resolveTargetUid(entries, op);
+        if (targetUid !== null && entries[String(targetUid)]) {
+          delete entries[String(targetUid)];
+          stats.deleted++;
+        }
+      }
+    }
+  }
+
+  const opsChangedCount = stats.created + stats.updated + stats.patched + stats.deleted;
+  if (opsChangedCount > 0) {
+    for (const [bName, bState] of bookStates.entries()) {
+      if (isTaopiWorldbook(bName, bState.data)) {
+        normalizeTaopiBookLayout(bState.data, sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK);
+      }
+    }
+  }
+
+  const deltas = {};
+  for (const [bName, st] of bookStates.entries()) {
+    const origEntries = snapshotBooks[bName]?.data?.entries || {};
+    const newEntries = st.data?.entries || {};
+    const modified = {};
+    const createdUids = [];
+    for (const [uid, origEntry] of Object.entries(origEntries)) {
+      const curEntry = newEntries[uid];
+      if (!curEntry || JSON.stringify(origEntry) !== JSON.stringify(curEntry)) {
+        modified[uid] = JSON.parse(JSON.stringify(origEntry));
+      }
+    }
+    for (const uid of Object.keys(newEntries)) {
+      if (origEntries[uid] === undefined) {
+        createdUids.push(uid);
+      }
+    }
+    deltas[bName] = { existed: Boolean(snapshotBooks[bName]?.existed), modified, createdUids };
+  }
+
+  const hasAnyDelta = stats.createdBooks.length > 0 || Object.values(deltas).some(
+    (d) => d && (Object.keys(d.modified || {}).length > 0 || (d.createdUids || []).length > 0)
+  );
+  const snapId = `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const snapshot = {
+    id: snapId,
+    cardKey: getSnapshotCardKey(),
+    createdAt: Date.now(),
+    summary: summary || `涉及 ${byBook.size} 本世界书（+${stats.created} / 改${stats.updated + stats.patched} / 删${stats.deleted}）`,
+    deltas,
+  };
+  if (!hasAnyDelta) {
+    return { snapId: null, snapshot, stats, skipped: true };
+  }
+  await saveRollbackSnapshot(snapshot);
+
+  const touched = [];
+  for (const [bName, st] of bookStates.entries()) {
+    await saveWorldbookData(bName, st.data, !st.existed);
+    touched.push(bName);
+  }
+  await refreshHostWorldbookUI(touched, true);
+  for (const newBook of stats.createdBooks) {
+    await autoEnableWorldbookInHost(newBook);
+  }
+
+  return { snapId, snapshot, stats };
+}
+
+async function restoreBooksFromPlainMap(booksDataMap) {
+  const restored = [];
+  for (const [bName, data] of Object.entries(booksDataMap || {})) {
+    if (data && typeof data === 'object') {
+      await saveWorldbookData(bName, data, false);
+      restored.push(bName);
+    }
+  }
+  if (restored.length > 0) {
+    await refreshHostWorldbookUI(restored, true);
+  }
+  return restored;
+}
+
+async function rollbackSnapshot(snapshot) {
+  if (!snapshot || ((!snapshot.deltas || typeof snapshot.deltas !== 'object') && (!snapshot.books || typeof snapshot.books !== 'object'))) {
+    throw new Error('快照数据无效，无法回滚');
+  }
+  const restored = [];
+  if (snapshot.deltas && typeof snapshot.deltas === 'object') {
+    for (const [bName, delta] of Object.entries(snapshot.deltas)) {
+      if (!delta) continue;
+      const curData = await loadWorldbookData(bName);
+      curData.entries = curData.entries && typeof curData.entries === 'object' ? curData.entries : {};
+      for (const uid of (delta.createdUids || [])) {
+        delete curData.entries[String(uid)];
+      }
+      for (const [uid, origEntry] of Object.entries(delta.modified || {})) {
+        curData.entries[String(uid)] = JSON.parse(JSON.stringify(origEntry));
+      }
+      await saveWorldbookData(bName, curData, false);
+      restored.push(bName);
+    }
+  } else {
+    for (const [bName, info] of Object.entries(snapshot.books)) {
+      if (info && info.data) {
+        await saveWorldbookData(bName, info.data, false);
+        restored.push(bName);
+      }
+    }
+  }
+  await refreshHostWorldbookUI(restored, true);
+  return restored;
+}
+
+
+/**
+ * 将新建的世界书自动勾选/绑定到酒馆（优先绑定为当前角色卡的额外世界书，兜底勾选酒馆全局世界书列表）
+ */
+async function autoEnableWorldbookInHost(bookName) {
+  const clean = sanitizeBookName(bookName);
+  if (!clean) return false;
+
+  // 0) 通用套皮资料库：优先通过酒馆助手官方 API rebindGlobalWorldbooks 全局启用（切卡永久生效，不污染单卡附加列表）
+  if (clean === GLOBAL_TAOPI_BOOK) {
+    try {
+      const getGlobalFn = getHelperFn('getGlobalWorldbookNames');
+      const rebindGlobalFn = getHelperFn('rebindGlobalWorldbooks');
+      if (getGlobalFn && rebindGlobalFn) {
+        const curGlobal = getGlobalFn();
+        if (Array.isArray(curGlobal)) {
+          if (!curGlobal.includes(clean)) {
+            await rebindGlobalFn([...curGlobal, clean]);
+          }
+          return true;
+        }
+      }
+    } catch {}
+  }
+
+  // 1) 单卡专属世界书（或无全局 API 时的兜底）：优先通过酒馆助手 API 绑定到当前角色卡的额外世界书（切卡自动跟随）
+  try {
+    const getFn = getHelperFn('getCharWorldbookNames');
+    const rebindFn = getHelperFn('rebindCharWorldbooks');
+    if (getFn && rebindFn) {
+      const cur = getFn('current');
+      if (cur && typeof cur === 'object') {
+        const primary = cur.primary || null;
+        const additional = Array.isArray(cur.additional) ? [...cur.additional] : [];
+        if (primary !== clean && !additional.includes(clean)) {
+          additional.push(clean);
+          await rebindFn('current', { primary, additional });
+          return true;
+        }
+        return true;
+      }
+    }
+  } catch {}
+
+  // 2) 兜底：通过酒馆全局世界书选择框 #world_info 自动勾选
+  try {
+    const topWin = getTopWin();
+    const topDoc = topWin.document;
+    const sel = topDoc.getElementById('world_info');
+    if (sel && sel.tagName === 'SELECT') {
+      const opt = Array.from(sel.options).find((o) => sanitizeBookName(o.textContent || o.value) === clean);
+      if (opt && !opt.selected) {
+        opt.selected = true;
+        const jq = topWin.jQuery || topWin.$;
+        if (jq) {
+          try { jq(sel).trigger('change'); return true; } catch {}
+        }
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }
+    }
+  } catch {}
+
+  return false;
+}
+
+async function refreshHostWorldbookUI(affectedBookNames = [], forceReloadOpenEditor = false) {
+  const topWin = getTopWin();
+  const topDoc = topWin.document;
+  const affectedSet = new Set((affectedBookNames || []).map((n) => sanitizeBookName(n)).filter(Boolean));
+
+  // 1) 原生 world-info.js 模块列表与编辑器刷新
+  try {
+    const mod = await getWorldInfoModule();
+    if (mod) {
+      if (typeof mod.updateWorldInfoList === 'function') {
+        try { await mod.updateWorldInfoList(); } catch {}
+      }
+      if (typeof mod.reloadEditor === 'function') {
+        for (const bName of affectedSet) {
+          try { await mod.reloadEditor(bName); } catch {}
+        }
+      }
+    }
+  } catch {}
+
+  // 1.5) 同步刷新提示词模板（ST-Prompt-Template / EjsTemplate）预加载世界书缓存
+  try {
+    if (topWin?.EjsTemplate && typeof topWin.EjsTemplate.refreshWorldInfo === 'function') {
+      await topWin.EjsTemplate.refreshWorldInfo().catch(() => {});
+    }
+  } catch {}
+
+  // 2) 触发酒馆事件总线通知（如有）
+  try {
+    const ctx = getSTContext();
+    const evtName = ctx?.event_types?.WORLDINFO_UPDATED || 'worldinfo_updated';
+    if (ctx?.eventSource?.emit) {
+      if (affectedSet.size > 0) {
+        for (const bName of affectedSet) {
+          try { ctx.eventSource.emit(evtName, bName); } catch {}
+        }
+      } else if (forceReloadOpenEditor) {
+        try { ctx.eventSource.emit(evtName); } catch {}
+      }
+    }
+  } catch {}
+
+  // 3) 强制重载当前打开的世界书编辑器（模拟“切走再切回”解决酒馆/TT安卓界面缓存不刷新问题）
+  try {
+    const sel = topDoc.getElementById('world_editor_select');
+    if (sel && sel.tagName === 'SELECT') {
+      const curVal = sel.value;
+      const curOpt = sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+      const curName = sanitizeBookName(curOpt?.textContent || curVal || '');
+      const shouldReload = Boolean(
+        curVal !== ''
+        && (forceReloadOpenEditor || affectedSet.size === 0 || affectedSet.has(curName) || affectedSet.has(sanitizeBookName(curVal)))
+      );
+      if (shouldReload) {
+        const jq = topWin.jQuery || topWin.$;
+        const fireChange = () => {
+          if (jq) {
+            try { jq(sel).trigger('change'); return; } catch {}
+          }
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        let tempVal = '';
+        if (sel.querySelector('option[value=""]')) {
+          tempVal = '';
+        } else if (sel.options.length > 1) {
+          const other = Array.from(sel.options).find((o) => o.value !== curVal);
+          tempVal = other ? other.value : '';
+        }
+        if (tempVal !== curVal) {
+          sel.value = tempVal;
+          fireChange();
+          await new Promise((r) => setTimeout(r, 40));
+          sel.value = curVal;
+          fireChange();
+        } else {
+          fireChange();
+        }
+      }
+    }
+  } catch {}
+}
+
+function normalizeForLooseMatch(str) {
+  const punctMap = {
+    '：': ':', '，': ',', '（': '(', '）': ')', '【': '[', '】': ']',
+    '“': '"', '”': '"', '「': '"', '」': '"', '『': '"', '』': '"',
+    '‘': "'", '’': "'", '；': ';', '！': '!', '。': '.', '、': ',',
+    '？': '?', '—': '-', '–': '-', '－': '-', '　': ' ',
+  };
+  let norm = '';
+  const mapIdx = [];
+  for (let i = 0; i < str.length; i++) {
+    let ch = str[i];
+    if (ch === '\r') continue;
+    if (punctMap[ch]) ch = punctMap[ch];
+    if (/\s/.test(ch)) continue;
+    norm += ch;
+    mapIdx.push(i);
+  }
+  return { norm, mapIdx };
+}
+
+function findUniqueLooseSpan(normText, needle) {
+  const { norm: hNorm, mapIdx } = normalizeForLooseMatch(normText);
+  const { norm: nNorm } = normalizeForLooseMatch(needle);
+  if (!nNorm || nNorm.length < 4) return null;
+  const first = hNorm.indexOf(nNorm);
+  if (first < 0) return null;
+  if (hNorm.indexOf(nNorm, first + 1) >= 0) return null; // 不唯一，拒绝误替换
+  const start = mapIdx[first];
+  const lastNormIdx = first + nNorm.length - 1;
+  const end = (mapIdx[lastNormIdx] ?? start) + 1;
+  return { start, end };
+}
+
+function applySingleWorldbookPatch(origText, p) {
+  const text = String(origText || '');
+  // 直接追加/前置语法：{ "append": "..." } / { "prepend": "..." }
+  if (typeof p?.append === 'string' && p.append.trim()) {
+    const sep = text.endsWith('\n') || !text ? '' : '\n';
+    return { hit: true, text: `${text}${sep}${p.append}` };
+  }
+  if (typeof p?.prepend === 'string' && p.prepend.trim()) {
+    const sep = p.prepend.endsWith('\n') || !text ? '' : '\n';
+    return { hit: true, text: `${p.prepend}${sep}${text}` };
+  }
+  let findStr = String(p?.find || '');
+  let repStr = String(p?.replace ?? '');
+  if (!findStr) return { hit: false, text };
+  if (findStr === '$END$') {
+    const sep = text.endsWith('\n') || !text ? '' : '\n';
+    return { hit: true, text: `${text}${sep}${repStr}` };
+  }
+  if (findStr === '$START$') {
+    const sep = repStr.endsWith('\n') || !text ? '' : '\n';
+    return { hit: true, text: `${repStr}${sep}${text}` };
+  }
+
+  // 清理 AI 误带入的提示词包装头（[uid:xxx] 标题:...）或分隔线 ---
+  const headerRe = /^\[uid:\d+\]\s*标题:[^\n]*\r?\n/;
+  if (headerRe.test(findStr)) {
+    const stripped = findStr.replace(headerRe, '');
+    if (stripped.trim()) {
+      findStr = stripped;
+      repStr = repStr.replace(headerRe, '');
+    }
+  }
+  const trailSepRe = /\r?\n---\s*$/;
+  if (trailSepRe.test(findStr)) {
+    findStr = findStr.replace(trailSepRe, '');
+    repStr = repStr.replace(trailSepRe, '');
+  }
+
+  // 第 1 级：严格字面匹配
+  if (text.includes(findStr)) {
+    return { hit: true, text: text.replace(findStr, () => repStr) };
+  }
+
+  // 第 2 级：统一 \r\n -> \n 后精确匹配
+  const normText = text.replace(/\r\n/g, '\n');
+  const normFind = findStr.replace(/\r\n/g, '\n');
+  const normRep = repStr.replace(/\r\n/g, '\n');
+  if (normFind && normText.includes(normFind)) {
+    return { hit: true, text: normText.replace(normFind, () => normRep) };
+  }
+
+  // 第 3 级：忽略行尾多余空格与连续空白差异的唯一正则匹配
+  const trimmedFind = normFind.trim();
+  if (trimmedFind.length >= 4) {
+    try {
+      const escaped = trimmedFind
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        .replace(/[ \t]*\n[ \t]*/g, '[ \t]*\r?\n[ \t]*')
+        .replace(/[ \t]{2,}/g, '[ \t]+');
+      const matches = normText.match(new RegExp(escaped, 'g'));
+      if (matches && matches.length === 1) {
+        return { hit: true, text: normText.replace(new RegExp(escaped), () => normRep) };
+      }
+    } catch {}
+  }
+
+  // 第 4 级：全角/半角标点与空白归一化唯一匹配
+  const looseSpan = findUniqueLooseSpan(normText, trimmedFind);
+  if (looseSpan) {
+    return { hit: true, text: `${normText.slice(0, looseSpan.start)}${normRep}${normText.slice(looseSpan.end)}` };
+  }
+
+  // 第 7 级：无损中插意图单侧锚定（replace = 前缀行 + 纯新增块 + 后缀行，原文零删改）
+  const fRawLines = normFind.split('\n');
+  const rRawLines = normRep.split('\n');
+  if (fRawLines.length >= 2 && rRawLines.length > fRawLines.length) {
+    let prefixCnt = 0;
+    while (
+      prefixCnt < fRawLines.length
+      && normalizeForLooseMatch(fRawLines[prefixCnt]).norm === normalizeForLooseMatch(rRawLines[prefixCnt]).norm
+    ) {
+      prefixCnt++;
+    }
+    let suffixCnt = 0;
+    while (
+      suffixCnt < (fRawLines.length - prefixCnt)
+      && normalizeForLooseMatch(fRawLines[fRawLines.length - 1 - suffixCnt]).norm
+        === normalizeForLooseMatch(rRawLines[rRawLines.length - 1 - suffixCnt]).norm
+    ) {
+      suffixCnt++;
+    }
+    if (prefixCnt > 0 && suffixCnt > 0 && prefixCnt + suffixCnt === fRawLines.length) {
+      const insertedBlock = rRawLines.slice(prefixCnt, rRawLines.length - suffixCnt).join('\n');
+      if (insertedBlock.trim()) {
+        const beforeAnchor = fRawLines[prefixCnt - 1].trim();
+        const afterAnchor = fRawLines[prefixCnt].trim();
+
+        const insertAfterSpanLine = (sp) => {
+          const nextNl = normText.indexOf('\n', sp.end);
+          const cutPos = nextNl >= 0 ? nextNl : normText.length;
+          return `${normText.slice(0, cutPos)}\n${insertedBlock}${normText.slice(cutPos)}`;
+        };
+        const insertBeforeSpanLine = (sp) => {
+          const prevNl = normText.lastIndexOf('\n', sp.start);
+          const cutPos = prevNl >= 0 ? prevNl + 1 : 0;
+          return `${normText.slice(0, cutPos)}${insertedBlock}\n${normText.slice(cutPos)}`;
+        };
+
+        // 7a) 前锚整行唯一命中 -> 插在该行末尾
+        const spBefore = findUniqueLooseSpan(normText, beforeAnchor);
+        if (spBefore) return { hit: true, text: insertAfterSpanLine(spBefore) };
+
+        // 7b) 后锚整行唯一命中 -> 插在该行之前
+        const spAfter = findUniqueLooseSpan(normText, afterAnchor);
+        if (spAfter) return { hit: true, text: insertBeforeSpanLine(spAfter) };
+
+        // 7c) 后锚字段标题前缀（如 "与{{user}}的关系:"）唯一命中 -> 插在该行之前
+        const keyMatch = afterAnchor.match(/^([^:：\n]{3,24}[:：])/);
+        if (keyMatch && keyMatch[1]) {
+          const spKey = findUniqueLooseSpan(normText, keyMatch[1]);
+          if (spKey) return { hit: true, text: insertBeforeSpanLine(spKey) };
+        }
+
+        // 7d) 前锚部分片段（首/尾 16 字）唯一命中 -> 插在该行末尾
+        if (beforeAnchor.length >= 16) {
+          const spPart1 = findUniqueLooseSpan(normText, beforeAnchor.slice(0, 16));
+          if (spPart1) return { hit: true, text: insertAfterSpanLine(spPart1) };
+          const spPart2 = findUniqueLooseSpan(normText, beforeAnchor.slice(-16));
+          if (spPart2) return { hit: true, text: insertAfterSpanLine(spPart2) };
+        }
+      }
+    }
+  }
+
+  // 第 5 级：多行 find 首尾行唯一锚定（容忍中间某行 1~2 字抄写漂移）
+  const findLines = trimmedFind.split('\n').map((l) => l.trim()).filter((l) => l.length >= 4);
+  if (findLines.length >= 2) {
+    const firstSpan = findUniqueLooseSpan(normText, findLines[0]);
+    const lastSpan = findUniqueLooseSpan(normText, findLines[findLines.length - 1]);
+    if (firstSpan && lastSpan && lastSpan.end > firstSpan.start) {
+      const spanLen = lastSpan.end - firstSpan.start;
+      if (spanLen >= trimmedFind.length * 0.45 && spanLen <= trimmedFind.length * 2.2) {
+        return { hit: true, text: `${normText.slice(0, firstSpan.start)}${normRep}${normText.slice(lastSpan.end)}` };
+      }
+    }
+  }
+
+  // 第 6 级：无损末尾追加意图识别（replace 以 find 开头，仅追加新增内容，绝不删改原文）
+  if (normRep.startsWith(normFind) && normRep.length > normFind.length) {
+    const added = normRep.slice(normFind.length);
+    const candidates = [];
+    if (findLines.length > 0) {
+      candidates.push(findLines[findLines.length - 1]);
+      if (findLines.length >= 2) candidates.push(findLines[findLines.length - 2]);
+    }
+    if (trimmedFind.length >= 10) {
+      candidates.push(trimmedFind.slice(-24));
+      candidates.push(trimmedFind.slice(0, 24));
+    }
+    for (const anchor of candidates) {
+      const sp = findUniqueLooseSpan(normText, anchor);
+      if (sp) {
+        // 若锚点靠近条目末尾（距末尾 260 字内），直接无损追加到条目末尾，防止插在半句话中间
+        const tailDist = normText.length - sp.end;
+        if (tailDist <= 260) {
+          const sep = normText.endsWith('\n') || added.startsWith('\n') ? '' : '\n';
+          return { hit: true, text: `${normText}${sep}${added}` };
+        }
+        return { hit: true, text: `${normText.slice(0, sp.end)}${added}${normText.slice(sp.end)}` };
+      }
+    }
+  }
+
+  return { hit: false, text };
+}
+
+// 公共 7 级容错局部文本补丁引擎（供世界书、角色卡本体字段、主预设条目与文件篮附件共享）
+function applyTolerantTextPatch(origText, p) {
+  const res = applySingleWorldbookPatch(origText, p);
+  if (res && !res.hit && !res.missReason) {
+    const f = String(p?.find || '').trim();
+    if (f) res.missReason = `未找到片段「${f.slice(0, 36)}」`;
+  }
+  return res;
+}
+
+function resolveTargetUid(entries, op) {
+  if (op.uid !== null && op.uid !== undefined && op.uid !== '' && entries[String(op.uid)]) {
+    return Number(op.uid);
+  }
+  const wantName = String(op.comment || '').trim().toLowerCase();
+  if (!wantName) return null;
+  for (const [k, e] of Object.entries(entries || {})) {
+    if (!e) continue;
+    if (String(e.comment || '').trim().toLowerCase() === wantName) return Number(k);
+  }
+  return null;
+}

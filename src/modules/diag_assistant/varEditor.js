@@ -1,0 +1,595 @@
+// ===== src/modules/diag_assistant/varEditor.js =====
+// 实时变量编辑器（手机端自适应双行布局 + 去除()计数 + 材料显示x数量 + 弹窗二次确认删除 + 局部更新不跳顶）
+const MKW_VarEditor = (function () {
+  const DEMO_VARS = {
+    觉醒者: {
+      当前世界: '杀场',
+      头部: { 姓名: '林千尺', 等级: 20, 阶位: '一阶', 属性软上限: 25, 传说度: 42 },
+      属性: {
+        基础: { STR: 8, AGI: 22, CON: 10, PER: 15 },
+        加成: { STR: 23, AGI: 40, CON: 20, PER: 38 }
+      },
+      衍生属性: { HP_当前: 450, HP_最大: 450, MP_当前: 530, MP_最大: 530, 耐力_当前: 300, 耐力_最大: 300, 移动距离: 62 },
+      背包: {
+        强效治疗药剂: { 描述: '恢复60HP', 数量: 8 },
+        冥想熏香: { 描述: '恢复100MP', 数量: 5 }
+      }
+    },
+    世界背景: { 世界紧张度: 18 }
+  };
+
+  let committed = {};
+  let draft = {};
+  let snapshots = [];
+  let activeRoot = '';
+  let searchQuery = '';
+  let rulesAnalyzed = true;
+  let expandedPaths = new Set();
+  let lockedPaths = new Set();
+  let isDemoMode = false;
+  let usesStatDataWrapper = false;
+  let loadedFloor = -1;
+  let hiddenMetaKeys = {};
+  let cardProfile = { isVariableCard: false, kind: "text_card", reason: "" };
+
+  function safeClone(v) {
+    if (v === null || v === undefined || typeof v !== 'object') return v;
+    try { return structuredClone(v); } catch {}
+    try { return JSON.parse(JSON.stringify(v)); } catch {}
+    return Array.isArray(v) ? v.slice() : { ...v };
+  }
+
+  function isHiddenMetaKey(k) {
+    const str = String(k || '');
+    return str === '$meta' || str.startsWith('$') || str.startsWith('__');
+  }
+
+  function isObj(v) {
+    return v !== null && typeof v === 'object' && !Array.isArray(v);
+  }
+
+  function loadFromBridge() {
+    cardProfile = typeof MKW_VariableBridge !== 'undefined' && typeof MKW_VariableBridge.detectCardVariableProfile === 'function'
+      ? MKW_VariableBridge.detectCardVariableProfile()
+      : { isVariableCard: false, kind: 'text_card', reason: '' };
+
+    if (!cardProfile.isVariableCard) {
+      committed = {};
+      draft = {};
+      hiddenMetaKeys = {};
+      usesStatDataWrapper = false;
+      loadedFloor = -1;
+      isDemoMode = false;
+      activeRoot = '';
+      return;
+    }
+
+    // v1.8.15 仅对命中的单一变量源做按需克隆，避免5+3次冗余深拷贝
+    const raw = typeof MKW_VariableBridge !== 'undefined'
+      ? (typeof MKW_VariableBridge.peekVariables === 'function'
+          ? MKW_VariableBridge.peekVariables(-1)
+          : MKW_VariableBridge.readVariables(-1))
+      : { chatVars: {}, helperVars: {}, messageVars: {}, floor: -1 };
+
+    loadedFloor = typeof raw.floor === 'number' ? raw.floor : -1;
+    const pickStat = (o) => (isObj(o) && isObj(o.stat_data) && Object.keys(o.stat_data).length > 0 ? o.stat_data : null);
+    const statFromMsg = pickStat(raw.messageVars);
+    const statFromHelper = pickStat(raw.helperVars);
+    const statFromChat = pickStat(raw.chatVars);
+    const statObj = statFromMsg || statFromHelper || statFromChat;
+
+    usesStatDataWrapper = Boolean(statObj);
+    const chosenRef = statObj
+      || (isObj(raw.messageVars) && Object.keys(raw.messageVars).length > 0
+          ? raw.messageVars
+          : (isObj(raw.helperVars) && Object.keys(raw.helperVars).length > 0
+              ? raw.helperVars
+              : (isObj(raw.chatVars) && Object.keys(raw.chatVars).length > 0 ? raw.chatVars : {})));
+
+    // 过滤纯技术元数据键($meta / __开头)，界面不干扰但写回时原样保留
+    const visibleSource = {};
+    hiddenMetaKeys = {};
+    for (const [k, v] of Object.entries(chosenRef)) {
+      if (isHiddenMetaKey(k)) hiddenMetaKeys[k] = safeClone(v);
+      else visibleSource[k] = v;
+    }
+
+    committed = safeClone(visibleSource);
+    draft = safeClone(visibleSource);
+    isDemoMode = false;
+    const roots = Object.keys(draft);
+    if (!roots.includes(activeRoot)) activeRoot = roots[0] || '';
+    if (activeRoot) expandedPaths.add(activeRoot);
+  }
+
+  function getAt(obj, path) {
+    let cur = obj;
+    for (const k of path) {
+      if (!isObj(cur) || !(k in cur)) return undefined;
+      cur = cur[k];
+    }
+    return cur;
+  }
+
+  function setAt(obj, path, val) {
+    if (!path.length) return;
+    let cur = obj;
+    for (let i = 0; i < path.length - 1; i++) {
+      if (!isObj(cur[path[i]])) cur[path[i]] = {};
+      cur = cur[path[i]];
+    }
+    cur[path[path.length - 1]] = val;
+  }
+
+  function delAt(obj, path) {
+    if (!path.length) return;
+    const parent = getAt(obj, path.slice(0, -1));
+    if (isObj(parent)) delete parent[path[path.length - 1]];
+  }
+
+  function findLockOwner(path) {
+    for (let i = 1; i <= path.length; i++) {
+      const p = path.slice(0, i).join('.');
+      if (lockedPaths.has(p)) return p;
+    }
+    return '';
+  }
+
+  // 若是道具/材料对象（含 数量 / count / amount 数值），返回 xN 标签
+  function getItemCountBadge(obj) {
+    if (!isObj(obj)) return '';
+    for (const k of ['数量', 'count', 'amount', 'qty']) {
+      if (typeof obj[k] === 'number') return `×${obj[k]}`;
+    }
+    return '';
+  }
+
+  function computeDiffs() {
+    const diffs = new Map();
+    function walk(c, d, path) {
+      const keys = new Set([...(isObj(c) ? Object.keys(c) : []), ...(isObj(d) ? Object.keys(d) : [])]);
+      for (const k of keys) {
+        const np = [...path, k];
+        const ks = np.join('.');
+        const inC = isObj(c) && k in c;
+        const inD = isObj(d) && k in d;
+        if (!inC && inD) diffs.set(ks, 'added');
+        else if (inC && !inD) diffs.set(ks, 'deleted');
+        else if (isObj(c[k]) && isObj(d[k])) walk(c[k], d[k], np);
+        else if (c[k] !== d[k]) diffs.set(ks, 'modified');
+      }
+    }
+    walk(committed, draft, []);
+    return diffs;
+  }
+
+  function inferFieldRule(path, val) {
+    if (!rulesAnalyzed) return null;
+    const key = path[path.length - 1];
+    const pathStr = path.join('.');
+    if (key === '当前世界') return { kind: 'select', options: ['杀场', '现实'] };
+    if (key === '阶位' || key === '当前杀场最低位阶') return { kind: 'select', options: ['一阶', '二阶', '三阶', '四阶', '五阶'] };
+    if (key === '品质' || key === '稀有度') return { kind: 'select', options: ['白色', '绿色', '蓝色', '紫色', '金色', '银色'] };
+    if (key === '生命状态') return { kind: 'select', options: ['健康', '轻伤', '重伤', '濒死'] };
+    if (typeof val === 'number') {
+      const parent = getAt(draft, path.slice(0, -1));
+      if (key === 'HP_当前' && isObj(parent) && typeof parent.HP_最大 === 'number') return { kind: 'range', min: 0, max: Math.max(1, parent.HP_最大), step: 1 };
+      if (key === 'MP_当前' && isObj(parent) && typeof parent.MP_最大 === 'number') return { kind: 'range', min: 0, max: Math.max(1, parent.MP_最大), step: 1 };
+      if (key === '耐力_当前' && isObj(parent) && typeof parent.耐力_最大 === 'number') return { kind: 'range', min: 0, max: Math.max(1, parent.耐力_最大), step: 1 };
+      if (pathStr.includes('基础.')) return { kind: 'range', min: 0, max: Number(draft?.觉醒者?.头部?.属性软上限 || 50), step: 1 };
+      if (key.includes('紧张度') || key.includes('好感')) return { kind: 'range', min: 0, max: 100, step: 1 };
+    }
+    return null;
+  }
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function mount(rootEl, notify) {
+    if (Object.keys(committed).length === 0 && !isDemoMode) {
+      loadFromBridge();
+    }
+
+    function updateFooterStatus() {
+      const diffs = computeDiffs();
+      const diffCount = diffs.size;
+      const statusEl = rootEl.querySelector('#mkw_ve_status');
+      const restoreBtn = rootEl.querySelector('#mkw_ve_restore');
+      const applyBtn = rootEl.querySelector('#mkw_ve_apply');
+      if (statusEl) {
+        statusEl.textContent = `${diffCount > 0 ? `待应用：${diffCount}处` : (isDemoMode ? '演示数据' : '已同步')} · 快照${snapshots.length}`;
+      }
+      if (restoreBtn) restoreBtn.disabled = diffCount === 0 && snapshots.length === 0;
+      if (applyBtn) applyBtn.disabled = diffCount === 0;
+      return diffs;
+    }
+
+    function renderBodyOnly() {
+      const bodyEl = rootEl.querySelector('#mkw_ve_body');
+      if (!bodyEl) return renderFull();
+      const prevScroll = bodyEl.scrollTop;
+      const diffs = updateFooterStatus();
+      bodyEl.innerHTML = '';
+      if (activeRoot === '__MOD__') {
+        renderModifier(bodyEl);
+      } else {
+        renderTreeBranch(bodyEl, draft[activeRoot], [activeRoot], diffs);
+      }
+      bodyEl.scrollTop = prevScroll;
+    }
+
+    function renderFull() {
+      const roots = Object.keys(draft);
+      const diffs = computeDiffs();
+
+      if (roots.length === 0) {
+        const isTextCard = !cardProfile.isVariableCard;
+        rootEl.innerHTML = `
+          <div class="mkw-diag-empty">
+            <div style="font-size:14px;font-weight:700;margin-bottom:6px;">${isTextCard ? '📄 当前为纯文字卡（非变量卡）' : '🎲 当前变量卡暂未检测到变量'}</div>
+            <div class="mkw-muted-line" style="margin-bottom:12px;">${isTextCard ? '未在卡内脚本、局部正则、字段或聊天中检测到 stat_data / MVU 变量系统；已自动屏蔽预设杂项变量并跳过自动诊断请求。' : '当前变量卡暂未初始化变量数据，可点击重新读取或载入演示数据。'}</div>
+            <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+              <button type="button" class="mkw-btn mkw-btn-primary" id="mkw_ve_reload">🔄 重新读取当前聊天变量</button>
+              <button type="button" class="mkw-btn" id="mkw_ve_load_demo">🧪 载入演示状态栏 (林千尺)</button>
+            </div>
+          </div>
+        `;
+        rootEl.querySelector('#mkw_ve_reload')?.addEventListener('click', () => { loadFromBridge(); renderFull(); notify?.('已重新读取当前聊天变量'); });
+        rootEl.querySelector('#mkw_ve_load_demo')?.addEventListener('click', () => {
+          committed = safeClone(DEMO_VARS);
+          draft = safeClone(DEMO_VARS);
+          isDemoMode = true;
+          activeRoot = '觉醒者';
+          expandedPaths = new Set(['觉醒者', '觉醒者.属性', '觉醒者.属性.基础', '觉醒者.衍生属性']);
+          renderFull();
+          notify?.('已载入演示状态栏变量');
+        });
+        return;
+      }
+
+      if (!roots.includes(activeRoot) && activeRoot !== '__MOD__') activeRoot = roots[0];
+
+      const tabsHtml = [...roots, '__MOD__'].map((r) => {
+        const isMod = r === '__MOD__';
+        const on = activeRoot === r;
+        const hasDiff = !isMod && Array.from(diffs.keys()).some((k) => k === r || k.startsWith(r + '.'));
+        return `<button type="button" class="mkw-ve-tab ${on ? 'is-active' : ''}" data-veroot="${esc(r)}">${isMod ? '🎛️ 修改器' : esc(r)}${hasDiff ? ' <span class="mkw-dot-warn"></span>' : ''}</button>`;
+      }).join('');
+
+      rootEl.innerHTML = `
+        <div class="mkw-ve-wrap">
+          <div class="mkw-ve-toolbar">
+            <input type="text" id="mkw_ve_search" class="mkw-input" placeholder="🔍 搜索变量名或值..." value="${esc(searchQuery)}" />
+            <button type="button" id="mkw_ve_refresh" class="mkw-btn" title="从聊天重新读取">🔄 刷新</button>
+          </div>
+          <div class="mkw-ve-tabs">${tabsHtml}</div>
+          <div class="mkw-ve-body" id="mkw_ve_body"></div>
+          <div class="mkw-ve-footer">
+            <span id="mkw_ve_status" class="mkw-muted-xs"></span>
+            <div style="display:flex;gap:8px;flex-shrink:0;">
+              <button type="button" id="mkw_ve_restore" class="mkw-btn">还原</button>
+              <button type="button" id="mkw_ve_apply" class="mkw-btn mkw-btn-primary">应用</button>
+            </div>
+          </div>
+          <div id="mkw_ve_text_modal" class="mkw-ve-modal" style="display:none;">
+            <div class="mkw-ve-modal-card">
+              <div id="mkw_ve_modal_title" style="font-weight:700;font-size:13px;margin-bottom:6px;">编辑文本</div>
+              <textarea id="mkw_ve_modal_ta" class="mkw-input" rows="4" style="width:100%;box-sizing:border-box;"></textarea>
+              <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
+                <button type="button" class="mkw-btn" id="mkw_ve_modal_cancel">取消</button>
+                <button type="button" class="mkw-btn mkw-btn-primary" id="mkw_ve_modal_ok">确定</button>
+              </div>
+            </div>
+          </div>
+          <div id="mkw_ve_del_modal" class="mkw-ve-modal" style="display:none;">
+            <div class="mkw-ve-modal-card">
+              <div style="font-weight:700;font-size:14px;margin-bottom:6px;">🗑️ 确认删除变量</div>
+              <div id="mkw_ve_del_msg" class="mkw-muted-line" style="margin-bottom:12px;"></div>
+              <div style="display:flex;justify-content:flex-end;gap:8px;">
+                <button type="button" class="mkw-btn" id="mkw_ve_del_cancel">取消</button>
+                <button type="button" class="mkw-btn mkw-btn-danger" id="mkw_ve_del_ok">确认删除</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      renderBodyOnly();
+
+      rootEl.querySelector('#mkw_ve_search')?.addEventListener('input', (e) => {
+        searchQuery = e.target.value;
+        renderBodyOnly();
+      });
+
+      rootEl.querySelector('#mkw_ve_refresh')?.addEventListener('click', () => {
+        loadFromBridge();
+        renderFull();
+        notify?.('已从当前聊天刷新变量');
+      });
+      rootEl.querySelectorAll('.mkw-ve-tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeRoot = btn.dataset.veroot;
+          rootEl.querySelectorAll('.mkw-ve-tab').forEach((b) => b.classList.toggle('is-active', b === btn));
+          renderBodyOnly();
+        });
+      });
+      rootEl.querySelector('#mkw_ve_restore')?.addEventListener('click', () => {
+        try {
+          if (computeDiffs().size > 0) {
+            draft = safeClone(committed);
+            notify?.('↩️ 已还原未应用的草稿修改');
+            renderBodyOnly();
+            return;
+          }
+          if (snapshots.length > 0) {
+            const prev = snapshots.pop();
+            if (!isDemoMode && prev.bridgeSnapId && typeof MKW_VariableBridge !== 'undefined') {
+              MKW_VariableBridge.rollback(prev.bridgeSnapId);
+              try {
+                if (typeof MKW_AutoDiag !== 'undefined' && typeof MKW_AutoDiag.safeRefreshFloor === 'function') {
+                  MKW_AutoDiag.safeRefreshFloor(prev.floor ?? loadedFloor, { save: true, onlyIfNotOpen: false });
+                }
+              } catch {}
+            }
+            committed = safeClone(prev.data);
+            draft = safeClone(prev.data);
+            notify?.('⏪ 已回滚快照并保存');
+            renderBodyOnly();
+          }
+        } catch (err) {
+          notify?.(`⚠️ 还原失败：${err?.message || err}`);
+        }
+      });
+      rootEl.querySelector('#mkw_ve_apply')?.addEventListener('click', () => {
+        try {
+          if (computeDiffs().size === 0) return;
+          let bridgeSnapId = null;
+          let appliedFloor = loadedFloor;
+          if (!isDemoMode && typeof MKW_VariableBridge !== 'undefined') {
+            const mergedPayload = { ...safeClone(hiddenMetaKeys), ...safeClone(draft) };
+            const patchArg = usesStatDataWrapper ? { stat_data: mergedPayload } : mergedPayload;
+            const res = MKW_VariableBridge.patchVariables(patchArg, {
+              createSnapshot: true,
+              floor: loadedFloor,
+              replaceStatData: usesStatDataWrapper
+            });
+            bridgeSnapId = res?.snapshotId || null;
+            if (typeof res?.floor === 'number' && res.floor >= 0) appliedFloor = res.floor;
+            try {
+              if (typeof MKW_AutoDiag !== 'undefined' && typeof MKW_AutoDiag.safeRefreshFloor === 'function') {
+                MKW_AutoDiag.safeRefreshFloor(appliedFloor, { save: true, onlyIfNotOpen: false });
+              }
+            } catch {}
+          }
+          snapshots.push({ data: safeClone(committed), bridgeSnapId, floor: appliedFloor });
+          committed = safeClone(draft);
+          notify?.(isDemoMode ? '✅ 已应用演示改动并保存快照' : '✅ 已写入变量并保存（下轮自动生效，不触发AI请求）');
+          renderBodyOnly();
+        } catch (err) {
+          notify?.(`⚠️ 应用失败：${err?.message || err}`);
+        }
+      });
+    }
+
+    function openTextModal(np, curVal) {
+      const modal = rootEl.querySelector('#mkw_ve_text_modal');
+      const title = rootEl.querySelector('#mkw_ve_modal_title');
+      const ta = rootEl.querySelector('#mkw_ve_modal_ta');
+      if (!modal || !ta) return;
+      title.textContent = `编辑：${np.join(' › ')}`;
+      ta.value = String(curVal ?? '');
+      modal.style.display = 'flex';
+      rootEl.querySelector('#mkw_ve_modal_cancel').onclick = () => { modal.style.display = 'none'; };
+      rootEl.querySelector('#mkw_ve_modal_ok').onclick = () => {
+        setAt(draft, np, ta.value);
+        modal.style.display = 'none';
+        renderBodyOnly();
+      };
+    }
+
+    function openDeleteConfirm(np) {
+      const modal = rootEl.querySelector('#mkw_ve_del_modal');
+      const msg = rootEl.querySelector('#mkw_ve_del_msg');
+      if (!modal || !msg) return;
+      msg.textContent = `确定要删除「${np.join(' › ')}」吗？（删除后需点击右下角「应用」生效，可随时还原）`;
+      modal.style.display = 'flex';
+      rootEl.querySelector('#mkw_ve_del_cancel').onclick = () => { modal.style.display = 'none'; };
+      rootEl.querySelector('#mkw_ve_del_ok').onclick = () => {
+        delAt(draft, np);
+        modal.style.display = 'none';
+        notify?.(`已标记删除「${np[np.length - 1]}」（点应用生效）`);
+        renderBodyOnly();
+      };
+    }
+
+    function renderModifier(container) {
+      const der = draft?.觉醒者?.衍生属性 || draft?.衍生属性 || null;
+      const allRootsLocked = Object.keys(draft).every((k) => lockedPaths.has(k));
+      container.innerHTML = `
+        <div class="mkw-mod-grid">
+          <div class="mkw-mod-card">
+            <div style="font-weight:700;font-size:13px;margin-bottom:8px;">✨ 快捷状态操作</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="mkw-btn" id="mkw_mod_heal" ${der ? '' : 'disabled'}>💚 一键回满 HP/MP/耐力</button>
+              <button type="button" class="mkw-btn" id="mkw_mod_lock_root">${allRootsLocked ? '🔓 解锁全部主节点' : '🔒 锁定全部主节点'}</button>
+            </div>
+          </div>
+          <div class="mkw-mod-card">
+            <div style="font-weight:700;font-size:13px;margin-bottom:8px;">➕ 新增根级变量</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <input type="text" id="mkw_mod_new_k" class="mkw-input" placeholder="新变量名" style="width:120px;" />
+              <input type="text" id="mkw_mod_new_v" class="mkw-input" placeholder="初始值" style="width:120px;" />
+              <button type="button" class="mkw-btn mkw-btn-primary" id="mkw_mod_add_btn">添加</button>
+            </div>
+          </div>
+        </div>
+      `;
+      container.querySelector('#mkw_mod_heal')?.addEventListener('click', () => {
+        if (!der) return;
+        if ('HP_最大' in der) der.HP_当前 = der.HP_最大;
+        if ('MP_最大' in der) der.MP_当前 = der.MP_最大;
+        if ('耐力_最大' in der) der.耐力_当前 = der.耐力_最大;
+        notify?.('💚 已回满状态数值');
+        renderBodyOnly();
+      });
+      container.querySelector('#mkw_mod_lock_root')?.addEventListener('click', () => {
+        if (allRootsLocked) {
+          Object.keys(draft).forEach((k) => lockedPaths.delete(k));
+          notify?.('🔓 已解锁全部主节点');
+        } else {
+          Object.keys(draft).forEach((k) => lockedPaths.add(k));
+          notify?.('🔒 已锁定全部主节点');
+        }
+        renderBodyOnly();
+      });
+      container.querySelector('#mkw_mod_add_btn')?.addEventListener('click', () => {
+        const k = container.querySelector('#mkw_mod_new_k')?.value?.trim();
+        const rawV = container.querySelector('#mkw_mod_new_v')?.value ?? '';
+        if (!k) return notify?.('请输入变量名');
+        const num = Number(rawV);
+        const val = rawV !== '' && !Number.isNaN(num) ? num : (rawV === 'true' ? true : rawV === 'false' ? false : rawV);
+        draft[k] = val;
+        activeRoot = k;
+        notify?.(`已添加变量：${k}`);
+        renderFull();
+      });
+    }
+
+    function renderTreeBranch(container, node, path, diffs) {
+      if (!isObj(node)) {
+        container.innerHTML = `<div class="mkw-muted-line" style="padding:12px;">当前节点为单值：${esc(node)}</div>`;
+        return;
+      }
+      const q = searchQuery.trim().toLowerCase();
+
+      function build(obj, curPath, target) {
+        for (const [k, v] of Object.entries(obj)) {
+          const np = [...curPath, k];
+          const pStr = np.join('.');
+          const isBranch = isObj(v);
+          const lockOwner = findLockOwner(np);
+          const locked = Boolean(lockOwner);
+          const diff = diffs.get(pStr);
+          if (q && !isBranch && !k.toLowerCase().includes(q) && !String(v).toLowerCase().includes(q)) continue;
+
+          if (isBranch) {
+            const open = expandedPaths.has(pStr) || Boolean(q);
+            const qtyBadge = getItemCountBadge(v);
+            const nodeEl = document.createElement('div');
+            nodeEl.className = 'mkw-tree-node';
+            const row = document.createElement('div');
+            row.className = 'mkw-tree-row';
+            // 去除 (N) 字段总数标注；若是材料/道具对象，显示 x数量
+            row.innerHTML = `
+              <button type="button" class="mkw-tree-toggle">${open ? '▼' : '▶'} <strong>${esc(k)}</strong>${qtyBadge ? ` <span class="mkw-qty-badge">${esc(qtyBadge)}</span>` : ''}</button>
+              <div class="mkw-tree-actions">
+                <button type="button" class="mkw-icon-btn mkw-lock-btn ${locked ? 'is-locked' : ''}" title="${locked ? '点击解锁' : '点击锁定'}">${locked ? '🔒' : '🔓'}</button>
+                <button type="button" class="mkw-icon-btn mkw-del-btn" title="删除">🗑️</button>
+              </div>
+            `;
+            row.querySelector('.mkw-tree-toggle').addEventListener('click', () => {
+              if (expandedPaths.has(pStr)) expandedPaths.delete(pStr);
+              else expandedPaths.add(pStr);
+              renderBodyOnly();
+            });
+            row.querySelector('.mkw-lock-btn').addEventListener('click', () => {
+              if (locked) {
+                lockedPaths.delete(lockOwner);
+                notify?.(`🔓 已解锁：${lockOwner}`);
+              } else {
+                lockedPaths.add(pStr);
+                notify?.(`🔒 已锁定：${pStr}`);
+              }
+              renderBodyOnly();
+            });
+            row.querySelector('.mkw-del-btn').addEventListener('click', () => openDeleteConfirm(np));
+            nodeEl.appendChild(row);
+            if (open) {
+              const kids = document.createElement('div');
+              kids.className = 'mkw-tree-children';
+              build(v, np, kids);
+              nodeEl.appendChild(kids);
+            }
+            target.appendChild(nodeEl);
+          } else {
+            const row = document.createElement('div');
+            row.className = `mkw-tree-leaf ${diff ? 'is-dirty' : ''}`;
+            const rule = inferFieldRule(np, v);
+            let inputHtml = '';
+            if (rule?.kind === 'select') {
+              const opts = rule.options.includes(String(v)) ? rule.options : [String(v), ...rule.options];
+              inputHtml = `<select class="mkw-select mkw-leaf-ctrl" ${locked ? 'disabled' : ''}>${opts.map((o) => `<option value="${esc(o)}" ${String(v) === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+            } else if (typeof v === 'boolean') {
+              inputHtml = `<select class="mkw-select mkw-leaf-ctrl" data-bool="1" ${locked ? 'disabled' : ''}><option value="true" ${v ? 'selected' : ''}>开启 (true)</option><option value="false" ${!v ? 'selected' : ''}>关闭 (false)</option></select>`;
+            } else if (typeof v === 'number') {
+              inputHtml = rule?.kind === 'range'
+                ? `<input type="range" class="mkw-range" min="${rule.min}" max="${rule.max}" step="${rule.step}" value="${v}" ${locked ? 'disabled' : ''} /><input type="number" class="mkw-input mkw-num mkw-leaf-ctrl" value="${v}" ${locked ? 'disabled' : ''} />`
+                : `<input type="number" class="mkw-input mkw-num mkw-leaf-ctrl" value="${v}" ${locked ? 'disabled' : ''} />`;
+            } else {
+              const isLong = String(v).length > 14;
+              inputHtml = `<input type="text" class="mkw-input mkw-leaf-ctrl" value="${esc(v)}" ${locked ? 'disabled' : ''} />${isLong ? '<button type="button" class="mkw-icon-btn mkw-expand-str" title="展开编辑长文本">↗</button>' : ''}`;
+            }
+
+            // 手机端友好的双层/自适应行：头行(字段名 + 锁/删)，值行(全宽输入框/滑杆/数字)
+            row.innerHTML = `
+              <div class="mkw-leaf-head">
+                <span class="mkw-leaf-key" title="${esc(pStr)}">${esc(k)}</span>
+                <div class="mkw-tree-actions">
+                  <button type="button" class="mkw-icon-btn mkw-lock-btn ${locked ? 'is-locked' : ''}" title="${locked ? '点击解锁' : '点击锁定'}">${locked ? '🔒' : '🔓'}</button>
+                  <button type="button" class="mkw-icon-btn mkw-del-btn" title="删除">🗑️</button>
+                </div>
+              </div>
+              <div class="mkw-leaf-val">${inputHtml}</div>
+            `;
+            const ctrl = row.querySelector('.mkw-leaf-ctrl');
+            const range = row.querySelector('.mkw-range');
+            if (range && ctrl) {
+              range.addEventListener('input', (e) => {
+                ctrl.value = e.target.value;
+                setAt(draft, np, Number(e.target.value));
+                row.classList.add('is-dirty');
+                updateFooterStatus();
+              });
+            }
+            ctrl?.addEventListener('input', (e) => {
+              let nv = e.target.value;
+              if (ctrl.dataset.bool === '1') nv = nv === 'true';
+              else if (typeof v === 'number') nv = Number(nv || 0);
+              setAt(draft, np, nv);
+              row.classList.add('is-dirty');
+              updateFooterStatus();
+            });
+            ctrl?.addEventListener('change', (e) => {
+              let nv = e.target.value;
+              if (ctrl.dataset.bool === '1') nv = nv === 'true';
+              else if (typeof v === 'number') nv = Number(nv || 0);
+              setAt(draft, np, nv);
+              row.classList.add('is-dirty');
+              updateFooterStatus();
+            });
+            row.querySelector('.mkw-expand-str')?.addEventListener('click', () => openTextModal(np, getAt(draft, np)));
+            row.querySelector('.mkw-lock-btn').addEventListener('click', () => {
+              if (locked) {
+                lockedPaths.delete(lockOwner);
+                notify?.(`🔓 已解锁：${lockOwner}`);
+              } else {
+                lockedPaths.add(pStr);
+                notify?.(`🔒 已锁定：${pStr}`);
+              }
+              renderBodyOnly();
+            });
+            row.querySelector('.mkw-del-btn').addEventListener('click', () => openDeleteConfirm(np));
+            target.appendChild(row);
+          }
+        }
+      }
+
+      build(node, path, container);
+    }
+
+    renderFull();
+  }
+
+  return { mount, loadFromBridge, getDraft: () => safeClone(draft), getCardProfile: () => ({ ...cardProfile }) };
+})();

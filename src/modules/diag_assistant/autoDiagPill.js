@@ -1,0 +1,346 @@
+// ===== src/modules/diag_assistant/autoDiagPill.js =====
+// 💊 后台自动诊断灵动悬浮胶囊（1s弹出 + 2s缓冲可取消 + 长按文字自由拖动并记住位置 + 非阻塞）
+const MKW_AutoDiagPill = (function () {
+  const PILL_ID = 'mkw_ad_float_pill';
+  const POS_KEY = 'mkw_ad_pill_pos_v1';
+  const LONG_PRESS_MS = 320;
+  const MOVE_TOLERANCE = 8;
+
+  let currentState = 'idle'; // 'idle' | 'countdown' | 'running' | 'success' | 'cancelled' | 'error'
+  let hideTimer = null;
+  let onCancelCb = null;
+  let onOpenCb = null;
+  let resizeBound = false;
+  let resizeHandler = null;
+
+  function getHostWin() {
+    return typeof getTopWin === 'function' ? getTopWin() : window;
+  }
+
+  function getHostDoc() {
+    return getHostWin().document;
+  }
+
+  function loadSavedPos() {
+    try {
+      const raw = localStorage.getItem(POS_KEY);
+      if (!raw) return null;
+      const obj = JSON.parse(raw);
+      if (!obj || typeof obj !== 'object') return null;
+      const xRatio = Number(obj.xRatio);
+      const yRatio = Number(obj.yRatio);
+      if (Number.isFinite(xRatio) && Number.isFinite(yRatio)) {
+        return {
+          xRatio: Math.max(0, Math.min(1, xRatio)),
+          yRatio: Math.max(0, Math.min(1, yRatio)),
+          left: Number.isFinite(Number(obj.left)) ? Number(obj.left) : null,
+          top: Number.isFinite(Number(obj.top)) ? Number(obj.top) : null
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function savePos(left, top, pillW, pillH) {
+    try {
+      const win = getHostWin();
+      const vw = Number(win.innerWidth) || 390;
+      const vh = Number(win.innerHeight) || 844;
+      const maxX = Math.max(1, vw - pillW - 16);
+      const maxY = Math.max(1, vh - pillH - 16);
+      const xRatio = Math.max(0, Math.min(1, (left - 8) / maxX));
+      const yRatio = Math.max(0, Math.min(1, (top - 8) / maxY));
+      localStorage.setItem(POS_KEY, JSON.stringify({
+        xRatio: Number(xRatio.toFixed(4)),
+        yRatio: Number(yRatio.toFixed(4)),
+        left: Math.round(left),
+        top: Math.round(top)
+      }));
+    } catch {}
+  }
+
+  function resetPos() {
+    try { localStorage.removeItem(POS_KEY); } catch {}
+    const pill = getHostDoc()?.getElementById(PILL_ID);
+    if (pill) applyPosition(pill);
+  }
+
+  function getDefaultTop() {
+    const doc = getHostDoc();
+    try {
+      const topBar = doc?.getElementById('top-settings-holder') || doc?.getElementById('top-bar');
+      if (topBar && typeof topBar.getBoundingClientRect === 'function') {
+        const r = topBar.getBoundingClientRect();
+        if (r && r.bottom > 0 && r.bottom < 160) {
+          return Math.round(r.bottom + 8);
+        }
+      }
+    } catch {}
+    return 54;
+  }
+
+  function clampCoords(left, top, pillW, pillH) {
+    const win = getHostWin();
+    const vw = Number(win.innerWidth) || 390;
+    const vh = Number(win.innerHeight) || 844;
+    const maxL = Math.max(8, vw - pillW - 8);
+    const maxT = Math.max(8, vh - pillH - 8);
+    return {
+      left: Math.round(Math.max(8, Math.min(maxL, left))),
+      top: Math.round(Math.max(8, Math.min(maxT, top)))
+    };
+  }
+
+  function applyPosition(pill) {
+    if (!pill) return;
+    const win = getHostWin();
+    const vw = Number(win.innerWidth) || 390;
+    const vh = Number(win.innerHeight) || 844;
+    const rect = typeof pill.getBoundingClientRect === 'function' ? pill.getBoundingClientRect() : null;
+    const pillW = (rect && rect.width > 20) ? rect.width : 156;
+    const pillH = (rect && rect.height > 16) ? rect.height : 32;
+
+    const saved = loadSavedPos();
+    let targetLeft;
+    let targetTop;
+    if (saved) {
+      const maxX = Math.max(0, vw - pillW - 16);
+      const maxY = Math.max(0, vh - pillH - 16);
+      targetLeft = 8 + saved.xRatio * maxX;
+      targetTop = 8 + saved.yRatio * maxY;
+    } else {
+      targetLeft = Math.round((vw - pillW) / 2);
+      targetTop = getDefaultTop();
+    }
+    const clamped = clampCoords(targetLeft, targetTop, pillW, pillH);
+    pill.style.left = `${clamped.left}px`;
+    pill.style.top = `${clamped.top}px`;
+  }
+
+  function ensurePillMounted() {
+    const doc = getHostDoc();
+    if (!doc?.body) return null;
+    let pill = doc.getElementById(PILL_ID);
+    if (pill) return pill;
+
+    pill = doc.createElement('div');
+    pill.id = PILL_ID;
+    pill.className = 'mkw-ad-pill is-hidden';
+    pill.dataset.state = 'idle';
+    pill.innerHTML = `
+      <div class="mkw-ad-pill-main" id="mkw_ad_pill_main" title="长按拖动位置 · 轻点查看诊断">
+        <span class="mkw-ad-pill-ico" id="mkw_ad_pill_ico"></span>
+        <span class="mkw-ad-pill-txt" id="mkw_ad_pill_txt">自动诊断中</span>
+      </div>
+      <span class="mkw-ad-pill-sep" id="mkw_ad_pill_sep"></span>
+      <button type="button" class="mkw-ad-pill-x" id="mkw_ad_pill_x" title="取消自动诊断" aria-label="取消自动诊断">✕</button>
+    `;
+    doc.body.appendChild(pill);
+
+    const mainEl = pill.querySelector('#mkw_ad_pill_main');
+    const xBtn = pill.querySelector('#mkw_ad_pill_x');
+
+    // 长按文字区拖动调节位置并持久化记住；轻点则快捷打开自动诊断页
+    let lpTimer = null;
+    let dragging = false;
+    let pointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let origLeft = 0;
+    let origTop = 0;
+    let justDraggedUntil = 0;
+
+    const clearLp = () => {
+      if (lpTimer) {
+        clearTimeout(lpTimer);
+        lpTimer = null;
+      }
+    };
+
+    const endDrag = (shouldSave) => {
+      clearLp();
+      if (dragging) {
+        dragging = false;
+        pill.classList.remove('is-dragging');
+        justDraggedUntil = Date.now() + 280;
+        if (shouldSave) {
+          const r = typeof pill.getBoundingClientRect === 'function' ? pill.getBoundingClientRect() : null;
+          const pw = (r && r.width > 20) ? r.width : 156;
+          const ph = (r && r.height > 16) ? r.height : 32;
+          const curL = parseFloat(pill.style.left) || (r?.left ?? 8);
+          const curT = parseFloat(pill.style.top) || (r?.top ?? 54);
+          savePos(curL, curT, pw, ph);
+        }
+      }
+      pointerId = null;
+    };
+
+    if (mainEl) {
+      mainEl.addEventListener('contextmenu', (e) => e.preventDefault());
+      mainEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        pointerId = e.pointerId ?? 1;
+        startX = Number(e.clientX) || 0;
+        startY = Number(e.clientY) || 0;
+        const r = typeof pill.getBoundingClientRect === 'function' ? pill.getBoundingClientRect() : null;
+        origLeft = parseFloat(pill.style.left) || (r?.left ?? 8);
+        origTop = parseFloat(pill.style.top) || (r?.top ?? 54);
+        dragging = false;
+        clearLp();
+        lpTimer = setTimeout(() => {
+          lpTimer = null;
+          dragging = true;
+          pill.classList.add('is-dragging');
+          try { mainEl.setPointerCapture?.(pointerId); } catch {}
+          try { getHostWin().navigator?.vibrate?.(15); } catch {}
+        }, LONG_PRESS_MS);
+      });
+
+      mainEl.addEventListener('pointermove', (e) => {
+        if (pointerId === null) return;
+        const cx = Number(e.clientX) || 0;
+        const cy = Number(e.clientY) || 0;
+        const dx = cx - startX;
+        const dy = cy - startY;
+        if (!dragging) {
+          if (Math.hypot(dx, dy) > MOVE_TOLERANCE) clearLp();
+          return;
+        }
+        e.preventDefault?.();
+        const r = typeof pill.getBoundingClientRect === 'function' ? pill.getBoundingClientRect() : null;
+        const pw = (r && r.width > 20) ? r.width : 156;
+        const ph = (r && r.height > 16) ? r.height : 32;
+        const next = clampCoords(origLeft + dx, origTop + dy, pw, ph);
+        pill.style.left = `${next.left}px`;
+        pill.style.top = `${next.top}px`;
+      });
+
+      mainEl.addEventListener('pointerup', () => endDrag(true));
+      mainEl.addEventListener('pointercancel', () => endDrag(false));
+      mainEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (Date.now() < justDraggedUntil) return;
+        if (typeof onOpenCb === 'function') onOpenCb();
+      });
+    }
+
+    if (xBtn) {
+      xBtn.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        clearLp();
+      });
+      xBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        e.preventDefault?.();
+        if (typeof onCancelCb === 'function') onCancelCb();
+      });
+    }
+
+    if (!resizeBound) {
+      resizeBound = true;
+      resizeHandler = () => {
+        const el = getHostDoc()?.getElementById(PILL_ID);
+        if (el && !el.classList.contains('is-hidden')) applyPosition(el);
+      };
+      try { getHostWin().addEventListener('resize', resizeHandler); } catch {}
+    }
+
+    applyPosition(pill);
+    return pill;
+  }
+
+  function show(state, text, { onCancel, onOpen, autoHideMs = 0 } = {}) {
+    if (hideTimer) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+    const pill = ensurePillMounted();
+    if (!pill) return;
+
+    currentState = state || 'running';
+    if (onCancel !== undefined) onCancelCb = onCancel;
+    if (onOpen !== undefined) onOpenCb = onOpen;
+
+    pill.dataset.state = currentState;
+    pill.classList.remove('is-hidden', 'is-countdown', 'is-running', 'is-success', 'is-cancelled', 'is-error');
+    pill.classList.add(`is-${currentState}`);
+
+    const txtEl = pill.querySelector('#mkw_ad_pill_txt');
+    const icoEl = pill.querySelector('#mkw_ad_pill_ico');
+    const sepEl = pill.querySelector('#mkw_ad_pill_sep');
+    const xEl = pill.querySelector('#mkw_ad_pill_x');
+
+    if (txtEl) txtEl.textContent = String(text || '');
+    const showCancel = currentState === 'countdown' || currentState === 'running';
+    if (sepEl) sepEl.style.display = showCancel ? '' : 'none';
+    if (xEl) xEl.style.display = showCancel ? '' : 'none';
+    if (icoEl) {
+      if (currentState === 'success') icoEl.textContent = '✓';
+      else if (currentState === 'error') icoEl.textContent = '!';
+      else if (currentState === 'cancelled') icoEl.textContent = '✕';
+      else icoEl.textContent = '';
+    }
+
+    applyPosition(pill);
+
+    if (autoHideMs > 0) {
+      hideTimer = setTimeout(() => {
+        hideTimer = null;
+        hide();
+      }, autoHideMs);
+    }
+  }
+
+  function updateText(text) {
+    const pill = getHostDoc()?.getElementById(PILL_ID);
+    if (!pill) return;
+    const txtEl = pill.querySelector('#mkw_ad_pill_txt');
+    if (txtEl) txtEl.textContent = String(text || '');
+  }
+
+  function hide() {
+    if (hideTimer) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+    currentState = 'idle';
+    const pill = getHostDoc()?.getElementById(PILL_ID);
+    if (pill) {
+      pill.dataset.state = 'idle';
+      pill.classList.add('is-hidden');
+      pill.classList.remove('is-dragging');
+    }
+  }
+
+  function destroy() {
+    hide();
+    const pill = getHostDoc()?.getElementById(PILL_ID);
+    if (pill) pill.remove();
+    if (resizeBound && resizeHandler) {
+      try { getHostWin().removeEventListener('resize', resizeHandler); } catch {}
+    }
+    resizeBound = false;
+    resizeHandler = null;
+    onCancelCb = null;
+    onOpenCb = null;
+  }
+
+  function getState() {
+    return currentState;
+  }
+
+  return {
+    PILL_ID,
+    POS_KEY,
+    show,
+    updateText,
+    hide,
+    destroy,
+    getState,
+    loadSavedPos,
+    savePos,
+    resetPos
+  };
+})();

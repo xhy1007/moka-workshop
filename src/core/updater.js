@@ -1,0 +1,401 @@
+  // ===== src/core/updater.js =====
+/**
+ * 幕后工坊 在线检测与原子更新模块（开源仓库 xhy1007/moka-workshop）
+ * 原则：
+ * 1. 启动仅异步静默比对 version.json，绝不自动覆盖本地代码；
+ * 2. 必须由玩家手动点击「立即更新」才下载；
+ * 3. 下载到内存/暂存槽 -> 核对长度、锚点、SHA-256 与 new Function 语法预检 -> 全部通过才原子替换并保留上版回滚；
+ * 4. 启动热加载若抛出同步异常，立即自动熔断回滚，保证零白屏。
+ */
+
+const MKW_REPO_OWNER = 'xhy1007';
+const MKW_REPO_NAME = 'moka-workshop';
+const MKW_REPO_URL = `https://github.com/${MKW_REPO_OWNER}/${MKW_REPO_NAME}`;
+const MKW_RELEASES_URL = `${MKW_REPO_URL}/releases/latest`;
+const MKW_UPDATER_DB_NAME = 'ST_Moka_Updater_DB_v1';
+const MKW_UPDATER_DB_VER = 1;
+const MKW_UPDATER_STORE = 'bundles';
+
+const MKW_VERSION_MIRRORS = [
+  `https://fastly.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@main/dist/version.json`,
+  `https://testingcf.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@main/dist/version.json`,
+  `https://cdn.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@main/dist/version.json`,
+  `https://raw.githubusercontent.com/${MKW_REPO_OWNER}/${MKW_REPO_NAME}/main/dist/version.json`,
+];
+
+const MKW_Updater = (() => {
+  let latestCheck = null;
+  let checkingPromise = null;
+  let updatingFlag = false;
+
+  function parseSemver(v) {
+    const clean = String(v || '').trim().replace(/^v/i, '');
+    const m = clean.match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+    if (!m) return [0, 0, 0];
+    return [Number(m[1] || 0), Number(m[2] || 0), Number(m[3] || 0)];
+  }
+
+  function compareSemver(a, b) {
+    const pa = parseSemver(a);
+    const pb = parseSemver(b);
+    for (let i = 0; i < 3; i += 1) {
+      if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+    }
+    return 0;
+  }
+
+  function getIDB() {
+    try {
+      const tw = typeof getTopWin === 'function' ? getTopWin() : window;
+      return tw?.indexedDB || globalThis.indexedDB || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function openUpdaterDB() {
+    return new Promise((resolve, reject) => {
+      const idb = getIDB();
+      if (!idb) return reject(new Error('IndexedDB 不可用'));
+      const req = idb.open(MKW_UPDATER_DB_NAME, MKW_UPDATER_DB_VER);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(MKW_UPDATER_STORE)) {
+          db.createObjectStore(MKW_UPDATER_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('打开更新缓存库失败'));
+    });
+  }
+
+  async function idbGetBundle(key) {
+    let db = null;
+    try {
+      db = await openUpdaterDB();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(MKW_UPDATER_STORE, 'readonly');
+        const req = tx.objectStore(MKW_UPDATER_STORE).get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+    } catch {
+      return null;
+    } finally {
+      try { db?.close(); } catch {}
+    }
+  }
+
+  async function idbPutBundle(key, val) {
+    let db = null;
+    try {
+      db = await openUpdaterDB();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(MKW_UPDATER_STORE, 'readwrite');
+        tx.objectStore(MKW_UPDATER_STORE).put(val, key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error || new Error('写入更新缓存失败'));
+        tx.onabort = () => reject(tx.error || new Error('写入更新缓存被中止'));
+      });
+      return true;
+    } finally {
+      try { db?.close(); } catch {}
+    }
+  }
+
+  async function idbDeleteBundle(key) {
+    let db = null;
+    try {
+      db = await openUpdaterDB();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(MKW_UPDATER_STORE, 'readwrite');
+        tx.objectStore(MKW_UPDATER_STORE).delete(key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      try { db?.close(); } catch {}
+    }
+  }
+
+  function sha256PureJsHex(str) {
+    const utf8 = typeof TextEncoder !== 'undefined'
+      ? new TextEncoder().encode(String(str || ''))
+      : (() => {
+          const s = unescape(encodeURIComponent(String(str || '')));
+          const arr = new Uint8Array(s.length);
+          for (let i = 0; i < s.length; i++) arr[i] = s.charCodeAt(i);
+          return arr;
+        })();
+    const K = [
+      0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+    ];
+    const H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    const bitLen = utf8.length * 8;
+    const paddedLen = Math.ceil((utf8.length + 9) / 64) * 64;
+    const buf = new Uint8Array(paddedLen);
+    buf.set(utf8);
+    buf[utf8.length] = 0x80;
+    const view = new DataView(buf.buffer);
+    view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+    view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+    const W = new Uint32Array(64);
+    const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+    for (let off = 0; off < paddedLen; off += 64) {
+      for (let i = 0; i < 16; i++) W[i] = view.getUint32(off + i * 4, false);
+      for (let i = 16; i < 64; i++) {
+        const s0 = rotr(W[i - 15], 7) ^ rotr(W[i - 15], 18) ^ (W[i - 15] >>> 3);
+        const s1 = rotr(W[i - 2], 17) ^ rotr(W[i - 2], 19) ^ (W[i - 2] >>> 10);
+        W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0;
+      }
+      let [a, b, c, d, e, f, g, h] = H;
+      for (let i = 0; i < 64; i++) {
+        const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (h + S1 + ch + K[i] + W[i]) >>> 0;
+        const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0;
+        d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+      H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+    }
+    return H.map((x) => x.toString(16).padStart(8, '0')).join('');
+  }
+
+  async function computeSha256Hex(text) {
+    const s = String(text || '');
+    try {
+      const cryptoObj = globalThis.crypto || (typeof getTopWin === 'function' ? getTopWin()?.crypto : null);
+      if (cryptoObj?.subtle && typeof TextEncoder !== 'undefined') {
+        const bytes = new TextEncoder().encode(s);
+        const digest = await cryptoObj.subtle.digest('SHA-256', bytes);
+        return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch {}
+    return sha256PureJsHex(s);
+  }
+
+  async function fetchTextWithTimeout(url, timeoutMs = 4500) {
+    const fetchFn = (typeof getTopWin === 'function' ? getTopWin()?.fetch : null) || globalThis.fetch;
+    if (typeof fetchFn !== 'function') throw new Error('fetch 不可用');
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch {} }, timeoutMs) : null;
+    try {
+      const resp = await fetchFn(url, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (!resp || !resp.ok) throw new Error(`HTTP ${resp ? resp.status : 'ERR'}`);
+      return await resp.text();
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function buildJsDownloadUrls(remoteInfo) {
+    const ver = String(remoteInfo?.version || '').trim().replace(/^v/i, '');
+    const urls = [];
+    if (Array.isArray(remoteInfo?.jsUrls)) {
+      for (const u of remoteInfo.jsUrls) {
+        if (typeof u === 'string' && /^https:\/\//i.test(u)) urls.push(u);
+      }
+    }
+    if (ver) {
+      urls.push(
+        `https://fastly.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@v${ver}/dist/moka-workshop.js`,
+        `https://testingcf.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@v${ver}/dist/moka-workshop.js`,
+        `https://cdn.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@v${ver}/dist/moka-workshop.js`,
+        `https://raw.githubusercontent.com/${MKW_REPO_OWNER}/${MKW_REPO_NAME}/v${ver}/dist/moka-workshop.js`
+      );
+    }
+    urls.push(
+      `https://fastly.jsdelivr.net/gh/${MKW_REPO_OWNER}/${MKW_REPO_NAME}@main/dist/moka-workshop.js`,
+      `https://raw.githubusercontent.com/${MKW_REPO_OWNER}/${MKW_REPO_NAME}/main/dist/moka-workshop.js`
+    );
+    return Array.from(new Set(urls));
+  }
+
+  async function checkForUpdate({ force = false, timeoutMs = 4500 } = {}) {
+    if (checkingPromise && !force) return checkingPromise;
+    const run = (async () => {
+      const bust = `?t=${Date.now()}`;
+      let lastErr = '';
+      for (const base of MKW_VERSION_MIRRORS) {
+        try {
+          const raw = await fetchTextWithTimeout(base + bust, timeoutMs);
+          const data = JSON.parse(raw);
+          const remoteVersion = String(data?.version || '').trim().replace(/^v/i, '');
+          if (!remoteVersion) throw new Error('version.json 缺少 version 字段');
+          const hasUpdate = compareSemver(remoteVersion, EXT_VERSION) > 0;
+          latestCheck = {
+            ok: true,
+            hasUpdate,
+            currentVersion: EXT_VERSION,
+            remoteVersion,
+            changelog: Array.isArray(data.changelog) ? data.changelog.slice(0, 6) : [],
+            releaseUrl: (typeof data.releaseUrl === 'string' && /^https:\/\//i.test(data.releaseUrl))
+              ? data.releaseUrl
+              : MKW_RELEASES_URL,
+            jsUrls: Array.isArray(data.jsUrls) ? data.jsUrls : [],
+            sha256: String(data.sha256 || '').trim().toLowerCase(),
+            size: Number(data.size || 0),
+            sourceMirror: base,
+            checkedAt: Date.now(),
+          };
+          return latestCheck;
+        } catch (e) {
+          lastErr = e?.message || String(e);
+        }
+      }
+      latestCheck = {
+        ok: false,
+        hasUpdate: false,
+        currentVersion: EXT_VERSION,
+        remoteVersion: EXT_VERSION,
+        changelog: [],
+        releaseUrl: MKW_RELEASES_URL,
+        error: lastErr || '全部镜像线路超时，可稍后重试或直接前往仓库下载',
+        checkedAt: Date.now(),
+      };
+      return latestCheck;
+    })();
+    checkingPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (checkingPromise === run) checkingPromise = null;
+    }
+  }
+
+  async function validateDownloadedBundle(code, remoteInfo) {
+    const text = String(code || '');
+    if (text.length < 30000) {
+      throw new Error(`下载内容过短(${text.length}B)，疑似镜像异常`);
+    }
+    if (!text.includes('__trtpWanengDispose') || /^\s*<!doctype\s+html/i.test(text)) {
+      throw new Error('下载内容非有效幕后工坊脚本（已自动拦截）');
+    }
+    if (remoteInfo?.sha256) {
+      const actualHash = await computeSha256Hex(text);
+      if (!actualHash || actualHash !== remoteInfo.sha256.toLowerCase()) {
+        throw new Error('SHA-256 完整性校验未通过（已丢弃暂存包）');
+      }
+    }
+    try {
+      // 零执行语法预检，防止半截代码写入
+      new Function(text);
+    } catch (e) {
+      throw new Error(`新版本语法预检失败: ${e?.message || e}`);
+    }
+    return true;
+  }
+
+  async function performAtomicUpdate(remoteInfo, onProgress) {
+    if (updatingFlag) return { ok: false, error: '正在更新中，请稍候' };
+    updatingFlag = true;
+    try {
+      const info = remoteInfo || latestCheck;
+      if (!info || !info.remoteVersion) {
+        throw new Error('缺少远端版本信息，请先检查更新');
+      }
+      onProgress?.(20, '1/3 正在后台下载新版到暂存区...');
+      const urls = buildJsDownloadUrls(info);
+      let downloaded = '';
+      let lastErr = '';
+      for (const u of urls) {
+        try {
+          const candidate = await fetchTextWithTimeout(u, 15000);
+          onProgress?.(65, '2/3 正在核对 SHA-256 完整性与语法预检...');
+          await validateDownloadedBundle(candidate, info);
+          downloaded = candidate;
+          break;
+        } catch (e) {
+          lastErr = e?.message || String(e);
+        }
+      }
+      if (!downloaded) {
+        throw new Error(`下载或校验失败(${lastErr || '网络超时'})，旧版保持原样未改动`);
+      }
+
+      onProgress?.(90, '3/3 正在原子替换缓存并保留旧版回滚...');
+      const newRec = {
+        version: info.remoteVersion,
+        code: downloaded,
+        sha256: info.sha256 || (await computeSha256Hex(downloaded)),
+        savedAt: Date.now(),
+      };
+      // 先写暂存槽，再备份当前激活版，最后原子切换 active
+      await idbPutBundle('pending', newRec);
+      const curActive = await idbGetBundle('active');
+      if (curActive && curActive.code) {
+        await idbPutBundle('prev', curActive);
+      }
+      await idbPutBundle('active', newRec);
+      await idbDeleteBundle('pending');
+
+      onProgress?.(100, `已原子更新至 v${info.remoteVersion}，刷新页面即可生效`);
+      return { ok: true, version: info.remoteVersion };
+    } catch (e) {
+      await idbDeleteBundle('pending');
+      return { ok: false, error: e?.message || String(e) };
+    } finally {
+      updatingFlag = false;
+    }
+  }
+
+  async function tryHotBootCachedBundle() {
+    try {
+      const host = typeof getTopWin === 'function' ? getTopWin() : window;
+      if (host.__MKW_HOT_BOOT_ACTIVE__) return false;
+      const active = await idbGetBundle('active');
+      if (!active || !active.code || !active.version) return false;
+      if (compareSemver(active.version, EXT_VERSION) <= 0) return false;
+
+      host.__MKW_HOT_BOOT_ACTIVE__ = active.version;
+      try {
+        new Function(active.code)();
+        return true;
+      } catch (err) {
+        console.warn('[幕后工坊] 缓存新版启动失败，自动回滚旧版:', err);
+        delete host.__MKW_HOT_BOOT_ACTIVE__;
+        const prev = await idbGetBundle('prev');
+        if (prev && prev.code && compareSemver(prev.version, EXT_VERSION) > 0) {
+          await idbPutBundle('active', prev);
+        } else {
+          await idbDeleteBundle('active');
+        }
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  return {
+    REPO_URL: MKW_REPO_URL,
+    RELEASES_URL: MKW_RELEASES_URL,
+    VERSION_MIRRORS: MKW_VERSION_MIRRORS,
+    compareSemver,
+    computeSha256Hex,
+    validateDownloadedBundle,
+    checkForUpdate,
+    performAtomicUpdate,
+    tryHotBootCachedBundle,
+    getLatestCheck: () => latestCheck,
+    isUpdating: () => updatingFlag,
+  };
+})();

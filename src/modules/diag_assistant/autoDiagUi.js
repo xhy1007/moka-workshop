@@ -1,0 +1,949 @@
+// ===== src/modules/diag_assistant/autoDiagUi.js =====
+// 🤖 自动诊断独立视图模块（从 diag_assistant/index.js 拆分，保持架构清爽）
+const MKW_AutoDiagUi = (function () {
+  let autoCfgOpen = false;
+  let openHelpKey = '';
+  let activeRenderCfgCard = null;
+  let activeSyncAutoBtn = null;
+
+  const HELP_TIPS = {
+    masterEnabled: '总开关：开启后由本脚本接管后台自动诊断与变量更新。请记得关闭酒馆内置 MVU 变量处理及其他处理变量的脚本，以免重复运行；关闭此开关后仍可随时手动点「诊本楼」。',
+    enableMsgFix: '检查本楼 AI 回复是否有未闭合 <think>、爆思维链或损坏的状态栏/美化标签；无异常时绝不强行改写正常剧情。',
+    enableVarFix: '对照变量规则核查本轮剧情中数值/物品/好感变动；纯文字卡会自动跳过此轨，不浪费请求。',
+    autoTrigger: '酒馆跑完正文 1 秒后弹出非阻塞灵动胶囊，再缓冲 2 秒（共 3 秒）才真正发请求；期间点 ✕ 可直接取消不发请求，长按文字可自由拖动并记住位置。',
+    skipAutoOnTextCard: '默认开启（优先级高于正文诊断）：切到纯文字卡时后台静默跳过自动诊断、不弹胶囊不发请求；需要时仍可手动点「诊本楼」。',
+    autoApply: '仅对「后台自动诊断」生效：自动诊断返回后直接应用（可在下方卡片点撤回）；手动点「诊本楼」、输入框发消息或点「重跑」永远不会自动应用，需手动确认。',
+    writeBackToMsg: '应用变量更新时，同步将 <UpdateVariable> 块写入或更新到本楼正文末尾（撤回变量时会一并还原正文）。',
+    contextFloors: '发给诊断 AI 参考的最近聊天楼层数。默认 3 层（含上轮前情与排版参考 + 本轮待诊楼层），且已锁定不重复结算前情变量。',
+    retryOnFail: '默认关闭（严格只发 1 次请求）。开启后仅在空回复、超时或 JSON 解析失败时自动重跑 1 次。',
+    pinNote: '按当前角色卡独立保存在本地（0 API 请求），每次诊断都会自动附带，适合写「不要改某某角色」「好感上限100」等长期规则。'
+  };
+
+  function renderSwRow(k, label, isOn, dimmed = false) {
+    const tip = HELP_TIPS[k] || '';
+    const safeAriaLbl = String(label || k).replace(/"/g, '&quot;');
+    const effOn = Boolean(isOn) && !dimmed;
+    return `
+      <div class="mkw-ad-row-wrap" style="${dimmed ? 'opacity:0.5;' : ''}">
+        <div class="mkw-ad-row">
+          <div class="mkw-ad-row-lbl">
+            <span>${label}${dimmed ? ' <span class="mkw-muted-xs">(总开关已关)</span>' : ''}</span>
+            ${tip ? `<button type="button" class="mkw-ad-help-btn ${openHelpKey === k ? 'is-open' : ''}" data-help="${k}" aria-label="${safeAriaLbl}说明" title="查看说明">?</button>` : ''}
+          </div>
+          <button type="button" role="switch" aria-label="${safeAriaLbl}" aria-checked="${isOn ? 'true' : 'false'}" aria-disabled="${dimmed ? 'true' : 'false'}" class="mkw-switch mkw-ad-sw ${effOn ? 'is-on' : ''}" data-k="${k}"><span class="mkw-switch-thumb"></span></button>
+        </div>
+        <div class="mkw-ad-help-tip" data-help-tip="${k}" style="display:${openHelpKey === k ? 'block' : 'none'};">${tip}</div>
+      </div>
+    `;
+  }
+  let autoWbOpen = false;
+  let autoWbFilter = '';
+  let autoWbOnlySelected = false;
+  let clearConfirmArmed = false;
+  let clearConfirmTimer = null;
+  let expandedWbBook = '';
+  let wbBooksCache = null;
+  const wbEntriesCache = new Map();
+
+  function resetWbCache() { wbBooksCache = null; wbEntriesCache.clear(); expandedWbBook = ''; }
+
+  let editingDiagMsgId = '';
+  async function render(body, { notify, esc, SVG, formatTs, copyText, scrollBottom = true } = {}) {
+        if (!body || typeof MKW_AutoDiag === 'undefined') return;
+        await MKW_AutoDiag.ensureSessionLoaded();
+
+        let wrap = body.querySelector('.mkw-ad-wrap');
+        if (!wrap) {
+          body.innerHTML = `
+            <div class="mkw-ad-wrap">
+              <div class="mkw-ad-cfg-card" id="mkw_ad_cfg_card"></div>
+              <div id="mkw_ad_route_banner_host"></div>
+              <div class="mkw-ad-chat" id="mkw_ad_chat_box"></div>
+              <div class="mkw-ad-input-box" id="mkw_ad_input_bar">
+                <textarea id="mkw_ad_input" class="mkw-ad-textarea" rows="1" placeholder="输入问题或指定修正条目（支持多行输入）..."></textarea>
+                <div class="mkw-ad-input-actions">
+                  <button type="button" class="mkw-btn mkw-ad-quick-btn" id="mkw_ad_run_now" title="立即诊断最新楼">🩺 诊本楼</button>
+                  <button type="button" class="mkw-btn mkw-btn-primary mkw-ad-send-btn" id="mkw_ad_send" title="发送">${SVG.send}<span>发送</span></button>
+                </div>
+              </div>
+            </div>
+          `;
+          wrap = body.querySelector('.mkw-ad-wrap');
+
+          const resizeAdInput = () => {
+            const inp = body.querySelector('#mkw_ad_input');
+            if (!inp) return;
+            inp.style.height = 'auto';
+            const sh = Number(inp.scrollHeight) || 36;
+            inp.style.height = `${Math.min(116, Math.max(36, sh))}px`;
+          };
+
+          const sendPrompt = async () => {
+            const inp = body.querySelector('#mkw_ad_input');
+            const val = String(inp?.value || '').trim();
+            if (!val || MKW_AutoDiag.getIsBusy()) return;
+            inp.value = '';
+            try { inp.blur?.(); } catch {}
+            try { if (typeof MKW_DraftStore !== 'undefined') MKW_DraftStore.clear('auto_diag_chat'); } catch {}
+            resizeAdInput();
+            if (autoCfgOpen) {
+              autoCfgOpen = false;
+              renderCfgCard();
+              activeSyncAutoBtn?.(false);
+            }
+            await MKW_AutoDiag.runDiagnosis({ userPrompt: val, isAuto: false });
+          };
+
+          const bindMobileTap = (el, handler) => {
+            if (!el) return;
+            let startPos = null;
+            let lastTouchAt = 0;
+            el.addEventListener('touchstart', (e) => {
+              const t = e.touches && e.touches[0];
+              startPos = t ? {
+                x: typeof t.screenX === 'number' ? t.screenX : t.clientX,
+                y: typeof t.screenY === 'number' ? t.screenY : t.clientY,
+              } : null;
+            }, { passive: true });
+            el.addEventListener('touchend', (e) => {
+              if (el.disabled) { startPos = null; return; }
+              const t = e.changedTouches && e.changedTouches[0];
+              if (startPos && t) {
+                const ex = typeof t.screenX === 'number' ? t.screenX : t.clientX;
+                const ey = typeof t.screenY === 'number' ? t.screenY : t.clientY;
+                const dist = Math.hypot(ex - startPos.x, ey - startPos.y);
+                startPos = null;
+                if (dist > 32) return;
+              } else {
+                startPos = null;
+              }
+              lastTouchAt = Date.now();
+              try { e.preventDefault(); } catch {}
+              handler(e);
+            }, { passive: false });
+            el.addEventListener('click', (e) => {
+              if (Date.now() - lastTouchAt < 500) return;
+              handler(e);
+            });
+          };
+
+          const adInp = body.querySelector('#mkw_ad_input');
+          if (adInp && typeof MKW_DraftStore !== 'undefined') {
+            const savedDraft = MKW_DraftStore.get('auto_diag_chat');
+            if (savedDraft) {
+              adInp.value = savedDraft;
+              resizeAdInput();
+            }
+          }
+          adInp?.addEventListener('input', () => {
+            try { if (typeof MKW_DraftStore !== 'undefined') MKW_DraftStore.set('auto_diag_chat', adInp.value); } catch {}
+            resizeAdInput();
+          });
+          bindMobileTap(body.querySelector('#mkw_ad_send'), sendPrompt);
+          adInp?.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        sendPrompt();
+        return;
+      }
+      const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+      const isCoarse = Boolean(topWin?.matchMedia?.('(pointer: coarse)')?.matches || (Number(topWin?.innerWidth) || 1024) <= 640);
+      if (!isCoarse && e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendPrompt();
+      }
+    });
+          bindMobileTap(body.querySelector('#mkw_ad_run_now'), async () => {
+            if (MKW_AutoDiag.getIsBusy()) return;
+            if (autoCfgOpen) {
+              autoCfgOpen = false;
+              renderCfgCard();
+              activeSyncAutoBtn?.(false);
+            }
+            const res = await MKW_AutoDiag.runDiagnosis({ isAuto: false });
+            if (res?.skipped) notify(res.reason);
+          });
+          body.querySelector('#mkw_ad_chat_box')?.addEventListener('click', () => {
+            if (autoCfgOpen) {
+              autoCfgOpen = false;
+              renderCfgCard();
+              activeSyncAutoBtn?.(false);
+            }
+          });
+        }
+
+        function formatWbHeaderSummary() {
+          const st = MKW_AutoDiag.getSelectedWbStats
+            ? MKW_AutoDiag.getSelectedWbStats(wbEntriesCache)
+            : { bookCount: 0, entryCount: 0, totalTokens: 0, missingBooks: [], formattedTokens: '0' };
+          if (st.entryCount === 0) {
+            return {
+              shortText: '',
+              drawerText: '未勾=自动精准筛选 · 手动已选 0 条',
+              st
+            };
+          }
+          const tokTxt = st.missingBooks.length > 0 ? '计算中...' : `约 ${st.formattedTokens} token`;
+          return {
+            shortText: ` · ${st.bookCount}本(${st.entryCount}条) ${tokTxt}`,
+            drawerText: `已选 ${st.bookCount} 本(${st.entryCount} 条) · ${tokTxt}`,
+            st
+          };
+        }
+
+        function hydrateSelectedWbTokensInBg(onDone) {
+          const st = MKW_AutoDiag.getSelectedWbStats ? MKW_AutoDiag.getSelectedWbStats(wbEntriesCache) : { missingBooks: [] };
+          if (!st.missingBooks || st.missingBooks.length === 0) return;
+          Promise.all(
+            st.missingBooks.map(async (bName) => {
+              if (wbEntriesCache.has(bName)) return;
+              const entries = await MKW_AutoDiag.loadDiagWorldbookEntries(bName);
+              wbEntriesCache.set(bName, entries);
+            })
+          ).then(() => {
+            if (typeof onDone === 'function') onDone();
+          }).catch(() => {});
+        }
+
+        function refreshDiagMemStat(histArg) {
+          const adMemStatEl = body.querySelector('#mkw_ad_mem_stat');
+          if (!adMemStatEl || typeof MKW_Personas === 'undefined' || typeof MKW_Personas.formatDualMemCounter !== 'function') return;
+          const hist = Array.isArray(histArg) ? histArg : MKW_AutoDiag.getHistory();
+          const dCfg = typeof loadConfig === 'function' ? loadConfig() : {};
+          const dRt = typeof resolveModuleRoute === 'function' ? resolveModuleRoute(dCfg, 'diag') : { memMode: 'disabled', keepRounds: 15 };
+          const dWorkMsgs = typeof MKW_Personas.extractWorkMessagesForCompression === 'function'
+            ? MKW_Personas.extractWorkMessagesForCompression(hist)
+            : [];
+          const dActP = typeof MKW_Personas.getActivePersona === 'function' ? MKW_Personas.getActivePersona('diag', '') : null;
+          const dPmCycle = Number(dCfg?.personaMemory?.cycleRounds) || 50;
+          const txt = MKW_Personas.formatDualMemCounter({
+            workRounds: Math.floor(dWorkMsgs.length / 2),
+            workCycle: Math.max(1, Number(dRt.keepRounds) || 15),
+            workDisabled: dRt.memMode === 'disabled',
+            personaId: dActP?.id || '',
+            personaName: dActP?.nickname || dActP?.name || '',
+            personaCycle: dPmCycle,
+          });
+          adMemStatEl.textContent = txt;
+          adMemStatEl.title = txt;
+        }
+
+        function renderCfgCard() {
+          const cfgCard = body.querySelector('#mkw_ad_cfg_card');
+          if (!cfgCard) return;
+          const prevCfgTop = cfgCard.querySelector('.mkw-ad-cfg-body')?.scrollTop || 0;
+          const prevWbListTop = cfgCard.querySelector('.mkw-ad-wb-list')?.scrollTop || 0;
+          const prevWbEntriesTop = cfgCard.querySelector('.mkw-ad-wb-entries')?.scrollTop || 0;
+
+          const s = MKW_AutoDiag.getSettings();
+          const profile = typeof MKW_VariableBridge !== 'undefined' && MKW_VariableBridge.detectCardVariableProfile
+            ? MKW_VariableBridge.detectCardVariableProfile()
+            : { isVariableCard: false };
+          const wbMap = MKW_AutoDiag.getSelectedWbMap ? MKW_AutoDiag.getSelectedWbMap() : {};
+          const wbSum = formatWbHeaderSummary();
+          const books = Array.isArray(wbBooksCache) ? wbBooksCache : [];
+          const q = autoWbFilter.trim().toLowerCase();
+          const filteredBooks = books
+            .filter((b) => {
+              const selCnt = Array.isArray(wbMap[b.name]) ? wbMap[b.name].length : 0;
+              if (autoWbOnlySelected && selCnt === 0) return false;
+              if (!q) return true;
+              if (b.name.toLowerCase().includes(q)) return true;
+              const cached = wbEntriesCache.get(b.name);
+              return Boolean(cached && cached.some((e) => e.comment.toLowerCase().includes(q)));
+            })
+            .sort((a, b) => {
+              const sa = Array.isArray(wbMap[a.name]) && wbMap[a.name].length > 0 ? 1 : 0;
+              const sb = Array.isArray(wbMap[b.name]) && wbMap[b.name].length > 0 ? 1 : 0;
+              if (sa !== sb) return sb - sa;
+              if (a.isBound !== b.isBound) return a.isBound ? -1 : 1;
+              return a.name.localeCompare(b.name, 'zh-CN');
+            });
+
+          let wbListHtml = '';
+          if (autoWbOpen) {
+            if (!wbBooksCache) {
+              wbListHtml = '<div class="mkw-muted-xs" style="padding:6px 0;">正在扫描可用世界书...</div>';
+            } else if (filteredBooks.length === 0) {
+              wbListHtml = `<div class="mkw-muted-xs" style="padding:6px 0;">${autoWbOnlySelected ? '当前未勾选任何世界书' : '暂无匹配的世界书'}</div>`;
+            } else {
+              wbListHtml = filteredBooks.map((b) => {
+                const selUids = new Set((wbMap[b.name] || []).map(String));
+                const cachedEntries = wbEntriesCache.get(b.name);
+                const isExp = expandedWbBook === b.name;
+                const isBookChecked = selUids.size > 0;
+                const bookTokens = cachedEntries && selUids.size > 0
+                  ? cachedEntries.reduce((acc, e) => acc + (selUids.has(String(e.uid)) ? MKW_AutoDiag.estimateTokens(`${e.comment || ''} ${e.content || ''}`) : 0), 0)
+                  : 0;
+                const statLabel = `${b.isBound ? '绑定·' : ''}${selUids.size > 0 ? `已选${selUids.size}${cachedEntries ? `(${MKW_AutoDiag.formatTokens(bookTokens)}t)` : ''}` : (cachedEntries ? `${cachedEntries.length}条` : '展开')}`;
+                return `
+                  <div class="mkw-ad-wb-book">
+                    <div class="mkw-ad-wb-book-head">
+                      <input type="checkbox" class="mkw-ad-wb-book-chk" data-book="${esc(b.name)}" ${isBookChecked ? 'checked' : ''} />
+                      <button type="button" class="mkw-ad-wb-book-btn" data-book="${esc(b.name)}">
+                        <span>${isExp ? '▾' : '▸'} ${esc(b.name)}</span>
+                        <span class="mkw-muted-xs mkw-ad-wb-book-stat" data-book="${esc(b.name)}" data-bound="${b.isBound ? '1' : '0'}" data-total="${cachedEntries ? cachedEntries.length : ''}">${statLabel}</span>
+                      </button>
+                    </div>
+                    ${isExp ? `
+                      <div class="mkw-ad-wb-entries">
+                        ${!cachedEntries
+                          ? '<div class="mkw-muted-xs" style="padding:4px 6px;">加载条目中...</div>'
+                          : cachedEntries.length === 0
+                            ? '<div class="mkw-muted-xs" style="padding:4px 6px;">该世界书暂无条目</div>'
+                            : cachedEntries.filter((e) => !q || e.comment.toLowerCase().includes(q) || b.name.toLowerCase().includes(q)).slice(0, 120).map((e) => {
+                                const eTok = MKW_AutoDiag.estimateTokens(`${e.comment || ''} ${e.content || ''}`);
+                                return `
+                                  <label class="mkw-ad-wb-entry">
+                                    <input type="checkbox" class="mkw-ad-wb-entry-chk" data-book="${esc(b.name)}" value="${esc(e.uid)}" ${selUids.has(String(e.uid)) ? 'checked' : ''} />
+                                    <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${e.disable ? '[禁用] ' : ''}${esc(e.comment)}</span>
+                                    <span class="mkw-muted-xs" style="flex-shrink:0;">~${MKW_AutoDiag.formatTokens(eTok)}t</span>
+                                  </label>
+                                `;
+                              }).join('')}
+                      </div>
+                    ` : ''}
+                  </div>
+                `;
+              }).join('');
+            }
+          }
+
+          cfgCard.innerHTML = `
+            <div class="mkw-ad-cfg-bar">
+              <span class="mkw-muted-xs" style="flex-shrink:0;font-weight:600;">${profile.isVariableCard ? '变量卡' : '纯文字卡'}</span>
+              ${typeof MKW_Personas !== 'undefined' ? MKW_Personas.renderSwitcherSelectHtml('diag', '', 'mkw_ad_persona_sel') : ''}
+              <div style="display:flex;flex-direction:column;justify-content:center;gap:1px;min-width:0;line-height:1.2;">
+                <span id="mkw_ad_ctx_tok" class="mkw-muted-xs" style="font-size:10px;white-space:nowrap;opacity:0.9;" title="质检可读上下文总计（含楼层、自带正则、变量、世界书与设定；闲聊不注入但照常显示可读量）">📊 计算中</span>
+                <span id="mkw_ad_mem_stat" class="mkw-muted-xs" style="font-size:9.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0.78;"></span>
+              </div>
+              <button type="button" class="mkw-btn ${clearConfirmArmed ? 'mkw-btn-primary' : ''}" id="mkw_ad_clear_hist" style="padding:2px 8px;font-size:11px;flex-shrink:0;margin-left:auto;">${clearConfirmArmed ? '确认清空?' : '清空'}</button>
+            </div>
+            ${autoCfgOpen ? `
+            <div class="mkw-ad-cfg-body">
+              <div class="mkw-ad-master-box ${s.masterEnabled ? 'is-on' : ''}">
+                ${renderSwRow('masterEnabled', '⚡ 启用本脚本接管诊断与变量（总开关）', s.masterEnabled)}
+                <div class="mkw-ad-master-tip" style="display:${s.masterEnabled ? 'block' : 'none'};">⚠️ 已启用接管：请记得关闭酒馆内置 MVU 变量更新及其他处理变量的脚本，以免重复处理。</div>
+              </div>
+              ${renderSwRow('autoTrigger', '每次回复后自动诊断', s.autoTrigger, !s.masterEnabled)}
+              ${renderSwRow('skipAutoOnTextCard', '纯文字卡跳过自动诊断（仅手动）', s.skipAutoOnTextCard, !s.masterEnabled)}
+              ${renderSwRow('enableMsgFix', '正文/美化诊断（无异常不硬写）', s.enableMsgFix, false)}
+              ${renderSwRow('enableVarFix', '变量诊断（非变量卡自动跳过）', s.enableVarFix, false)}
+              ${renderSwRow('autoApply', '诊断后自动应用（仅自动诊断生效）', s.autoApply, !s.masterEnabled)}
+              ${renderSwRow('writeBackToMsg', '变量修正写回本楼正文', s.writeBackToMsg, false)}
+              ${renderSwRow('retryOnFail', '失败后自动重跑 1 次（默认关闭）', s.retryOnFail, !s.masterEnabled)}
+              <div class="mkw-ad-row-wrap">
+                <div class="mkw-ad-row">
+                  <div class="mkw-ad-row-lbl">
+                    <span>附带上下文楼层</span>
+                    <button type="button" class="mkw-ad-help-btn ${openHelpKey === 'contextFloors' ? 'is-open' : ''}" data-help="contextFloors" title="查看说明">?</button>
+                  </div>
+                  <select id="mkw_ad_ctx_floors" class="mkw-select" style="width:auto;padding:2px 6px;font-size:11.5px;">
+                    <option value="1" ${Number(s.contextFloors) === 1 ? 'selected' : ''}>1 层（仅本轮）</option>
+                    <option value="3" ${Number(s.contextFloors || 3) === 3 ? 'selected' : ''}>3 层（推荐）</option>
+                    <option value="5" ${Number(s.contextFloors) === 5 ? 'selected' : ''}>5 层（长连贯）</option>
+                    <option value="8" ${Number(s.contextFloors) === 8 ? 'selected' : ''}>8 层（深度）</option>
+                  </select>
+                </div>
+                <div class="mkw-ad-help-tip" data-help-tip="contextFloors" style="display:${openHelpKey === 'contextFloors' ? 'block' : 'none'};">${HELP_TIPS.contextFloors}</div>
+              </div>
+
+              <div class="mkw-ad-subdrawer">
+                <button type="button" class="mkw-ad-subhead" id="mkw_ad_wb_toggle">
+                  <span id="mkw_ad_wb_title">📚 诊断世界书勾选（${wbSum.drawerText}）${autoWbOpen ? '▾' : '▸'}</span>
+                </button>
+                ${autoWbOpen ? `
+                <div class="mkw-ad-subbody">
+                  <div style="display:flex;gap:5px;align-items:center;">
+                    <input type="text" id="mkw_ad_wb_q" class="mkw-input" placeholder="筛选世界书或条目..." value="${esc(autoWbFilter)}" style="flex:1;min-width:0;padding:4px 8px;font-size:11.5px;" />
+                    <button type="button" class="mkw-btn ${autoWbOnlySelected ? 'mkw-btn-primary' : ''}" id="mkw_ad_wb_only_sel" style="padding:4px 7px;font-size:11px;flex-shrink:0;">仅看已选</button>
+                    <button type="button" class="mkw-btn" id="mkw_ad_wb_clear_all" style="padding:4px 7px;font-size:11px;flex-shrink:0;">清空勾选</button>
+                    <button type="button" class="mkw-btn" id="mkw_ad_wb_refresh" style="padding:4px 7px;font-size:11px;flex-shrink:0;" title="重新扫描世界书">🔄</button>
+                  </div>
+                  <div class="mkw-ad-wb-list">${wbListHtml}</div>
+                </div>` : ''}
+              </div>
+
+              <div class="mkw-ad-row-wrap">
+                <div class="mkw-ad-row">
+                  <div class="mkw-ad-row-lbl">
+                    <span>📌 本卡固定备注（0请求）</span>
+                    <button type="button" class="mkw-ad-help-btn ${openHelpKey === 'pinNote' ? 'is-open' : ''}" data-help="pinNote" title="查看说明">?</button>
+                  </div>
+                </div>
+                <div class="mkw-ad-help-tip" data-help-tip="pinNote" style="display:${openHelpKey === 'pinNote' ? 'block' : 'none'};">${HELP_TIPS.pinNote}</div>
+                <input type="text" id="mkw_ad_pin_note" class="mkw-input" placeholder="如：好感上限100、不要动主角装备栏..." value="${esc(MKW_AutoDiag.getCardPinNote ? MKW_AutoDiag.getCardPinNote() : '')}" style="font-size:11.5px;padding:5px 8px;" />
+              </div>
+            </div>` : ''}
+          `;
+
+          function syncWbCountersInPlace(targetBook) {
+            const nextSum = formatWbHeaderSummary();
+            const cfgTitle = cfgCard.querySelector('#mkw_ad_cfg_title');
+            if (cfgTitle) cfgTitle.textContent = `自动诊断设置 ${autoCfgOpen ? '▾' : '▸'}${nextSum.shortText}`;
+            const wbTitle = cfgCard.querySelector('#mkw_ad_wb_title');
+            if (wbTitle) wbTitle.textContent = `📚 诊断世界书勾选（${nextSum.drawerText}）${autoWbOpen ? '▾' : '▸'}`;
+            if (targetBook) {
+              const map = MKW_AutoDiag.getSelectedWbMap ? MKW_AutoDiag.getSelectedWbMap() : {};
+              const sel = new Set((map[targetBook] || []).map(String));
+              const cached = wbEntriesCache.get(targetBook);
+              const bTok = cached && sel.size > 0
+                ? cached.reduce((acc, e) => acc + (sel.has(String(e.uid)) ? MKW_AutoDiag.estimateTokens(`${e.comment || ''} ${e.content || ''}`) : 0), 0)
+                : 0;
+              cfgCard.querySelectorAll('.mkw-ad-wb-book-stat').forEach((el) => {
+                if (el.dataset.book === targetBook) {
+                  const isB = el.dataset.bound === '1';
+                  const tot = el.dataset.total;
+                  el.textContent = `${isB ? '绑定·' : ''}${sel.size > 0 ? `已选${sel.size}${cached ? `(${MKW_AutoDiag.formatTokens(bTok)}t)` : ''}` : (tot ? `${tot}条` : '展开')}`;
+                }
+              });
+              cfgCard.querySelectorAll('.mkw-ad-wb-book-chk').forEach((bChk) => {
+                if (bChk.dataset.book === targetBook) {
+                  bChk.checked = sel.size > 0;
+                }
+              });
+            }
+          }
+
+          let diagCtxTokSeq = 0;
+          function refreshDiagCtxTokenBadge() {
+            if (typeof MKW_AutoDiag?.estimateReadableContextTokens !== 'function') return;
+            const mySeq = ++diagCtxTokSeq;
+            MKW_AutoDiag.estimateReadableContextTokens().then((st) => {
+              if (mySeq !== diagCtxTokSeq) return;
+              const el = cfgCard.querySelector('#mkw_ad_ctx_tok');
+              if (!el || !st) return;
+              const f = MKW_AutoDiag.formatTokens;
+              el.textContent = `📊 ~${f(st.total)}`;
+              const segs = [];
+              if (st.floors > 0) segs.push(`楼层~${f(st.floors)}`);
+              if (st.regex > 0) segs.push(`正则~${f(st.regex)}`);
+              if (st.vars > 0) segs.push(`变量~${f(st.vars)}`);
+              if (st.wb > 0) segs.push(`世界书~${f(st.wb)}`);
+              if (st.card > 0) segs.push(`设定~${f(st.card)}`);
+              if (st.note > 0) segs.push(`备注~${f(st.note)}`);
+              el.title = `质检当前可读约 ${f(st.total)} tok（${segs.join(' · ') || '空'}）；闲聊模式不注入，但仍显示诊断可读总量`;
+            }).catch(() => {});
+          }
+          hydrateSelectedWbTokensInBg(() => {
+            syncWbCountersInPlace('');
+            refreshDiagCtxTokenBadge();
+          if (typeof refreshDiagMemStat === 'function') refreshDiagMemStat();
+          });
+          refreshDiagCtxTokenBadge();
+
+          const pSel = cfgCard.querySelector('#mkw_ad_persona_sel');
+          pSel?.addEventListener('click', (e) => e.stopPropagation());
+          pSel?.addEventListener('change', (e) => {
+            e.stopPropagation();
+            if (typeof MKW_Personas === 'undefined') return;
+            const p = MKW_Personas.setActivePersona('diag', e.target.value, '');
+            if (p) notify(`已切换本卡测试组值班：${p.name}（${p.roleTitle}）`);
+            renderChatStream();
+          });
+          cfgCard.querySelector('#mkw_ad_cfg_toggle')?.addEventListener('click', () => {
+            autoCfgOpen = !autoCfgOpen;
+            renderCfgCard();
+          });
+          cfgCard.querySelectorAll('.mkw-ad-sw').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const k = btn.dataset.k;
+              const next = !MKW_AutoDiag.getSettings()[k];
+              MKW_AutoDiag.updateSetting(k, next);
+              btn.classList.toggle('is-on', next);
+              if (k === 'enableMsgFix' || k === 'enableVarFix') refreshDiagCtxTokenBadge();
+              if (k === 'masterEnabled') {
+                const box = cfgCard.querySelector('.mkw-ad-master-box');
+                const tip = cfgCard.querySelector('.mkw-ad-master-tip');
+                if (box) box.classList.toggle('is-on', next);
+                if (tip) tip.style.display = next ? 'block' : 'none';
+                if (next) notify('已启用接管：请记得关闭酒馆内置变量更新及其他处理变量的脚本');
+              }
+            });
+          });
+          cfgCard.querySelectorAll('.mkw-ad-help-btn').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const k = btn.dataset.help;
+              openHelpKey = openHelpKey === k ? '' : k;
+              cfgCard.querySelectorAll('.mkw-ad-help-btn').forEach((b) => b.classList.toggle('is-open', b.dataset.help === openHelpKey));
+              cfgCard.querySelectorAll('.mkw-ad-help-tip').forEach((el) => {
+                el.style.display = el.dataset.helpTip === openHelpKey ? 'block' : 'none';
+              });
+            });
+          });
+          cfgCard.querySelector('#mkw_ad_ctx_floors')?.addEventListener('change', (e) => {
+            MKW_AutoDiag.updateSetting('contextFloors', Number(e.target.value));
+          });
+          cfgCard.querySelector('#mkw_ad_pin_note')?.addEventListener('input', (e) => {
+            MKW_AutoDiag.setCardPinNote?.(e.target.value);
+          });
+          cfgCard.querySelector('#mkw_ad_wb_toggle')?.addEventListener('click', async () => {
+            autoWbOpen = !autoWbOpen;
+            renderCfgCard();
+            if (autoWbOpen && !wbBooksCache) {
+              wbBooksCache = await MKW_AutoDiag.listDiagWorldbooks();
+              renderCfgCard();
+            }
+          });
+          cfgCard.querySelector('#mkw_ad_wb_only_sel')?.addEventListener('click', () => {
+            autoWbOnlySelected = !autoWbOnlySelected;
+            renderCfgCard();
+          });
+          cfgCard.querySelector('#mkw_ad_wb_clear_all')?.addEventListener('click', () => {
+            MKW_AutoDiag.clearAllWbSelections();
+            cfgCard.querySelectorAll('.mkw-ad-wb-book-chk, .mkw-ad-wb-entry-chk').forEach((el) => { el.checked = false; });
+            cfgCard.querySelectorAll('.mkw-ad-wb-book-stat').forEach((el) => {
+              const isB = el.dataset.bound === '1';
+              const tot = el.dataset.total;
+              el.textContent = `${isB ? '绑定·' : ''}${tot ? `${tot}条` : '展开'}`;
+            });
+            syncWbCountersInPlace('');
+            if (autoWbOnlySelected) renderCfgCard();
+          });
+          cfgCard.querySelector('#mkw_ad_wb_refresh')?.addEventListener('click', async () => {
+            wbBooksCache = null;
+            wbEntriesCache.clear();
+            renderCfgCard();
+            wbBooksCache = await MKW_AutoDiag.listDiagWorldbooks();
+            renderCfgCard();
+          });
+          (() => {
+            const qInp = cfgCard.querySelector('#mkw_ad_wb_q');
+            if (!qInp) return;
+            let qTimer = null;
+            let qComp = false;
+            const applyQ = (val) => {
+              autoWbFilter = val || '';
+              renderCfgCard();
+              const qEl = cfgCard.querySelector('#mkw_ad_wb_q');
+              if (qEl) { qEl.focus(); qEl.setSelectionRange?.(qEl.value.length, qEl.value.length); }
+            };
+            qInp.addEventListener('compositionstart', () => { qComp = true; });
+            qInp.addEventListener('compositionend', (e) => { qComp = false; if (qTimer) clearTimeout(qTimer); qTimer = setTimeout(() => applyQ(e.target.value), 180); });
+            qInp.addEventListener('input', (e) => { if (qComp) return; if (qTimer) clearTimeout(qTimer); const v = e.target.value; qTimer = setTimeout(() => applyQ(v), 180); });
+          })();
+          cfgCard.querySelectorAll('.mkw-ad-wb-book-btn').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const bName = btn.dataset.book;
+              expandedWbBook = expandedWbBook === bName ? '' : bName;
+              renderCfgCard();
+              if (expandedWbBook && !wbEntriesCache.has(bName)) {
+                const entries = await MKW_AutoDiag.loadDiagWorldbookEntries(bName);
+                wbEntriesCache.set(bName, entries);
+                renderCfgCard();
+              }
+            });
+          });
+          cfgCard.querySelectorAll('.mkw-ad-wb-book-chk').forEach((chk) => {
+            chk.addEventListener('change', async () => {
+              const bName = chk.dataset.book;
+              let entries = wbEntriesCache.get(bName);
+              if (!entries) {
+                entries = await MKW_AutoDiag.loadDiagWorldbookEntries(bName);
+                wbEntriesCache.set(bName, entries);
+              }
+              MKW_AutoDiag.toggleWholeWorldbook(bName, entries.map((e) => e.uid), chk.checked);
+              cfgCard.querySelectorAll('.mkw-ad-wb-entry-chk').forEach((eChk) => {
+                if (eChk.dataset.book === bName) eChk.checked = chk.checked;
+              });
+              syncWbCountersInPlace(bName);
+            });
+          });
+          cfgCard.querySelectorAll('.mkw-ad-wb-entry-chk').forEach((chk) => {
+            chk.addEventListener('change', () => {
+              MKW_AutoDiag.toggleWbEntry(chk.dataset.book, chk.value, chk.checked);
+              syncWbCountersInPlace(chk.dataset.book);
+              refreshDiagCtxTokenBadge();
+            });
+          });
+          cfgCard.querySelector('#mkw_ad_clear_hist')?.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            if (!clearConfirmArmed) {
+              clearConfirmArmed = true;
+              clearTimeout(clearConfirmTimer);
+              clearConfirmTimer = setTimeout(() => {
+                clearConfirmArmed = false;
+                const btn = cfgCard.querySelector('#mkw_ad_clear_hist');
+                if (btn) { btn.textContent = '清空'; btn.classList.remove('mkw-btn-primary'); }
+              }, 3000);
+              const btn = cfgCard.querySelector('#mkw_ad_clear_hist');
+              if (btn) { btn.textContent = '确认清空?'; btn.classList.add('mkw-btn-primary'); }
+              return;
+            }
+            clearTimeout(clearConfirmTimer);
+            clearConfirmArmed = false;
+            const btn = cfgCard.querySelector('#mkw_ad_clear_hist');
+            if (btn) { btn.textContent = '清空'; btn.classList.remove('mkw-btn-primary'); }
+            await MKW_AutoDiag.clearHistory();
+            notify('已清空当前自动诊断对话记忆');
+          });
+
+          const nextCfgBody = cfgCard.querySelector('.mkw-ad-cfg-body');
+          const nextWbList = cfgCard.querySelector('.mkw-ad-wb-list');
+          const nextWbEntries = cfgCard.querySelector('.mkw-ad-wb-entries');
+          if (nextCfgBody && prevCfgTop > 0) nextCfgBody.scrollTop = prevCfgTop;
+          if (nextWbList && prevWbListTop > 0) nextWbList.scrollTop = prevWbListTop;
+          if (nextWbEntries && prevWbEntriesTop > 0) nextWbEntries.scrollTop = prevWbEntriesTop;
+        }
+
+        function renderChatStream() {
+          const adRouteHost = body.querySelector('#mkw_ad_route_banner_host');
+          if (adRouteHost && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.renderRouteNoticeBannerHtml === 'function') {
+            adRouteHost.innerHTML = MKW_Personas.renderRouteNoticeBannerHtml(typeof loadConfig === 'function' ? loadConfig() : {}, 'diag');
+            adRouteHost.querySelector('.mkw-route-banner-close')?.addEventListener('click', () => {
+              if (typeof MKW_Personas.dismissRouteBanner === 'function') MKW_Personas.dismissRouteBanner();
+              adRouteHost.innerHTML = '';
+            });
+          }
+          const chatBox = body.querySelector('#mkw_ad_chat_box');
+          if (!chatBox) return;
+          const prevChatTop = chatBox.scrollTop || 0;
+          const hist = MKW_AutoDiag.getHistory();
+          refreshDiagMemStat(hist);
+          const busy = MKW_AutoDiag.getIsBusy();
+          const profile = typeof MKW_VariableBridge !== 'undefined' && MKW_VariableBridge.detectCardVariableProfile
+            ? MKW_VariableBridge.detectCardVariableProfile()
+            : { isVariableCard: false };
+
+          const adWg = typeof MKW_Personas !== 'undefined' ? MKW_Personas.getWelcomeGreeting('diag', '') : null;
+          const adInputEl = body.querySelector('#mkw_ad_input');
+          if (adInputEl && adWg?.placeholder) adInputEl.placeholder = adWg.placeholder;
+          const diagVisFlags = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.computeVisibleMessageFlags === 'function'
+            ? MKW_Personas.computeVisibleMessageFlags(hist, 'diag', '')
+            : hist.map(() => true);
+          const hasVisibleDiagMsgs = hist.length > 0 && diagVisFlags.some(Boolean);
+          const fmtMiniTs = (t) => (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.formatCompactMsgTime === 'function'
+            ? (MKW_Personas.formatCompactMsgTime(t) || formatTs(t))
+            : formatTs(t));
+          const fmtAdRouteTag = (msgObj) => {
+            if (typeof MKW_Personas === 'undefined' || typeof MKW_Personas.renderRouteKindBadgeHtml !== 'function') return '';
+            const rk = msgObj?.routeKind || 'work';
+            return MKW_Personas.renderRouteKindBadgeHtml(rk);
+          };
+          chatBox.innerHTML = !hasVisibleDiagMsgs
+            ? `<div class="mkw-ad-empty-fill" style="text-align:left;padding:10px 12px;">
+                 <div style="font-weight:700;font-size:13px;color:var(--tr-accent,#285446);margin-bottom:4px;">${esc(adWg?.title || (profile.isVariableCard ? '🎲 变量卡已就绪（双轨诊断）' : '📄 纯文字卡（已自动跳过变量轨）'))}</div>
+                 <div style="font-size:12px;line-height:1.6;margin-bottom:5px;">${esc(adWg?.body || '点左下角「🩺 诊本楼」或直接发消息与 AI 对话；开启「每次回复后自动诊断」后将自动接管。')}</div>
+                 <div class="mkw-muted-line" style="font-size:11px;">当前状态：${profile.isVariableCard ? '🎲 变量卡已就绪（双轨巡检）' : '📄 纯文字卡（已自动跳过变量轨）'} · 开启「每次回复后自动诊断」后不打开弹窗也会自动运行。</div>
+               </div>`
+            : (() => {
+                const dVisIdx = [];
+                for (let k = 0; k < hist.length; k++) { if (diagVisFlags[k]) dVisIdx.push(k); }
+                const dLim = Number(chatBox._adVisLimit) || 30;
+                const dHidden = dVisIdx.length > 40 ? Math.max(0, dVisIdx.length - dLim) : 0;
+                const dMinIdx = dHidden > 0 ? dVisIdx[dHidden] : 0;
+                const dMore = dHidden > 0
+                  ? `<div style="text-align:center;padding:4px 0;"><button type="button" id="mkw_ad_load_more_btn" class="tr-btn xs sec" style="font-size:11px;">⬆️ 加载更早消息（还有 ${dHidden} 条）</button></div>`
+                  : '';
+                return dMore + hist.map((m, mIdx) => {
+                if (!diagVisFlags[mIdx] || mIdx < dMinIdx) return '';
+                if (m.isMemNotice || m.role === 'notice') {
+                  return `<div class="mkw-ad-mem-notice">🗜️ ${esc(m.content || '记忆已压缩')}</div>`;
+                }
+                if (m.role === 'user') {
+                  const isEditAd = editingDiagMsgId && editingDiagMsgId === m.id;
+                  return `
+                    <div class="mkw-ad-msg-user">
+                      <div class="mkw-ad-bubble-user">
+                        ${isEditAd ? `
+                          <div style="display:flex;flex-direction:column;gap:5px;min-width:190px;">
+                            <textarea class="mkw-ad-edit-ta" data-mid="${esc(m.id)}" rows="3" style="width:100%;box-sizing:border-box;font-size:12px;padding:6px 8px;border-radius:7px;border:1px solid var(--tr-bd);background:var(--tr-bg);color:var(--tr-tx);resize:vertical;">${esc(m.content)}</textarea>
+                            <div style="display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap;">
+                              <button type="button" class="mkw-ad-mini-btn mkw-ad-edit-cancel" data-mid="${esc(m.id)}">取消</button>
+                              <button type="button" class="mkw-ad-mini-btn mkw-ad-edit-save" data-mid="${esc(m.id)}">保存</button>
+                              <button type="button" class="mkw-ad-mini-btn mkw-ad-edit-save-retry" data-mid="${esc(m.id)}" ${busy ? 'disabled' : ''}>保存并重试</button>
+                            </div>
+                          </div>
+                        ` : esc(m.content)}
+                      </div>
+                      ${isEditAd ? '' : `
+                      <div class="mkw-ad-meta-row">
+                        <span class="mkw-ad-time mkw-msg-ts" style="font-size:9.5px;opacity:0.58;letter-spacing:0.2px;font-variant-numeric:tabular-nums;">${fmtMiniTs(m.timestamp)}</span>
+                        <button type="button" class="mkw-ad-mini-btn mkw-ad-edit-user" data-mid="${esc(m.id)}" ${busy ? 'disabled' : ''}>编辑</button>
+                        <button type="button" class="mkw-ad-mini-btn mkw-ad-retry-user" data-mid="${esc(m.id)}" ${busy ? 'disabled' : ''}>重试</button>
+                        <button type="button" class="mkw-ad-mini-btn mkw-ad-copy" data-mid="${esc(m.id)}">复制</button>
+                        <button type="button" class="mkw-ad-mini-btn mkw-ad-del" data-mid="${esc(m.id)}" ${busy ? 'disabled' : ''}>删除</button>
+                      </div>`}
+                    </div>
+                  `;
+                }
+                const dr = m.diagResult;
+                if (!dr) {
+                  const rawTxt = String(m.rawReply || '').trim();
+                  const spTag = (m.speaker?.badge || m.speaker?.name) ? `<div style="font-size:10.5px;font-weight:700;color:var(--tr-gold,var(--tr-accent,#8D6A38));margin-bottom:3px;">${m.speaker.badge ? esc(m.speaker.badge) : `${m.speaker.mode === 'tool' ? '🛠️ ' : '✨ '}${esc(m.speaker.name)}`}</div>` : '';
+                  return `
+                    <div class="mkw-ad-msg-ai">
+                      <div class="mkw-ad-card">
+                        ${spTag}
+                        <div style="font-size:12.5px;font-weight:700;color:${m.isError ? 'var(--tr-err,#dc2626)' : 'var(--tr-tx,#141824)'};">${esc(m.isError ? m.content : (typeof stripAiThinkingAndWrappers === 'function' ? stripAiThinkingAndWrappers(m.content) : m.content))}</div>
+                        ${rawTxt ? `<div class="mkw-ad-prose">${esc(rawTxt)}</div>` : ''}
+                        <div class="mkw-ad-track">
+                          <div class="mkw-ad-track-row">
+                            <span class="mkw-ad-track-txt"><strong>📝 正文/美化：</strong>未改动</span>
+                          </div>
+                        </div>
+                        <div class="mkw-ad-track is-err">
+                          <div class="mkw-ad-track-row">
+                            <span class="mkw-ad-track-txt"><strong>🎲 变量更新：</strong>失败未更新（已保留原变量并刷新状态栏）</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="mkw-ad-foot-ops">
+                        <span class="mkw-ad-time mkw-msg-ts" style="font-size:9.5px;opacity:0.58;letter-spacing:0.2px;font-variant-numeric:tabular-nums;">${fmtMiniTs(m.timestamp)}</span>
+                        <div class="mkw-ad-ops-grp">
+                          <button type="button" class="mkw-ad-mini-btn mkw-ad-rerun" data-mid="${esc(m.id)}" ${busy ? 'disabled' : ''}>重试</button>
+                          <button type="button" class="mkw-ad-mini-btn mkw-ad-copy" data-mid="${esc(m.id)}">复制</button>
+                          <button type="button" class="mkw-ad-mini-btn mkw-ad-del" data-mid="${esc(m.id)}" ${busy ? 'disabled' : ''}>删除</button>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                }
+                const mf = dr.messageFix || { needed: false, reason: '无异常', patches: [] };
+                const vf = dr.variableFix || { needed: false, reason: '无异常', patch: {} };
+                const varKeys = Object.keys(vf.patch || {}).slice(0, 4).join('、');
+                const proseTxt = String(m.content || dr.summary || '').trim();
+                const detailBlocks = [];
+                if (mf.needed && Array.isArray(mf.patches) && mf.patches.length > 0) {
+                  detailBlocks.push(`【正文补丁 (${mf.patches.length}处)】\n` + mf.patches.map((p, i) => `#${i + 1} 替换:\n- 原文: ${p.find}\n+ 改为: ${p.replace}`).join('\n'));
+                }
+                if (vf.needed && vf.patch && Object.keys(vf.patch).length > 0) {
+                  detailBlocks.push(`【变量改动 Patch】\n${JSON.stringify(vf.patch, null, 2)}`);
+                }
+                if (m.rawReply) {
+                  detailBlocks.push(`【模型完整原始回复】\n${m.rawReply}`);
+                }
+                const spTag2 = (m.speaker?.badge || m.speaker?.name) ? `<div style="font-size:10.5px;font-weight:700;color:var(--tr-gold,var(--tr-accent,#8D6A38));margin-bottom:3px;">${m.speaker.badge ? esc(m.speaker.badge) : `${m.speaker.mode === 'tool' ? '🛠️ ' : '✨ '}${esc(m.speaker.name)}`}</div>` : '';
+                const isPureCasualCard = Boolean((dr._isPureChat || m.routeKind === 'casual') && !mf.needed && !vf.needed && !dr._missingPatchWarn);
+                if (isPureCasualCard && proseTxt) {
+                  const casualParts = typeof splitCasualVisualBubbles === 'function' ? splitCasualVisualBubbles(proseTxt, 3) : [proseTxt];
+                  return `
+                    <div class="mkw-ad-msg-ai" style="gap:5px;">
+                      ${casualParts.map((seg, segIdx) => `
+                        <div class="mkw-ad-card">
+                          ${segIdx === 0 ? spTag2 : ''}
+                          <div class="mkw-ad-prose">${esc(seg)}</div>
+                        </div>
+                      `).join('')}
+                      <div class="mkw-ad-foot-ops">
+                        <span style="display:inline-flex;align-items:center;gap:4px;"><span class="mkw-ad-time mkw-msg-ts" style="font-size:9.5px;opacity:0.58;letter-spacing:0.1px;font-variant-numeric:tabular-nums;">${fmtMiniTs(m.timestamp)}</span>${fmtAdRouteTag(m)}</span>
+                        <div class="mkw-ad-ops-grp">
+                          <button type="button" class="mkw-ad-mini-btn mkw-ad-rerun" data-mid="${esc(m.id)}" ${busy ? 'disabled' : ''}>重试</button>
+                          <button type="button" class="mkw-ad-mini-btn mkw-ad-copy" data-mid="${esc(m.id)}">复制</button>
+                          <button type="button" class="mkw-ad-mini-btn mkw-ad-del" data-mid="${esc(m.id)}" ${busy ? 'disabled' : ''}>删除</button>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                }
+                return `
+                  <div class="mkw-ad-msg-ai">
+                    <div class="mkw-ad-card">
+                      ${spTag2}
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                        <span style="font-size:12px;font-weight:700;">${dr._isPureChat && !mf.needed && !vf.needed ? '💬 闲聊' : `${m.isAuto ? '🤖 自动诊断' : '🩺 诊断结果'}${m.targetFloor >= 0 ? ` · #${m.targetFloor}楼` : ''}`}</span>
+                      </div>
+                      ${proseTxt ? `<div class="mkw-ad-prose">${esc(proseTxt)}</div>` : ''}
+                      ${dr._isPureChat && !mf.needed && !vf.needed && !dr._missingPatchWarn ? '' : `
+                      <div class="mkw-ad-track ${!mf.needed ? 'is-ok' : ''}">
+                        <div class="mkw-ad-track-row">
+                          <span class="mkw-ad-track-txt"><strong>📝 正文/美化：</strong>${mf.needed ? esc(mf.reason) : '无异常（已跳过）'}</span>
+                          ${mf.needed ? `<div class="mkw-ad-track-act">${m.msgApplied
+                            ? `<button type="button" class="mkw-btn mkw-ad-act-btn mkw-ad-msg-rb" data-mid="${esc(m.id)}">↩️ 撤回正文</button>`
+                            : `<button type="button" class="mkw-btn mkw-btn-primary mkw-ad-act-btn mkw-ad-msg-apply" data-mid="${esc(m.id)}">应用正文</button>`}</div>` : ''}
+                        </div>
+                      </div>
+                      ${dr._fromReasoning ? `<div style="font-size:11px;padding:4px 8px;border-radius:7px;background:rgba(141,106,56,0.12);border:1px solid rgba(141,106,56,0.35);color:var(--tr-gold,var(--tr-accent,#8D6A38));">💡 已从思考过程抢救出可执行补丁，请核对明细后点应用</div>` : ''}
+                      ${dr._missingPatchWarn && !vf.needed && !mf.needed ? `
+                      <div class="mkw-ad-track" style="border-color:rgba(217,119,6,0.45);background:rgba(217,119,6,0.10);">
+                        <div class="mkw-ad-track-row">
+                          <span class="mkw-ad-track-txt" style="color:var(--tr-gold,#b45309);"><strong>⚠️ 未产出可执行补丁：</strong>模型正文说明了改动，但末尾 JSON 补丁为空</span>
+                          <div class="mkw-ad-track-act"><button type="button" class="mkw-btn mkw-btn-primary mkw-ad-act-btn mkw-ad-complete-json" data-mid="${esc(m.id)}" ${busy ? 'disabled' : ''}>🧩 补出补丁</button></div>
+                        </div>
+                      </div>` : `
+                      <div class="mkw-ad-track ${!vf.needed ? 'is-ok' : ''}">
+                        <div class="mkw-ad-track-row">
+                          <span class="mkw-ad-track-txt"><strong>🎲 变量更新：</strong>${vf.needed ? esc(vf.reason) + (varKeys ? ` (${esc(varKeys)})` : '') : '无异常'}</span>
+                          ${vf.needed ? `<div class="mkw-ad-track-act">${m.varApplied
+                            ? `<button type="button" class="mkw-btn mkw-ad-act-btn mkw-ad-var-rb" data-mid="${esc(m.id)}">↩️ 撤回变量</button>`
+                            : `<button type="button" class="mkw-btn mkw-btn-primary mkw-ad-act-btn mkw-ad-var-apply" data-mid="${esc(m.id)}">应用变量</button>`}</div>` : ''}
+                        </div>
+                      </div>`}`}
+                      ${detailBlocks.length > 0 ? `
+                      <details class="mkw-ad-details">
+                        <summary>🔍 查看改动明细与原始回复</summary>
+                        <pre class="mkw-ad-detail-pre">${esc(detailBlocks.join('\n\n'))}</pre>
+                      </details>` : ''}
+                    </div>
+                    <div class="mkw-ad-foot-ops">
+                      <span style="display:inline-flex;align-items:center;gap:4px;"><span class="mkw-ad-time mkw-msg-ts" style="font-size:9.5px;opacity:0.58;letter-spacing:0.1px;font-variant-numeric:tabular-nums;">${fmtMiniTs(m.timestamp)}${m.varApplied && m.varWriteBackSnap ? ' · 已写回正文' : ''}</span>${fmtAdRouteTag(m)}</span>
+                      <div class="mkw-ad-ops-grp">
+                        <button type="button" class="mkw-ad-mini-btn mkw-ad-rerun" data-mid="${esc(m.id)}" ${busy ? 'disabled' : ''}>重试</button>
+                        <button type="button" class="mkw-ad-mini-btn mkw-ad-copy" data-mid="${esc(m.id)}">复制</button>
+                        <button type="button" class="mkw-ad-mini-btn mkw-ad-del" data-mid="${esc(m.id)}" ${busy ? 'disabled' : ''}>删除</button>
+                      </div>
+                    </div>
+                  </div>
+                `;
+              }).join('');
+              })();
+          chatBox.querySelector('#mkw_ad_load_more_btn')?.addEventListener('click', () => { chatBox._adVisLimit = (Number(chatBox._adVisLimit) || 30) + 30; renderChat(false); });
+
+          const sendBtn = body.querySelector('#mkw_ad_send');
+          const quickBtn = body.querySelector('#mkw_ad_run_now');
+          if (sendBtn) sendBtn.disabled = busy;
+          if (quickBtn) {
+            quickBtn.disabled = busy;
+            quickBtn.textContent = busy ? '诊断中...' : '🩺 诊本楼';
+          }
+
+          if (scrollBottom) {
+            const snapAdChat = () => {
+              const cur = body.querySelector('#mkw_ad_chat_box') || chatBox;
+              if (cur) cur.scrollTop = cur.scrollHeight;
+            };
+            snapAdChat();
+            if (typeof requestAnimationFrame === 'function') {
+              requestAnimationFrame(() => {
+                snapAdChat();
+                requestAnimationFrame(snapAdChat);
+              });
+            }
+            setTimeout(snapAdChat, 60);
+            setTimeout(snapAdChat, 160);
+          } else if (prevChatTop > 0) {
+            chatBox.scrollTop = prevChatTop;
+            if (typeof requestAnimationFrame === 'function') {
+              requestAnimationFrame(() => {
+                const cur = body.querySelector('#mkw_ad_chat_box') || chatBox;
+                if (cur) cur.scrollTop = prevChatTop;
+              });
+            }
+          }
+
+          chatBox.querySelectorAll('.mkw-ad-edit-user').forEach((b) => {
+            b.addEventListener('click', (e) => {
+              e.stopPropagation();
+              if (MKW_AutoDiag.getIsBusy()) return;
+              editingDiagMsgId = String(b.dataset.mid || '');
+              render(body, { notify, esc, SVG, formatTs, copyText, scrollBottom: false });
+            });
+          });
+          chatBox.querySelectorAll('.mkw-ad-edit-cancel').forEach((b) => {
+            b.addEventListener('click', (e) => {
+              e.stopPropagation();
+              editingDiagMsgId = '';
+              render(body, { notify, esc, SVG, formatTs, copyText, scrollBottom: false });
+            });
+          });
+          chatBox.querySelectorAll('.mkw-ad-edit-save').forEach((b) => {
+            b.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              const mid = String(b.dataset.mid || '');
+              const ta = chatBox.querySelector(`.mkw-ad-edit-ta[data-mid="${mid}"]`);
+              const nextTxt = String(ta?.value || '').trim();
+              if (!nextTxt) { notify('消息内容不能为空'); return; }
+              editingDiagMsgId = '';
+              const r = await MKW_AutoDiag.updateUserMessage(mid, nextTxt);
+              if (r?.ok) notify('已保存修改');
+            });
+          });
+          chatBox.querySelectorAll('.mkw-ad-edit-save-retry').forEach((b) => {
+            b.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              if (MKW_AutoDiag.getIsBusy()) return;
+              const mid = String(b.dataset.mid || '');
+              const ta = chatBox.querySelector(`.mkw-ad-edit-ta[data-mid="${mid}"]`);
+              const nextTxt = String(ta?.value || '').trim();
+              if (!nextTxt) { notify('消息内容不能为空'); return; }
+              editingDiagMsgId = '';
+              await MKW_AutoDiag.updateUserMessage(mid, nextTxt);
+              await MKW_AutoDiag.retryUserMessage(mid);
+            });
+          });
+          chatBox.querySelectorAll('.mkw-ad-retry-user').forEach((b) => {
+            b.addEventListener('click', (e) => {
+              e.stopPropagation();
+              if (MKW_AutoDiag.getIsBusy()) return;
+              MKW_AutoDiag.retryUserMessage(b.dataset.mid);
+            });
+          });
+          chatBox.querySelectorAll('.mkw-ad-rerun').forEach((b) => {
+            b.addEventListener('click', (e) => { e.stopPropagation(); MKW_AutoDiag.rerunDiagnosis(b.dataset.mid); });
+          });
+          chatBox.querySelectorAll('.mkw-ad-copy').forEach((b) => {
+            b.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const item = MKW_AutoDiag.getHistory().find((x) => x.id === b.dataset.mid);
+              if (!item) return;
+              const txt = String(item.rawReply || item.content || '').trim();
+              if (typeof copyText === 'function') copyText(txt, '回复正文');
+              else notify('已复制回复正文');
+            });
+          });
+          chatBox.querySelectorAll('.mkw-ad-del').forEach((b) => {
+            b.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              const r = await MKW_AutoDiag.deleteMessage(b.dataset.mid);
+              if (r?.ok) notify('已删除该条消息并同步记忆');
+            });
+          });
+          chatBox.querySelectorAll('.mkw-ad-msg-apply').forEach((b) => {
+            b.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const r = MKW_AutoDiag.applyMessageFix(b.dataset.mid);
+              notify(r.ok ? '已应用正文修复' : (r.reason || '应用失败'));
+            });
+          });
+          chatBox.querySelectorAll('.mkw-ad-msg-rb').forEach((b) => {
+            b.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const r = MKW_AutoDiag.rollbackMessageFix(b.dataset.mid);
+              notify(r.ok ? '已撤回正文修复' : (r.reason || '撤回失败'));
+            });
+          });
+          chatBox.querySelectorAll('.mkw-ad-var-apply').forEach((b) => {
+            b.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const r = MKW_AutoDiag.applyVariableFix(b.dataset.mid);
+              notify(r.ok ? '已应用变量更新' : (r.reason || '应用失败'));
+            });
+          });
+          chatBox.querySelectorAll('.mkw-ad-var-rb').forEach((b) => {
+            b.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const r = MKW_AutoDiag.rollbackVariableFix(b.dataset.mid);
+              notify(r.ok ? '已撤回变量更新' : (r.reason || '撤回失败'));
+            });
+          });
+          chatBox.querySelectorAll('.mkw-ad-complete-json').forEach((b) => {
+            b.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              const item = MKW_AutoDiag.getHistory().find((x) => x.id === b.dataset.mid);
+              if (!item) return;
+              const baseReq = String(item.userPrompt || '').trim();
+              const prompt = (baseReq ? `${baseReq}\n` : '') + '请直接把你刚才口头说明的全部变量/正文改动完整写入末尾 ```json 的 variableFix.patch / messageFix.patches 中，严禁留空，并将对应 needed 设为 true。';
+              const r = await MKW_AutoDiag.runDiagnosis({ targetFloor: item.targetFloor >= 0 ? item.targetFloor : -1, userPrompt: prompt, isAuto: false });
+              if (r?.ok) notify('已补出诊断补丁');
+            });
+          });
+        }
+
+        activeRenderCfgCard = renderCfgCard;
+        renderCfgCard();
+        renderChatStream();
+      }
+
+  function isCfgOpen() { return autoCfgOpen; }
+  function toggleCfg() {
+    autoCfgOpen = !autoCfgOpen;
+    if (typeof activeRenderCfgCard === 'function') activeRenderCfgCard();
+    if (typeof activeSyncAutoBtn === 'function') activeSyncAutoBtn(autoCfgOpen);
+    return autoCfgOpen;
+  }
+  function setAutoBtnSync(fn) { activeSyncAutoBtn = typeof fn === 'function' ? fn : null; }
+
+  return { render, resetWbCache, isCfgOpen, toggleCfg, setAutoBtnSync };
+})();

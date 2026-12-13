@@ -1,0 +1,507 @@
+  // ===== index.js =====
+/**
+ * 幕后工坊 入口文件（兼容 SillyTavern、TT酒馆及 ACU 可视化前端）
+ * 默认仅挂载聊天框左侧魔法棒（#extensionsMenu），可在顶栏版本号浮层中自由开启输入框旁图标或贴边半球悬浮球（至少保留 1 个入口）
+ */
+
+let bootTimer = null;
+let bootObs = null;
+let cardWatchTimer = null;
+let cardSwitchDelayTimer = null;
+let updateCheckTimer = null;
+let orbAutoDockTimer = null;
+let orbResizeCleanup = null;
+let sealDelayTimer = null;
+let firstWatchTimer = null;
+let obsTimeoutTimer = null;
+let lastWatchedAvatar = '';
+let disposed = false;
+const hostCleanupFns = [];
+
+function registerHostListener(es, eventName, fn) {
+  if (!es || typeof es.on !== 'function' || !eventName) return false;
+  es.on(eventName, fn);
+  hostCleanupFns.push(() => {
+    try {
+      if (typeof es.removeListener === 'function') es.removeListener(eventName, fn);
+      else if (typeof es.off === 'function') es.off(eventName, fn);
+    } catch {}
+  });
+  return true;
+}
+
+function registerHelperEvent(eon, eventName, fn) {
+  if (typeof eon !== 'function' || !eventName) return false;
+  const ret = eon(eventName, fn);
+  hostCleanupFns.push(() => {
+    try {
+      if (ret && typeof ret.stop === 'function') { ret.stop(); return; }
+      const rem = (typeof eventRemoveListener === 'function' ? eventRemoveListener : null) || getTopWin()?.eventRemoveListener;
+      if (typeof rem === 'function') rem(eventName, fn);
+    } catch {}
+  });
+  return true;
+}
+
+function getEntryPrefs() {
+  const raw = (cfg && cfg.ui && cfg.ui.entries && typeof cfg.ui.entries === 'object') ? cfg.ui.entries : {};
+  const prefs = {
+    wand: raw.wand !== undefined ? Boolean(raw.wand) : true,
+    input: raw.input !== undefined ? Boolean(raw.input) : false,
+    orb: raw.orb !== undefined ? Boolean(raw.orb) : false,
+  };
+  if (!prefs.wand && !prefs.input && !prefs.orb) {
+    prefs.wand = true;
+  }
+  return prefs;
+}
+
+function setEntryPref(key, enabled) {
+  if (!['wand', 'input', 'orb'].includes(key)) return { ok: false, reason: '未知入口项' };
+  const cur = getEntryPrefs();
+  const nextVal = Boolean(enabled);
+  const next = { ...cur, [key]: nextVal };
+  if (!next.wand && !next.input && !next.orb) {
+    return { ok: false, reason: '至少保留 1 个入口，防止关闭后无法呼出幕后工坊' };
+  }
+  if (!cfg.ui || typeof cfg.ui !== 'object') cfg.ui = {};
+  cfg.ui.entries = next;
+  try { saveConfig(cfg); } catch {}
+  syncWorkshopEntries();
+  return { ok: true, entries: next };
+}
+
+function getOrbPosPref() {
+  const raw = (cfg && cfg.ui && cfg.ui.orbPos && typeof cfg.ui.orbPos === 'object') ? cfg.ui.orbPos : {};
+  const side = raw.side === 'left' ? 'left' : 'right';
+  const topPct = Number.isFinite(Number(raw.topPct)) ? Math.max(10, Math.min(86, Number(raw.topPct))) : 68;
+  return { side, topPct };
+}
+
+function saveOrbPosPref(side, topPct) {
+  if (!cfg.ui || typeof cfg.ui !== 'object') cfg.ui = {};
+  cfg.ui.orbPos = {
+    side: side === 'left' ? 'left' : 'right',
+    topPct: Math.max(10, Math.min(86, Math.round(Number(topPct) || 68))),
+  };
+  try { saveConfig(cfg); } catch {}
+}
+
+function scheduleCardSwitchSeal(emitSwitchEvent = true) {
+  if (disposed) return;
+  try { if (typeof resetWbClearConfirm === 'function') resetWbClearConfirm(); } catch {}
+  try {
+    const mdNow = getTopWin().document.getElementById(MODAL_ID);
+    const bdNow = getTopWin().document.getElementById(BACKDROP_ID);
+    if (mdNow && bdNow && bdNow.classList.contains('open') && typeof syncCardChatSession === 'function') {
+      syncCardChatSession(mdNow);
+    }
+  } catch {}
+  if (cardSwitchDelayTimer) clearTimeout(cardSwitchDelayTimer);
+  cardSwitchDelayTimer = setTimeout(() => {
+    cardSwitchDelayTimer = null;
+    if (disposed) return;
+    if (emitSwitchEvent) {
+      try { if (typeof MKW_EventBus !== 'undefined') MKW_EventBus.emit('host:card_changed'); } catch {}
+    }
+    const md = getTopWin().document.getElementById(MODAL_ID);
+    const bd = getTopWin().document.getElementById(BACKDROP_ID);
+    const isModalOpen = Boolean(md && bd && bd.classList.contains('open'));
+    if (isModalOpen) {
+      const ric = getTopWin()?.requestIdleCallback;
+      const runSeal = () => { if (disposed) return; try { autoSealOriginBackupIfNeeded(md); } catch {} };
+      if (typeof ric === 'function') ric(runSeal, { timeout: 3500 });
+      else { if (sealDelayTimer) clearTimeout(sealDelayTimer); sealDelayTimer = setTimeout(() => { sealDelayTimer = null; runSeal(); }, 1500); }
+    }
+    if (cfg?.taopiTargetMode === 'global') {
+      syncGlobalTaopiBookActivation();
+    }
+    if (isModalOpen) {
+      syncCardChatSession(md);
+      refreshAllViews();
+    }
+  }, 700);
+}
+
+function checkWatchedAvatarChange() {
+  if (disposed) return;
+  try {
+    const curKey = typeof getCurrentCharacterKeyFast === 'function'
+      ? getCurrentCharacterKeyFast()
+      : '';
+    if (curKey && curKey !== lastWatchedAvatar) {
+      const hadPrev = Boolean(lastWatchedAvatar);
+      lastWatchedAvatar = curKey;
+      scheduleCardSwitchSeal(hadPrev);
+    }
+  } catch {}
+}
+
+function disposeWorkshop() {
+  if (disposed) return;
+  disposed = true;
+  if (bootTimer) { clearInterval(bootTimer); bootTimer = null; }
+  try { albRevokeThumbs(true); albRevokeFull(); } catch {}
+  if (cardWatchTimer) { clearInterval(cardWatchTimer); cardWatchTimer = null; }
+  if (cardSwitchDelayTimer) { clearTimeout(cardSwitchDelayTimer); cardSwitchDelayTimer = null; }
+  if (updateCheckTimer) { clearTimeout(updateCheckTimer); updateCheckTimer = null; }
+  if (orbAutoDockTimer) { clearTimeout(orbAutoDockTimer); orbAutoDockTimer = null; }
+  if (sealDelayTimer) { clearTimeout(sealDelayTimer); sealDelayTimer = null; }
+  if (firstWatchTimer) { clearTimeout(firstWatchTimer); firstWatchTimer = null; }
+  if (obsTimeoutTimer) { clearTimeout(obsTimeoutTimer); obsTimeoutTimer = null; }
+  if (typeof orbResizeCleanup === 'function') { try { orbResizeCleanup(); } catch {} orbResizeCleanup = null; }
+  try { window.removeEventListener('pagehide', disposeWorkshop); } catch {}
+  if (bootObs) { try { bootObs.disconnect(); } catch {} bootObs = null; }
+  while (hostCleanupFns.length > 0) {
+    const fn = hostCleanupFns.pop();
+    try { fn(); } catch {}
+  }
+  try { if (typeof disposeWorkbenchListeners === 'function') disposeWorkbenchListeners(); } catch {}
+  try { if (typeof MKW_DraftStore !== 'undefined') MKW_DraftStore.flush?.(); } catch {}
+  try { if (typeof closeSharedLocalDB === 'function') closeSharedLocalDB(); } catch {}
+  try { if (typeof closeSharedAlbumDB === 'function') closeSharedAlbumDB(); } catch {}
+  try { if (typeof MKW_AutoDiag !== 'undefined') { MKW_AutoDiag.dispose?.(); MKW_AutoDiag.cancelOrAbort?.({ silent: true }); MKW_AutoDiag.restoreMvuButtons?.(); } } catch {}
+  try { if (typeof MKW_AutoDiagPill !== 'undefined') MKW_AutoDiagPill.destroy?.(); } catch {}
+  try {
+    const topDoc = getTopWin().document;
+    for (const id of [BACKDROP_ID, TOAST_ID, MENU_ITEM_ID, INPUT_BTN_ID, FLOAT_ORB_ID, 'mkw_ad_float_pill']) {
+      const el = topDoc.getElementById(id);
+      if (el) el.remove();
+    }
+  } catch {}
+}
+
+function mountMagicWandMenuItem() {
+  if (disposed) return true;
+  const topDoc = getTopWin().document;
+  const existing = topDoc.getElementById(MENU_ITEM_ID);
+  const prefs = getEntryPrefs();
+  if (!prefs.wand) {
+    if (existing) existing.remove();
+    return true;
+  }
+  const menu = topDoc.getElementById('extensionsMenu');
+  if (!menu) return false;
+  if (existing) return true;
+
+  const item = topDoc.createElement('div');
+  item.id = MENU_ITEM_ID;
+  item.className = 'list-group-item flex-container flexGap5 interactable';
+  item.style.cursor = 'pointer';
+  item.innerHTML = `<i class="fa-solid fa-wand-magic-sparkles" style="color:#C9A96E;"></i><span>${EXT_NAME}</span>`;
+  item.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    toggleModal();
+  });
+  menu.appendChild(item);
+  return true;
+}
+
+function mountInputBarButton() {
+  if (disposed) return true;
+  const topDoc = getTopWin().document;
+  const existing = topDoc.getElementById(INPUT_BTN_ID);
+  const prefs = getEntryPrefs();
+  if (!prefs.input) {
+    if (existing) existing.remove();
+    return true;
+  }
+  if (existing) return true;
+
+  const leftForm = topDoc.getElementById('leftSendForm');
+  const sendForm = topDoc.getElementById('send_form');
+  const sendTa = topDoc.getElementById('send_textarea');
+  const hostContainer = leftForm || sendForm;
+  if (!hostContainer) return false;
+
+  const btn = topDoc.createElement('div');
+  btn.id = INPUT_BTN_ID;
+  btn.className = 'trtp-input-entry-btn interactable';
+  btn.setAttribute('role', 'button');
+  btn.setAttribute('tabindex', '0');
+  btn.setAttribute('title', `打开${EXT_NAME}`);
+  btn.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i>';
+  btn.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    toggleModal();
+  });
+
+  if (leftForm) {
+    leftForm.appendChild(btn);
+  } else if (sendTa && sendTa.parentNode === sendForm) {
+    sendForm.insertBefore(btn, sendTa);
+  } else {
+    sendForm.appendChild(btn);
+  }
+  return true;
+}
+
+function mountFloatingOrb() {
+  if (disposed) return true;
+  const topWin = getTopWin();
+  const topDoc = topWin.document;
+  const existing = topDoc.getElementById(FLOAT_ORB_ID);
+  const prefs = getEntryPrefs();
+  if (!prefs.orb) {
+    if (orbAutoDockTimer) { clearTimeout(orbAutoDockTimer); orbAutoDockTimer = null; }
+    if (typeof orbResizeCleanup === 'function') { try { orbResizeCleanup(); } catch {} orbResizeCleanup = null; }
+    if (existing) existing.remove();
+    return true;
+  }
+  if (!topDoc.body) return false;
+  if (existing) return true;
+
+  const orb = topDoc.createElement('div');
+  orb.id = FLOAT_ORB_ID;
+  orb.className = 'trtp-float-orb';
+  orb.setAttribute('role', 'button');
+  orb.setAttribute('tabindex', '0');
+  orb.setAttribute('title', `${EXT_NAME}（拖动贴边可收成半球）`);
+  orb.innerHTML = '<span class="trtp-float-orb-ico">工</span>';
+
+  let pos = getOrbPosPref();
+  let docked = true;
+  let dragState = null;
+
+  const applyOrbPosition = () => {
+    const vh = Math.max(320, topWin.innerHeight || 640);
+    const vw = Math.max(320, topWin.innerWidth || 390);
+    const topPx = Math.max(48, Math.min(vh - 72, Math.round((pos.topPct / 100) * vh)));
+    orb.style.top = `${topPx}px`;
+    orb.classList.remove('dock-left', 'dock-right');
+    if (docked) {
+      if (pos.side === 'left') {
+        orb.classList.add('dock-left');
+        orb.style.left = '0px';
+      } else {
+        orb.classList.add('dock-right');
+        orb.style.left = `${Math.max(0, vw - 22)}px`;
+      }
+    } else {
+      orb.style.left = pos.side === 'left' ? '8px' : `${Math.max(8, vw - 50)}px`;
+    }
+  };
+
+  const scheduleDock = () => {
+    if (orbAutoDockTimer) clearTimeout(orbAutoDockTimer);
+    orbAutoDockTimer = setTimeout(() => {
+      if (disposed || dragState) return;
+      docked = true;
+      applyOrbPosition();
+    }, 2400);
+  };
+
+  orb.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    e.stopPropagation();
+    if (orbAutoDockTimer) { clearTimeout(orbAutoDockTimer); orbAutoDockTimer = null; }
+    try { orb.setPointerCapture(e.pointerId); } catch {}
+    const rect = orb.getBoundingClientRect();
+    dragState = {
+      startX: e.clientX,
+      startY: e.clientY,
+      offsetX: e.clientX - rect.left,
+      offsetY: e.clientY - rect.top,
+      moved: false,
+    };
+    orb.classList.add('is-dragging');
+    orb.classList.remove('dock-left', 'dock-right');
+  });
+
+  orb.addEventListener('pointermove', (e) => {
+    if (!dragState) return;
+    if (!Number.isFinite(e?.clientX) || !Number.isFinite(e?.clientY)) return;
+    const dx = e.clientX - dragState.startX;
+    const dy = e.clientY - dragState.startY;
+    if (Math.hypot(dx, dy) > 6) dragState.moved = true;
+    if (!dragState.moved) return;
+    const vw = Math.max(320, topWin.innerWidth || 390);
+    const vh = Math.max(320, topWin.innerHeight || 640);
+    const rawX = e.clientX - (Number.isFinite(dragState.offsetX) ? dragState.offsetX : 21);
+    const rawY = e.clientY - (Number.isFinite(dragState.offsetY) ? dragState.offsetY : 21);
+    if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) return;
+    const x = Math.max(0, Math.min(vw - 42, rawX));
+    const y = Math.max(44, Math.min(vh - 68, rawY));
+    orb.style.left = `${x}px`;
+    orb.style.top = `${y}px`;
+  });
+
+  const finishDrag = (e) => {
+    if (!dragState) return;
+    const moved = dragState.moved;
+    dragState = null;
+    orb.classList.remove('is-dragging');
+
+    if (!moved) {
+      if (docked) {
+        docked = false;
+        applyOrbPosition();
+        scheduleDock();
+      } else {
+        toggleModal();
+        scheduleDock();
+      }
+      return;
+    }
+
+    const vw = Math.max(320, topWin.innerWidth || 390);
+    const vh = Math.max(320, topWin.innerHeight || 640);
+    const rect = orb.getBoundingClientRect();
+    const rawCenterX = Number.isFinite(e?.clientX) ? e.clientX : (Number.isFinite(rect.left) ? rect.left + 21 : vw);
+    const rawTop = Number.isFinite(rect.top) ? rect.top : Math.round((pos.topPct / 100) * vh);
+    pos.side = rawCenterX < vw / 2 ? 'left' : 'right';
+    const nextPct = Math.round((rawTop / vh) * 100);
+    pos.topPct = Number.isFinite(nextPct) ? Math.max(10, Math.min(86, nextPct)) : 68;
+    saveOrbPosPref(pos.side, pos.topPct);
+    docked = true;
+    applyOrbPosition();
+  };
+
+  orb.addEventListener('pointerup', finishDrag);
+  orb.addEventListener('pointercancel', finishDrag);
+
+  const onResize = () => { if (!disposed && !dragState) applyOrbPosition(); };
+  if (typeof orbResizeCleanup === 'function') { try { orbResizeCleanup(); } catch {} }
+  topWin.addEventListener('resize', onResize);
+  orbResizeCleanup = () => { try { topWin.removeEventListener('resize', onResize); } catch {} };
+
+  topDoc.body.appendChild(orb);
+  applyOrbPosition();
+  return true;
+}
+
+function syncWorkshopEntries() {
+  const okWand = mountMagicWandMenuItem();
+  const okInput = mountInputBarButton();
+  const okOrb = mountFloatingOrb();
+  return okWand && okInput && okOrb;
+}
+
+let helperBtnBound = false;
+function bindHelperScriptButton() {
+  if (helperBtnBound || disposed) return;
+  try {
+    const gbe = typeof getButtonEvent === 'function' ? getButtonEvent : getTopWin()?.getButtonEvent;
+    const eon = typeof eventOn === 'function' ? eventOn : getTopWin()?.eventOn;
+    if (typeof gbe === 'function' && typeof eon === 'function') {
+      const evName = gbe(`🪄 ${EXT_NAME}`);
+      if (evName) {
+        helperBtnBound = true;
+        registerHelperEvent(eon, evName, () => { if (!disposed) toggleModal(); });
+      }
+    }
+  } catch {}
+}
+
+function bindHostCardSwitchWatcher() {
+  if (disposed) return;
+  let boundChatViaEs = false;
+  const onHostSwitch = () => { if (!disposed) scheduleCardSwitchSeal(); };
+  try {
+    const ctx = getSTContext();
+    const es = ctx?.eventSource || getTopWin()?.eventSource;
+    const et = ctx?.event_types || getTopWin()?.event_types;
+    if (es && typeof es.on === 'function' && et) {
+      if (et.CHAT_CHANGED) boundChatViaEs = registerHostListener(es, et.CHAT_CHANGED, onHostSwitch);
+      if (et.CHARACTER_SELECTED) registerHostListener(es, et.CHARACTER_SELECTED, onHostSwitch);
+    }
+  } catch {}
+  if (!boundChatViaEs) {
+    try {
+      const eon = typeof eventOn === 'function' ? eventOn : getTopWin()?.eventOn;
+      if (typeof eon === 'function') {
+        registerHelperEvent(eon, 'chat_changed', onHostSwitch);
+      }
+    } catch {}
+  }
+  if (!cardWatchTimer) {
+    // 仅做轻量 avatar/name 兜底检查（0 深拷贝、0 变量读取），间隔 5 秒
+    cardWatchTimer = setInterval(checkWatchedAvatarChange, 5000);
+  }
+  if (firstWatchTimer) clearTimeout(firstWatchTimer);
+  firstWatchTimer = setTimeout(() => { firstWatchTimer = null; checkWatchedAvatarChange(); }, 1200);
+}
+
+function scheduleSilentUpdateCheck() {
+  if (disposed || typeof MKW_Updater === 'undefined') return;
+  try {
+    const tw = getTopWin();
+    const proto = String(tw?.location?.protocol || '');
+    if (!/^https?:$/i.test(proto)) return;
+    const host = String(tw?.location?.hostname || '');
+    if (host === '127.0.0.1' && tw?.__MKW_TEST_MODE__) return;
+  } catch { return; }
+  if (updateCheckTimer) clearTimeout(updateCheckTimer);
+  updateCheckTimer = setTimeout(() => {
+    updateCheckTimer = null;
+    if (disposed) return;
+    MKW_Updater.checkForUpdate({ force: false, timeoutMs: 4500 })
+      .then((res) => {
+        if (disposed) return;
+        try {
+          if (typeof syncVersionBadgeUI === 'function') syncVersionBadgeUI(res);
+        } catch {}
+      })
+      .catch(() => {});
+  }, 3500);
+}
+
+function boot() {
+  if (disposed) return;
+  try {
+    if (typeof MKW_Updater !== 'undefined' && typeof MKW_Updater.tryHotBootCachedBundle === 'function') {
+      MKW_Updater.tryHotBootCachedBundle().catch(() => {});
+    }
+  } catch {}
+  try { if (typeof MKW_DraftStore !== 'undefined') MKW_DraftStore.resetOnHostBoot(); } catch {}
+  try { if (typeof loadConfigFromIDB === 'function') loadConfigFromIDB().catch(() => {}); } catch {}
+  try { if (typeof registerDiagAssistantPlugin === 'function') registerDiagAssistantPlugin(); } catch (e) { console.warn(e); }
+  try { if (typeof MKW_AutoDiag !== 'undefined') MKW_AutoDiag.bindAutoListener?.(); } catch (e) { console.warn(e); }
+  if (disposed) return;
+  bindHelperScriptButton();
+  bindHostCardSwitchWatcher();
+  scheduleSilentUpdateCheck();
+  if (syncWorkshopEntries()) return;
+
+  let tries = 0;
+  bootTimer = setInterval(() => {
+    tries += 1;
+    try { if (typeof MKW_AutoDiag !== 'undefined') MKW_AutoDiag.bindAutoListener?.(); } catch {}
+    if (disposed || syncWorkshopEntries() || tries >= 40) {
+      clearInterval(bootTimer);
+      bootTimer = null;
+    }
+  }, 400);
+
+  try {
+    const topDoc = getTopWin().document;
+    bootObs = new MutationObserver(() => {
+      if (disposed || syncWorkshopEntries()) {
+        if (bootObs) { bootObs.disconnect(); bootObs = null; }
+      }
+    });
+    if (topDoc.body) {
+      bootObs.observe(topDoc.body, { childList: true, subtree: true });
+      if (obsTimeoutTimer) clearTimeout(obsTimeoutTimer);
+      obsTimeoutTimer = setTimeout(() => { obsTimeoutTimer = null; if (bootObs) { bootObs.disconnect(); bootObs = null; } }, 20000);
+    }
+  } catch {}
+}
+
+try {
+  const host = getTopWin();
+  if (typeof host.__trtpWanengDispose === 'function') {
+    host.__trtpWanengDispose();
+  }
+  host.__trtpWanengDispose = disposeWorkshop;
+  window.addEventListener('pagehide', disposeWorkshop, { once: true });
+} catch {}
+
+if (typeof jQuery === 'function') {
+  jQuery(() => boot());
+} else if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', boot);
+} else {
+  boot();
+}
