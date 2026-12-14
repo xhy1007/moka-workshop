@@ -4,8 +4,8 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
 const ROOT = process.cwd();
-const DIST_JSON = path.join(ROOT, 'dist', '幕后工坊1.8.10.json');
-assert.equal(fs.existsSync(DIST_JSON), true, 'dist/幕后工坊1.8.10.json 必须存在');
+const DIST_JSON = path.join(ROOT, 'dist', 'moka-workshop.json');
+assert.equal(fs.existsSync(DIST_JSON), true, 'dist/moka-workshop.json 必须存在');
 const pkg = JSON.parse(fs.readFileSync(DIST_JSON, 'utf8'));
 const scriptContent = String(pkg.content || '');
 
@@ -424,7 +424,7 @@ report.localRollingMode = { apiCallsAdded: mockApiCalls.length - callsBeforeLoca
 
 // Export / Import round-trip
 const bundle = await P.exportAllPersonaMemoryBundle();
-assert.equal(Object.keys(bundle.personas).length, 10, '导出包必须包含全部 10 人');
+assert.equal(Object.keys(bundle.personas).length, 10, '导出包必须包含全部 全员');
 await P.replacePersonaMemory('W1', []);
 await P.savePersonaLongMemory('W1', { coreProfile: { habits: [], insideJokes: [], promises: [], milestones: [] }, episodes: [], workHighlights: [], updatedAt: 0 });
 const impRes = await P.importAllPersonaMemoryBundle(bundle);

@@ -16,8 +16,25 @@ const MKW_PresetAi = (function () {
     'enhanceDefinitions',
   ]);
 
+  const MARKER_ONLY_ANCHOR_IDS = new Set([
+    'worldInfoBefore',
+    'personaDescription',
+    'charDescription',
+    'charPersonality',
+    'scenario',
+    'worldInfoAfter',
+    'dialogueExamples',
+    'chatHistory',
+  ]);
+
+  const systemAnchorKeys = new Set([...SYSTEM_ANCHOR_IDS].map((v) => v.toLowerCase()));
+  const markerAnchorKeys = new Set([...MARKER_ONLY_ANCHOR_IDS].map((v) => v.toLowerCase()));
   function isSystemAnchor(id) {
-    return SYSTEM_ANCHOR_IDS.has(String(id || '').trim());
+    return systemAnchorKeys.has(String(id || '').trim().toLowerCase());
+  }
+
+  function isMarkerOnlyAnchor(id) {
+    return markerAnchorKeys.has(String(id || '').trim().toLowerCase());
   }
 
   // 预留的 Agent 工具注册表接口（当前默认空注册、严禁多轮工具循环扣次，方便后期按需开放）
@@ -143,6 +160,7 @@ const MKW_PresetAi = (function () {
      * 【角色卡局部正则】已开放「仅新建（复制新建）」确认式直写权限（regexOperations，仅允许 action="create"，绝不覆盖或删除原正则，撞名自动加后缀并支持一键撤回）——改状态栏、新增外挂/升级美化时，优先直接复制原正则思路新建一份独立局部正则，并在回复中提示玩家可关闭旧正则或按独立标签共存，同时通过 worldbookOperations 同步修改世界书初始变量与更新规则。
      * 【宿主已有正则/脚本/Git插件】参考预设以及酒馆内已安装的正则与脚本均为纯只读素材，严禁覆写或删除；如需脚本文件或其他独立成品，走 fileOperations 的 action="create"。
    - 【上下文盲区自然提醒铁律】：每次请先核对 <本轮上下文勾选概况>；若玩家需求明显依赖你当前看不到（未勾选=0项）的目标预设条目、世界书、正则/脚本或 Git 插件，请在中文回复中自然简短提醒玩家「勾选对应项后再发一次，我就能看到完整内容」，**严禁以任何方式提示、建议或引导玩家去开启「工具」开关**。
+   - 【第三方插件防盲猜铁律】：当玩家要求基于第三方酒馆插件（如数据库/表格插件/状态栏插件等）制作可导入的填表模板、脚本或配置，但当前上下文和已读文件中未提供该插件的真实格式、字段或导出样例时，严禁凭空编造字段名或导入结构；若已开工具且酒馆装有该插件应先调工具核验，否则主动提醒玩家先把对应插件的模板、导出样例或说明文档发过来再动工。
 
 2. 【目标深度理解（按分支执行，先搞懂再动手）】
    - 若为独立附件修改(C/E)：先识别文件类型与真实用途（插件预设 JSON / 正则配置 / 提示词模板 / HTML+CSS+JS 状态栏脚本等），拆解结构骨架、关键字段与语法敏感区，再将用户需求映射到具体修改点并评估上下游联动。
@@ -275,16 +293,19 @@ const MKW_PresetAi = (function () {
   function parseChatFloorSpec(spec, totalFloors) {
     const maxIdx = Math.max(0, Number(totalFloors) || 0) - 1;
     if (maxIdx < 0) return [];
-    const raw = String(spec || '').trim();
+    const raw = String(spec || '').normalize('NFKC').replace(/[–—−]/g, '-').replace(/\s*([-~至到])\s*/g, '$1').trim();
     if (!raw) return [];
     const tokens = raw.split(/[,，、;；\s]+/).filter(Boolean);
     const out = new Set();
     for (const tok of tokens) {
       const mRange = tok.match(/^(\d+)\s*[-~～至到]\s*(\d+)$/);
       if (mRange) {
-        let a = Math.max(0, Math.min(maxIdx, Number(mRange[1])));
-        let b = Math.max(0, Math.min(maxIdx, Number(mRange[2])));
-        if (a > b) { const tmp = a; a = b; b = tmp; }
+        let rawA = Number(mRange[1]);
+        let rawB = Number(mRange[2]);
+        if (rawA > rawB) { const tmp = rawA; rawA = rawB; rawB = tmp; }
+        if (rawB < 0 || rawA > maxIdx) continue;
+        const a = Math.max(0, rawA);
+        const b = Math.min(maxIdx, rawB);
         for (let i = a; i <= b; i++) out.add(i);
         continue;
       }
@@ -330,7 +351,35 @@ const MKW_PresetAi = (function () {
     return { floors, totalFloors: chat.length, totalChars, tokens, summaryLabel };
   }
 
-  function buildPresetAiContext({ currentPresetName = '', currentEntries = [], selectedCurrentIds = null, externalPresets = [], wbItems = [], hostAssets = [], attachments = [], chatFloors = null, includeDisabledExt = false, toolsActive = false, activeToolNames = [] } = {}) {
+  function isPresetProfileMode(cfgOverride = null) {
+    const c = cfgOverride || (typeof loadConfig === 'function' ? loadConfig() : (typeof cfg !== 'undefined' ? cfg : {}));
+    const eff = typeof buildEffectiveModuleCfg === 'function' ? buildEffectiveModuleCfg(c, 'preset') : c;
+    return eff?.apiMode === 'profile';
+  }
+
+  function shouldUseOnDemandCatalogForFile(file, opts = {}) {
+    if (!file || typeof file !== 'object') return false;
+    const {
+      toolsActive = false,
+      forceMode = '',
+      basketIndexMode = false,
+      byteThreshold = (typeof ATT_INDEX_THRESHOLD_BYTES === 'number' ? ATT_INDEX_THRESHOLD_BYTES : 200 * 1024),
+      tokenThreshold = (typeof ATT_INDEX_THRESHOLD_TOKENS === 'number' ? ATT_INDEX_THRESHOLD_TOKENS : 50000),
+    } = opts || {};
+    if (forceMode === 'direct') return false;
+    if (!toolsActive) return false;
+    if (forceMode === 'index' || basketIndexMode === true) return true;
+    const body = String(file.content || '');
+    let byteLen = Number(file.bytes) > 0 ? Number(file.bytes) : (Number(file.size) > 0 ? Number(file.size) : 0);
+    if (!byteLen && body.length > 0) {
+      byteLen = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(body).length : body.length;
+    }
+    const estFn = typeof estimateAttachmentTokens === 'function' ? estimateAttachmentTokens : estimateTokens;
+    const tokLen = Number(file.tokens) > 0 ? Number(file.tokens) : estFn(body);
+    return byteLen >= byteThreshold || tokLen >= tokenThreshold;
+  }
+
+  function buildPresetAiContext({ currentPresetName = '', currentEntries = [], selectedCurrentIds = null, externalPresets = [], wbItems = [], hostAssets = [], attachments = [], chatFloors = null, includeDisabledExt = false, toolsActive = false, activeToolNames = [], basketIndexMode = false, forceMode = '' } = {}) {
     const sections = [];
     const safeEntries = Array.isArray(currentEntries) ? currentEntries : [];
 
@@ -430,12 +479,80 @@ const MKW_PresetAi = (function () {
       sections.push(`<酒馆已安装正则、脚本与Git插件（宿主原件只读保护；复制新建角色卡局部正则请走 regexOperations 的 action="create"） 共="${hostAssets.length}项">\n${hostBlocks.join('\n---\n')}\n</酒馆已安装正则、脚本与Git插件>`);
     }
 
-    // 4. 用户上传的独立附件文件（100% 完整发送，零截断）
+    // 4. 用户上传的独立附件文件（按 SSOT 规则按文件判定：命中按需目录仅发紧凑清单，其余 100% 完整发送）
     if (Array.isArray(attachments) && attachments.length > 0) {
-      attachments.forEach((att, idx) => {
-        const body = String(att?.content || '');
-        sections.push(`<用户上传附件 #${idx + 1} filename="${att?.name || `attachment_${idx + 1}.txt`}" chars="${body.length}">\n${body}\n</用户上传附件>`);
+      const catalogAtts = [];
+      const directAtts = [];
+      attachments.forEach((att) => {
+        if (shouldUseOnDemandCatalogForFile(att, { toolsActive, forceMode, basketIndexMode })) {
+          catalogAtts.push(att);
+        } else {
+          directAtts.push(att);
+        }
       });
+      if (catalogAtts.length > 0) {
+        const estTokFn = typeof estimateAttachmentTokens === 'function' ? estimateAttachmentTokens : estimateTokens;
+        const formatByteSize = (bytes) => {
+          const b = Math.max(0, Number(bytes) || 0);
+          if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+          return `${(b / 1024).toFixed(1)} KB`;
+        };
+        const dirLines = catalogAtts.map((att, idx) => {
+          const fname = String(att?.name || `attachment_${idx + 1}.txt`);
+          const body = String(att?.content || '');
+          let byteLen = Number(att?.bytes) > 0 ? Number(att.bytes) : (Number(att?.size) > 0 ? Number(att.size) : 0);
+          if (!byteLen && body.length > 0) {
+            byteLen = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(body).length : body.length;
+          }
+          const estTok = Number(att?.tokens) > 0 ? Number(att.tokens) : estTokFn(body);
+          let totalLines = 0;
+          if (body.length > 0) {
+            totalLines = 1;
+            for (let ci = 0; ci < body.length; ci++) {
+              if (body.charCodeAt(ci) === 10) totalLines++;
+            }
+          }
+          const trimmedHead = body.slice(0, 64).trimStart();
+          const isJsonLike = /\.json$/i.test(fname) || trimmedHead.startsWith('{') || trimmedHead.startsWith('[');
+          let detailStr = '';
+          if (isJsonLike) {
+            try {
+              const parsedJson = JSON.parse(body);
+              if (Array.isArray(parsedJson)) {
+                const sampleKeys = parsedJson[0] && typeof parsedJson[0] === 'object' && !Array.isArray(parsedJson[0])
+                  ? Object.keys(parsedJson[0]).slice(0, 12).join(', ')
+                  : '';
+                detailStr = `JSON数组(${parsedJson.length}项)${sampleKeys ? ` | 首项键: ${sampleKeys}` : ''}`;
+              } else if (parsedJson && typeof parsedJson === 'object') {
+                const keys = Object.keys(parsedJson);
+                const keyPreview = keys.slice(0, 20).map((k) => {
+                  const v = parsedJson[k];
+                  if (Array.isArray(v)) return `${k}[${v.length}]`;
+                  if (v && typeof v === 'object') return `${k}{${Object.keys(v).length}}`;
+                  return k;
+                }).join(', ');
+                detailStr = `JSON顶层键(${keys.length}): ${keyPreview}${keys.length > 20 ? ' ...' : ''}`;
+              } else {
+                detailStr = `JSON值: ${String(parsedJson).slice(0, 180)}`;
+              }
+            } catch {
+              const preview = body.replace(/\s+/g, ' ').trim().slice(0, 180);
+              detailStr = `JSON解析异常 · 预览: ${preview}${body.length > 180 ? '…' : ''}`;
+            }
+          } else {
+            const preview = body.replace(/\s+/g, ' ').trim().slice(0, 180);
+            detailStr = `预览: ${preview}${body.length > 180 ? '…' : ''}`;
+          }
+          return `${idx + 1}. ${fname} | 大小: ${formatByteSize(byteLen)} | 约 ${estTok} tokens | 共 ${totalLines} 行 | ${detailStr}`;
+        });
+        sections.push(`<文件篮按需目录（工具按需模式 · 首轮仅发清单，请调用 read_file_basket 按文件名/关键词/行号/jsonPath 精读） 共="${catalogAtts.length}个">\n${dirLines.join('\n')}\n</文件篮按需目录>`);
+      }
+      if (directAtts.length > 0) {
+        directAtts.forEach((att, idx) => {
+          const body = String(att?.content || '');
+          sections.push(`<用户上传附件 #${idx + 1} filename="${att?.name || `attachment_${idx + 1}.txt`}" chars="${body.length}">\n${body}\n</用户上传附件>`);
+        });
+      }
     }
 
     // 5. 玩家主动勾选携带的酒馆聊天正文（用于对照核查正文是否遵守主预设规则，零截断）
@@ -451,19 +568,63 @@ const MKW_PresetAi = (function () {
   function parsePresetAiReply(replyText) {
     const txt = String(replyText || '');
     const items = [];
+    let hasTruncatedCandidate = false;
+    const isStructurallyTruncatedJson = (rawStr) => {
+      const s = String(rawStr || '').trim();
+      if (!s) return false;
+      try { JSON.parse(s); return false; } catch {}
+      let inStr = false;
+      let esc = false;
+      const stack = [];
+      for (let idx = 0; idx < s.length; idx++) {
+        const ch = s[idx];
+        const next = s[idx + 1] || '';
+        if (inStr) {
+          if (esc) { esc = false; continue; }
+          if (ch === '\\') { esc = true; continue; }
+          if (ch === '"') { inStr = false; continue; }
+          continue;
+        }
+        if (ch === '/' && next === '/') {
+          while (idx < s.length && s[idx] !== '\n') idx++;
+          continue;
+        }
+        if (ch === '/' && next === '*') {
+          idx += 2;
+          while (idx < s.length - 1 && !(s[idx] === '*' && s[idx + 1] === '/')) idx++;
+          idx++;
+          continue;
+        }
+        if (ch === '"') { inStr = true; continue; }
+        if (ch === '{' || ch === '[') stack.push(ch === '{' ? '}' : ']');
+        else if (ch === '}' || ch === ']') {
+          if (stack.length > 0 && stack[stack.length - 1] === ch) stack.pop();
+        }
+      }
+      return inStr || stack.length > 0;
+    };
     if (typeof extractBalancedJsonObjects === 'function') {
       const balanced = extractBalancedJsonObjects(txt);
       for (const b of balanced) {
+        if (b._truncated) {
+          hasTruncatedCandidate = true;
+          continue;
+        }
         items.push({ obj: b.obj, span: { start: b.fenceStart, end: b.fenceEnd } });
       }
     }
     const parseLoose = (s) => (typeof safeParseJsonLoose === 'function' ? safeParseJsonLoose(s) : (() => { try { return JSON.parse(s); } catch { return null; } })());
-    if (items.length === 0) {
+    if (items.length === 0 && !hasTruncatedCandidate) {
       const re = /(?:```(?:json|javascript|js)?|<mkw_patch>)\s*([\s\S]*?)(?:```|<\/mkw_patch>)/gi;
       let m;
       while ((m = re.exec(txt)) !== null) {
         if (!m[1]) continue;
-        const obj = parseLoose(m[1].trim());
+        const rawBlock = m[1].trim();
+        if (isStructurallyTruncatedJson(rawBlock)) {
+          hasTruncatedCandidate = true;
+          continue;
+        }
+        const obj = parseLoose(rawBlock);
         if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
           items.push({ obj, span: { start: m.index, end: m.index + m[0].length } });
         }
@@ -549,6 +710,7 @@ const MKW_PresetAi = (function () {
       if (e && e.id) byId.set(String(e.id), e);
     });
 
+    const usedIds = new Set(byId.keys());
     const validOps = [];
     const blockedOps = [];
     const labelMap = {
@@ -561,18 +723,34 @@ const MKW_PresetAi = (function () {
     };
 
     for (const raw of list) {
+      if (!raw || typeof raw !== 'object') continue;
       const action = String(raw.action || '').trim().toLowerCase();
       if (!['add', 'patch', 'update', 'toggle', 'move', 'delete'].includes(action)) continue;
       const id = String(raw.id || '').trim();
       const existing = id ? byId.get(id) : null;
 
-      if (action === 'delete' && (isSystemAnchor(id) || existing?.marker)) {
+      if (action === 'add' && (isSystemAnchor(id) || existing?.marker)) {
         blockedOps.push({
           ...raw,
           action,
           id,
           _blocked: true,
-          _blockReason: `系统锚点「${existing?.name || id}」已硬锁死，禁止删除`,
+          _blockReason: `禁止新增与系统锚点「${existing?.name || id}」同名的条目`,
+        });
+        continue;
+      }
+
+      if (action === 'add' && id && usedIds.has(id)) {
+        blockedOps.push({ ...raw, action, id, _blocked: true, _blockReason: `条目 ID「${id}」已存在或在本批重复` });
+        continue;
+      }
+      if ((action === 'delete' || action === 'toggle') && (isSystemAnchor(id) || existing?.marker)) {
+        blockedOps.push({
+          ...raw,
+          action,
+          id,
+          _blocked: true,
+          _blockReason: `系统锚点「${existing?.name || id}」禁止删除或切换启用状态`,
         });
         continue;
       }
@@ -584,6 +762,17 @@ const MKW_PresetAi = (function () {
           id,
           _blocked: true,
           _blockReason: `未在当前预设中找到目标条目 id="${id || '空'}"`,
+        });
+        continue;
+      }
+
+      if ((action === 'update' || action === 'patch') && (isMarkerOnlyAnchor(id) || existing?.marker)) {
+        blockedOps.push({
+          ...raw,
+          action,
+          id,
+          _blocked: true,
+          _blockReason: `系统锚点「${existing.name || id}」(marker: true) 禁止覆写正文`,
         });
         continue;
       }
@@ -609,9 +798,11 @@ const MKW_PresetAi = (function () {
         posLabel = raw.enabled === false ? '设为关闭（保留备份）' : '设为开启';
       }
 
+      const finalId = id || `ai_${Date.now().toString(36)}_${validOps.length}`;
+      usedIds.add(finalId);
       validOps.push({
         action,
-        id: id || `ai_${Date.now().toString(36)}_${validOps.length}`,
+        id: finalId,
         name: String(raw.name || existing?.name || 'AI 新增条目').trim(),
         role: normRole,
         enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : (existing ? Boolean(existing.enabled) : true),
@@ -633,6 +824,7 @@ const MKW_PresetAi = (function () {
 
   async function runPresetAiTurn({
     userText = '',
+    handoffBlock = '',
     targetPresetName = '',
     currentEntriesOverride = null,
     selectedCurrentIds = null,
@@ -645,10 +837,13 @@ const MKW_PresetAi = (function () {
     history = [],
     summary = '',
     includeDisabledExt = false,
+    basketIndexMode = false,
+    forceMode = '',
+    maxHistFloors = 0,
     signal = null,
     onToolProgress = null,
   } = {}) {
-    const cleanText = String(userText || '').trim();
+    const cleanText = String(userText || '').trim() || (String(handoffBlock || '').trim() ? '请按这份跨部门交接单直接处理。' : '');
     if (!cleanText) throw new Error('请输入改预设指令');
 
     const curPresetName = String(targetPresetName || '').trim() || (typeof MKW_PresetManager !== 'undefined' ? MKW_PresetManager.getActivePresetName() : '当前预设');
@@ -662,7 +857,10 @@ const MKW_PresetAi = (function () {
 
     const curCfgNow = typeof loadConfig === 'function' ? loadConfig() : (typeof cfg !== 'undefined' ? cfg : {});
     const route = typeof resolveModuleRoute === 'function' ? resolveModuleRoute(curCfgNow, 'preset') : { keepRounds: 25 };
-    const keepMsgs = Math.max(2, (Number(route.keepRounds) || 25) * 2);
+    const defaultKeepMsgs = Math.max(2, (Number(route.keepRounds) || 25) * 2);
+    const keepMsgs = (Number.isFinite(Number(maxHistFloors)) && Number(maxHistFloors) > 0)
+      ? Math.max(1, Math.floor(Number(maxHistFloors)))
+      : defaultKeepMsgs;
     const allValidHist = (Array.isArray(history) ? history : [])
       .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && !m.isError && !m.archivedInSummary && !m.isMemNotice && m.role !== 'notice');
     let rawRecent = allValidHist.slice(-keepMsgs);
@@ -691,34 +889,73 @@ const MKW_PresetAi = (function () {
       : [];
     const hasConfiguredTools = Boolean(ptCfg.enabled) && configuredToolDefs.length > 0;
 
-    // v1.9.10 发信即锁定本轮时间与当班发言人，杜绝跨交接点长推理后落盘署名错位
+    // v1.9.10 发信即锁定本轮时间与上班发言人，杜绝跨交接点长推理后落盘署名错位
     const turnStartMs = Date.now();
     const validImages = (Array.isArray(images) ? images : []).filter((im) => im && typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:image/'));
 
-    // 先分流，再按通道组装提示词（纯闲聊走极简轻装上下文且强制 0 工具单次请求，不受文件篮常驻附件与工具常开劫持）
+    let committedHandoffBlock = String(handoffBlock || '').trim();
+    if (!committedHandoffBlock && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.commitPendingHandoffOnSend === 'function') {
+      try {
+        const preCardKey = typeof getCurrentCharacterKeyFast === 'function' ? getCurrentCharacterKeyFast() : '';
+        const resHandoffPre = MKW_Personas.commitPendingHandoffOnSend('preset', preCardKey);
+        if (typeof resHandoffPre === 'string') {
+          committedHandoffBlock = resHandoffPre.trim();
+        } else if (resHandoffPre && typeof resHandoffPre === 'object') {
+          committedHandoffBlock = String(resHandoffPre.promptBlock || resHandoffPre.block || resHandoffPre.text || '').trim();
+        }
+      } catch {}
+    }
+
+    // 先分流，再按通道组装提示词（纯闲聊走极简轻装上下文且强制 0 工具单次请求；防误触弹窗或携带跨部门交接单时强制走工作路由）
     const lastAiInRoom = [...rawRecent].reverse().find((m) => m && m.role === 'assistant');
-    const routeDec = typeof decideCasualOrWorkRoute === 'function'
-      ? await decideCasualOrWorkRoute({
-          cfg: curCfgNow,
-          moduleKey: 'preset',
-          userText: cleanText,
-          hasNewImages: validImages.length > 0,
-          hasAttachments: false,
-          hasCheckedItems: false,
-          lastAssistantMsg: lastAiInRoom,
-          hardWorkRegex: /预设|条目|世界书|正则|脚本|补丁|json|修改|新增|删除|套皮|导出|文件篮|排序|破限|提示词|模板|插件|排查|报错|冲突|不生效|没生效|正文|楼层|第\s*\d+\s*楼|文风|核对|对比|检查|重写|优化|禁用|启用|词库|人设|开场白|角色卡|工具|多格|漫画|变量|状态栏|帮我看|帮我查|帮我改|写一个|生成一个/i,
-          signal,
-        })
-      : { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false };
+    const isForcedWorkMode = forceMode === 'direct' || forceMode === 'index';
+    const hasActiveAttachments = Boolean(Array.isArray(attachments) && attachments.length > 0);
+    const routeDec = isForcedWorkMode
+      ? { mode: 'work', via: 'forced_guard', reason: forceMode === 'index' ? '防误触确认按需目录发送' : '防误触确认直发', casualActive: false }
+      : (typeof decideCasualOrWorkRoute === 'function'
+          ? await decideCasualOrWorkRoute({
+              cfg: curCfgNow,
+              moduleKey: 'preset',
+              userText: cleanText,
+              hasNewImages: validImages.length > 0,
+              hasHistoryImages: rawRecent.some((m) => m?.sentImages?.some((im) => im?.dataUrl)),
+              hasAttachments: hasActiveAttachments,
+              hasCheckedItems: false,
+              hasPendingHandoff: Boolean(committedHandoffBlock),
+              lastAssistantMsg: lastAiInRoom,
+              hardWorkRegex: /预设|条目|世界书|正则|脚本|补丁|json|修改|新增|删除|套皮|导出|文件篮|排序|破限|提示词|模板|插件|排查|报错|冲突|不生效|没生效|正文|楼层|第\s*\d+\s*楼|文风|核对|对比|检查|重写|优化|禁用|启用|词库|人设|开场白|角色卡|工具|多格|漫画|变量|状态栏|帮我看|帮我查|帮我改|写一个|生成一个/i,
+              signal,
+            })
+          : { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false });
     const usedCasualModel = routeDec.mode === 'casual';
     if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.selectHistoryWindowWithWorkReserve === 'function') {
       rawRecent = MKW_Personas.selectHistoryWindowWithWorkReserve(allValidHist, keepMsgs, { isCasualTurn: usedCasualModel });
     }
 
-    const ptWanted = !usedCasualModel && Boolean(ptCfg.enabled) && typeof MKW_PresetTools !== 'undefined';
-    const businessToolDefs = (ptWanted && !isProfileMode)
-      ? configuredToolDefs
+    const isExplicitIndexMode = forceMode === 'index' || basketIndexMode === true;
+    if (isProfileMode && forceMode === 'index' && !usedCasualModel) {
+      throw new Error('酒馆连接预设（Profile）模式不支持工具调用，无法使用「按需目录发送」。请切换为「自定义 API」并开启统筹工具，或精简/移除超大文件后再发送。');
+    }
+    const ptWanted = !usedCasualModel
+      && (Boolean(ptCfg.enabled) || isExplicitIndexMode)
+      && typeof MKW_PresetTools !== 'undefined';
+    const canUseToolsForCatalog = ptWanted && !isProfileMode;
+    const anyCatalogAttachment = Array.isArray(attachments) && attachments.some((att) =>
+      shouldUseOnDemandCatalogForFile(att, {
+        toolsActive: canUseToolsForCatalog,
+        forceMode,
+        basketIndexMode,
+      })
+    );
+    let businessToolDefs = (ptWanted && !isProfileMode)
+      ? (Boolean(ptCfg.enabled) ? [...configuredToolDefs] : [])
       : [];
+    if (anyCatalogAttachment && canUseToolsForCatalog && !businessToolDefs.some((t) => t?.function?.name === 'read_file_basket')) {
+      const basketToolDefs = MKW_PresetTools.getToolDefinitions(['read_file_basket'], 'preset');
+      if (Array.isArray(basketToolDefs) && basketToolDefs.length > 0) {
+        businessToolDefs = [...businessToolDefs, ...basketToolDefs];
+      }
+    }
     const maxToolRounds = Number(ptCfg.maxRounds) === 0 ? Infinity : Math.max(1, Number(ptCfg.maxRounds) || 4);
 
     const ctxText = usedCasualModel ? '' : buildPresetAiContext({
@@ -733,6 +970,8 @@ const MKW_PresetAi = (function () {
       includeDisabledExt,
       toolsActive: businessToolDefs.length > 0,
       activeToolNames: businessToolDefs.map((t) => t.function.name),
+      basketIndexMode: Boolean(basketIndexMode || forceMode === 'index'),
+      forceMode,
     });
 
     // 按 80万 Token 安全预算从最新轮次往回倒推保活携带正文的历史附件，同时与本轮文件篮按文件名去重防重复发送
@@ -767,8 +1006,66 @@ const MKW_PresetAi = (function () {
 
     const histPoolForApi = usedCasualModel ? rawRecent.slice(-20) : rawRecent;
     const histOffset = rawRecent.length - histPoolForApi.length;
-    const recentHist = histPoolForApi.map((m, localIdx) => {
+    // v1.9.16 先过滤他人人设隐藏闲聊，再严格基于可见历史计算全自动 4 图滑动窗口
+    const visibleHistEntries = [];
+    for (let localIdx = 0; localIdx < histPoolForApi.length; localIdx++) {
+      const m = histPoolForApi[localIdx];
       const i = localIdx + histOffset;
+      const nextM = rawRecent[i + 1];
+      if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.isOtherPersonaPureChatMsg === 'function'
+          && MKW_Personas.isOtherPersonaPureChatMsg(m, nextM, 'preset', '')) {
+        continue;
+      }
+      let pPureChat = Boolean(m._isPureChat || m.routeKind === 'casual');
+      let pTargetSpeaker = '';
+      if (m.role === 'user' && nextM && nextM.role === 'assistant' && (nextM._isPureChat || nextM.routeKind === 'casual')) {
+        pPureChat = true;
+        pTargetSpeaker = String(nextM.speaker?.id || '');
+      }
+      visibleHistEntries.push({ m, i, pPureChat, pTargetSpeaker });
+    }
+
+    const maxRetainedImages = typeof ATT_IMAGE_SLIDING_WINDOW === 'number' ? ATT_IMAGE_SLIDING_WINDOW : 4;
+    let remainingImgSlots = Math.max(0, maxRetainedImages - validImages.length);
+    const isValidImg = (im) => Boolean(im && typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:image/'));
+    const entryImgPlans = visibleHistEntries.map(() => ({ retained: [], foldedNotes: [] }));
+    for (let idx = visibleHistEntries.length - 1; idx >= 0; idx--) {
+      const { m, pPureChat } = visibleHistEntries[idx];
+      if (m.role !== 'user' || !Array.isArray(m.sentImages) || m.sentImages.length === 0) continue;
+      const plan = entryImgPlans[idx];
+      const isWorkInCasual = usedCasualModel && !pPureChat;
+      const retainedByIdx = new Map();
+      const foldedByIdx = new Map();
+      for (let j = m.sentImages.length - 1; j >= 0; j--) {
+        const im = m.sentImages[j];
+        if (!im) continue;
+        const name = String(im.name || '图片');
+        if (isWorkInCasual) {
+          foldedByIdx.set(j, `[历史图片：${name}（闲聊模式已省略）]`);
+          continue;
+        }
+        if (im.muted) {
+          foldedByIdx.set(j, `[历史图片：${name}（已休眠）]`);
+          continue;
+        }
+        if (!isValidImg(im)) {
+          foldedByIdx.set(j, `[历史图片：${name}（已自动折叠，可点气泡 ↻ 重新唤醒）]`);
+          continue;
+        }
+        if (im.forceWake || remainingImgSlots > 0) {
+          retainedByIdx.set(j, im);
+          remainingImgSlots = Math.max(0, remainingImgSlots - 1);
+        } else {
+          foldedByIdx.set(j, `[历史图片：${name}（已自动折叠，可点气泡 ↻ 重新唤醒）]`);
+        }
+      }
+      for (let j = 0; j < m.sentImages.length; j++) {
+        if (retainedByIdx.has(j)) plan.retained.push(retainedByIdx.get(j));
+        if (foldedByIdx.has(j)) plan.foldedNotes.push(foldedByIdx.get(j));
+      }
+    }
+
+    const recentHist = visibleHistEntries.map(({ m, i, pPureChat, pTargetSpeaker }, idx) => {
       const noCot = m.role === 'assistant' ? stripPresetCot(m.content) : String(m.content || '');
       const foldedNoCot = (m.role === 'assistant' && typeof foldOldJsonPatchBlocksForApi === 'function')
         ? foldOldJsonPatchBlocksForApi(noCot)
@@ -789,34 +1086,30 @@ const MKW_PresetAi = (function () {
         if (aliveBlocks.length > 0) content += '\n\n' + aliveBlocks.join('\n\n');
         if (foldedNames.length > 0) content += `\n[历史附件：${foldedNames.join('、')}]`;
       }
-      if (m.role === 'user' && Array.isArray(m.sentImages) && m.sentImages.length > 0) {
-        const imgNames = m.sentImages.map((im) => im?.name || '图片').join('、');
-        content += `\n[历史图片：${imgNames}（已按历史轮次折叠）]`;
-      }
-      if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.isOtherPersonaPureChatMsg === 'function'
-          && MKW_Personas.isOtherPersonaPureChatMsg(m, rawRecent[i + 1], 'preset', '')) {
-        return null;
-      }
-      let pPureChat = Boolean(m._isPureChat || m.routeKind === 'casual');
-      let pTargetSpeaker = '';
-      if (m.role === 'user') {
-        const nextM = rawRecent[i + 1];
-        if (nextM && nextM.role === 'assistant' && (nextM._isPureChat || nextM.routeKind === 'casual')) {
-          pPureChat = true;
-          pTargetSpeaker = String(nextM.speaker?.id || '');
-        }
+      const imgPlan = entryImgPlans[idx];
+      if (m.role === 'user' && imgPlan.foldedNotes.length > 0) {
+        content += '\n' + imgPlan.foldedNotes.join('\n');
       }
       const formatted = typeof MKW_Personas !== 'undefined'
         ? MKW_Personas.formatHistoryContentForApi(m.role, content, m.speaker, m.timestamp || m.ts, 'preset', '', { isPureChat: pPureChat, targetSpeakerId: pTargetSpeaker })
         : content;
+      if (m.role === 'user' && imgPlan.retained.length > 0) {
+        return {
+          role: 'user',
+          content: [
+            { type: 'text', text: formatted },
+            ...imgPlan.retained.map((im) => ({ type: 'image_url', image_url: { url: im.dataUrl } })),
+          ],
+        };
+      }
       return { role: m.role, content: formatted };
-    }).filter(Boolean);
+    });
 
     const curCardInfo = typeof getCurrentCharInfo === 'function' ? getCurrentCharInfo() : {};
     const curCardKey = typeof getCurrentCharacterKeyFast === 'function' ? getCurrentCharacterKeyFast() : '';
     // Prompt Cache 优化：system 仅放纯静态前缀（固定协议 + 静态人设 + 归档摘要），所有动态状态（黑板/实时楼层/勾选预设与文件篮）后置到本轮 user 前
     const staticPersonaBlock = typeof MKW_Personas !== 'undefined'
-      ? MKW_Personas.buildPersonaSystemBlock({ dept: 'preset', cardKey: curCardKey, cardName: curCardInfo?.name || '', includeDynamicLedger: false })
+      ? MKW_Personas.buildPersonaSystemBlock({ dept: 'preset', cardKey: curCardKey, cardName: curCardInfo?.name || '', includeDynamicLedger: false, isCasual: Boolean(usedCasualModel) })
       : '';
     const dynamicLedgerBlock = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildDynamicLedgerBlock === 'function'
       ? MKW_Personas.buildDynamicLedgerBlock({ dept: 'preset', cardKey: curCardKey, cardName: curCardInfo?.name || '' })
@@ -829,20 +1122,29 @@ const MKW_PresetAi = (function () {
           `本轮已授权你在需要查证时调用以下只读/预演工具：${businessToolDefs.map((t) => t.function.name).join('、')}。`,
           `允许自动调用轮数：${maxToolRounds === Infinity ? '不限制（玩家可随时点停止）' : `最多 ${maxToolRounds} 轮`}。`,
           '规则：所有工具均为纯只读或内存预演，绝不直接改写酒馆；即使玩家未勾选任何预设条目，也可直接用 search_presets（空 keyword 列出全部目录，传 keyword 或 identifier 直接读取完整未截断正文）查清全文后直接输出 JSON 补丁，绝不要要求玩家手动勾选后再发一次！',
+          '防重复调用：若玩家本轮已勾选并向当前上下文注入了预设条目、正则/脚本、世界书或聊天楼层正文，禁止再调用工具重复读取同一份完整原文；仅对未勾选资产、精准关键词检索、实时正则测试或补丁沙盒预演调用工具。',
           '</统筹已开启只读验货工具>',
         ].join('\n')
       : '';
 
+    const handoffGuideBlock = (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildHandoffGuideBlock === 'function')
+      ? String(MKW_Personas.buildHandoffGuideBlock('preset') || '').trim()
+      : '';
+
     const sysStatic = (usedCasualModel && typeof buildCasualSystemPrompt === 'function')
-      ? buildCasualSystemPrompt({
-          dept: 'preset',
-          staticPersonaBlock,
-          summary: (summary && route.memMode !== 'disabled') ? summary : '',
-        })
+      ? [
+          buildCasualSystemPrompt({
+            dept: 'preset',
+            staticPersonaBlock,
+            summary: (summary && route.memMode !== 'disabled') ? summary : '',
+          }),
+          handoffGuideBlock,
+        ].filter(Boolean).join('\n')
       : [
           PRESET_AI_SYSTEM_PROMPT,
           staticPersonaBlock,
           toolGuideBlock,
+          handoffGuideBlock,
           (summary && route.memMode !== 'disabled') ? `\n<较早一起调整预设时的大概印象（仅作自然回忆参考，切勿在对话中提“压缩/摘要/备忘录”，回答时间只用模糊口语如“前几天/昨天下午/早上八点多”，绝不精确报几点几分）>\n${summary}\n</较早一起调整预设时的大概印象>` : '',
         ].filter(Boolean).join('\n');
 
@@ -927,12 +1229,15 @@ const MKW_PresetAi = (function () {
     }
 
     const presetShiftBlock = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildShiftRosterBlock === 'function'
-      ? MKW_Personas.buildShiftRosterBlock({ dept: 'preset', cardKey: curCardKey, nowMs: turnStartMs, existingRoomMsgs: rawRecent })
+      ? MKW_Personas.buildShiftRosterBlock({ dept: 'preset', cardKey: curCardKey, nowMs: turnStartMs, existingRoomMsgs: rawRecent, userText: cleanText, isCasual: Boolean(usedCasualModel) })
       : '';
 
+    // committedHandoffBlock 已在分流判定前消费锁定
+
     const dynamicContextBlock = usedCasualModel
-      ? [dynamicLedgerBlock, presetShiftBlock, presetPersonaMemBlock].filter(Boolean).join('\n\n')
+      ? [committedHandoffBlock, dynamicLedgerBlock, presetShiftBlock, presetPersonaMemBlock].filter(Boolean).join('\n\n')
       : [
+          committedHandoffBlock,
           dynamicLedgerBlock,
           presetShiftBlock,
           presetPersonaMemBlock,
@@ -944,8 +1249,14 @@ const MKW_PresetAi = (function () {
     const jb = (!usedCasualModel && looksLikePresetWork && typeof jbBuildMessages === 'function')
       ? jbBuildMessages('preset', 'preset')
       : { prefix: [], suffix: [], toolChannel: false };
+    const _presetActiveP = typeof MKW_Personas !== 'undefined' && MKW_Personas.isEnabled()
+      ? MKW_Personas.getActivePersona('preset', curCardKey)
+      : null;
+    const _lastPresetSameAi = _presetActiveP
+      ? [...rawRecent].reverse().find((m) => m && m.role === 'assistant' && !m.isError && !m.isMemNotice && m.speaker?.id === _presetActiveP.id)
+      : null;
     const timedUserText = typeof MKW_Personas !== 'undefined'
-      ? MKW_Personas.formatUserTurnWithTime(cleanText)
+      ? MKW_Personas.formatUserTurnWithTime(cleanText, { isCasual: Boolean(usedCasualModel), lastSamePersonaTs: Number(_lastPresetSameAi?.timestamp || _lastPresetSameAi?.ts || 0), nowMs: turnStartMs })
       : cleanText;
     const finalUserText = dynamicContextBlock
       ? `${dynamicContextBlock}\n\n${usedCasualModel ? timedUserText : `=== 本轮玩家指令 ===\n${timedUserText}`}`
@@ -972,7 +1283,12 @@ const MKW_PresetAi = (function () {
       ? (msgs, opts) => sendModuleChatCompletion(curCfgNow, 'preset', msgs, { ...opts, source: `${opts?.source || '统筹'}${routeTag}` })
       : (msgs, opts) => sendChatCompletion(curCfgNow, msgs, opts);
     const sendFn = (usedCasualModel && typeof sendCasualChatCompletion === 'function')
-      ? (msgs, opts) => sendCasualChatCompletion(curCfgNow, msgs, { ...opts, source: `统筹·闲聊${routeTag}`, fallbackModuleKey: 'preset' })
+      ? (msgs, opts) => sendCasualChatCompletion(curCfgNow, msgs, {
+          ...opts,
+          source: `统筹·闲聊${routeTag}`,
+          fallbackModuleKey: 'preset',
+          borrowWorkModelForVision: Boolean(routeDec?.borrowWorkModelForVision),
+        })
       : workSendFn;
 
     let reply = '';
@@ -984,7 +1300,7 @@ const MKW_PresetAi = (function () {
         toolFallbackNote = '本轮命中闲聊分流，已自动关闭统筹工具并降级为单轮回复';
       } else if (ptWanted && isProfileMode) {
         toolFallbackNote = '酒馆连接预设模式暂不支持自定义工具调用，已自动降级为单轮回复';
-      } else if (ptWanted && configuredToolDefs.length === 0) {
+      } else if (ptWanted && configuredToolDefs.length === 0 && businessToolDefs.length === 0) {
         toolFallbackNote = '统筹工具已开启但未勾选任何工具，本轮以单轮回复运行';
       }
     }
@@ -1054,7 +1370,9 @@ const MKW_PresetAi = (function () {
         } catch (err) {
           const errMsg = String(err?.message || err || '');
           const isAbort = err?.name === 'AbortError' || signal?.aborted;
-          const looksUnsupported = !isAbort && round === 0 && /(tool|function|unsupported|not support|400|422|invalid_request)/i.test(errMsg);
+          const payloadErr = typeof classifyUpstreamPayloadError === 'function' ? classifyUpstreamPayloadError(err) : null;
+          const isPayloadTooBig = payloadErr?.kind === 'context_length' || payloadErr?.kind === 'payload_too_large';
+          const looksUnsupported = !isAbort && !isPayloadTooBig && round === 0 && /(tool|function|unsupported|not support|400|422|invalid_request)/i.test(errMsg);
           if (looksUnsupported) {
             toolFallbackNote = '当前接口不支持工具调用，已自动降级为单轮回复';
             if (typeof onToolProgress === 'function') {
@@ -1137,15 +1455,36 @@ const MKW_PresetAi = (function () {
         }
       }
     } else if (jb.toolChannel && typeof getDisplayStreamTool === 'function') {
-      apiRequestCount += 1;
-      const resObj = await sendFn(messages, {
-        signal,
-        tools: [getDisplayStreamTool()],
-        returnFull: true,
-        source: '统筹',
-      });
-      const sinkCalls = (Array.isArray(resObj?.toolCalls) ? resObj.toolCalls : []).filter((tc) => tc?.function?.name === JB_TOOL_NAME);
-      reply = sinkCalls.map((tc) => jbExtractPayload(tc)).filter(Boolean).join('\n\n') || String(resObj?.content || '');
+      try {
+        apiRequestCount += 1;
+        const resObj = await sendFn(messages, {
+          signal,
+          tools: [getDisplayStreamTool()],
+          returnFull: true,
+          source: '统筹',
+        });
+        const sinkCalls = (Array.isArray(resObj?.toolCalls) ? resObj.toolCalls : []).filter((tc) => tc?.function?.name === JB_TOOL_NAME);
+        reply = sinkCalls.map((tc) => jbExtractPayload(tc)).filter(Boolean).join('\n\n') || String(resObj?.content || '');
+      } catch (err) {
+        const errMsg = String(err?.message || err || '');
+        const isAbort = err?.name === 'AbortError' || signal?.aborted;
+        const payloadErr = typeof classifyUpstreamPayloadError === 'function' ? classifyUpstreamPayloadError(err) : null;
+        const isPayloadTooBig = payloadErr?.kind === 'context_length' || payloadErr?.kind === 'payload_too_large';
+        const looksUnsupported = !isAbort && !isPayloadTooBig && /(tool|function|unsupported|not support|400|422|invalid_request)/i.test(errMsg);
+        if (looksUnsupported) {
+          toolFallbackNote = toolFallbackNote || '当前接口不支持工具调用，已自动降级为单轮回复';
+          if (typeof onToolProgress === 'function') {
+            onToolProgress({ round: 0, maxRounds: maxToolRounds, phase: 'fallback', label: toolFallbackNote, trace: [] });
+          }
+          apiRequestCount += 1;
+          const fbOpts = { signal, source: '统筹(降级单轮)' };
+          delete fbOpts.tools;
+          delete fbOpts.tool_choice;
+          reply = await sendFn(coreMessages, fbOpts);
+        } else {
+          throw err;
+        }
+      }
     } else {
       apiRequestCount += 1;
       reply = await sendFn(messages, { signal, source: '统筹' });
@@ -1306,6 +1645,9 @@ const MKW_PresetAi = (function () {
       }
     } catch {}
 
+    if (typeof extractEscalateWorkDirective === 'function') {
+      reply = extractEscalateWorkDirective(reply).cleanText;
+    }
     return {
       presetName: curPresetName,
       reply,
@@ -1320,6 +1662,8 @@ const MKW_PresetAi = (function () {
       speaker: speakerMeta,
       isPureChat: isPureChatPreset,
       routeKind: usedCasualModel ? 'casual' : 'work',
+      borrowWorkModelForVision: Boolean(routeDec?.borrowWorkModelForVision),
+      basketIndexMode: Boolean(anyCatalogAttachment && businessToolDefs.length > 0),
       toolTrace,
       apiRequestCount,
       toolFallbackNote,
@@ -1422,6 +1766,7 @@ const MKW_PresetAi = (function () {
       const action = String(op?.action || '').trim().toLowerCase();
       if (action === 'add') {
         const newId = String(op.id || `mkw_ai_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+        if (isSystemAnchor(newId) || list.some((x) => String(x.id) === newId)) continue;
         const entry = {
           id: newId,
           name: String(op.name || 'AI 新增条目').trim(),
@@ -1447,18 +1792,18 @@ const MKW_PresetAi = (function () {
         appliedCount++;
       } else if (action === 'toggle') {
         const target = list.find((x) => String(x.id) === String(op.id));
-        if (target) {
+        if (target && !isSystemAnchor(op.id) && !target.marker) {
           target.enabled = Boolean(op.enabled);
           target._dirty = true;
           appliedCount++;
         }
       } else if (action === 'update') {
         const target = list.find((x) => String(x.id) === String(op.id));
-        if (target) {
+        if (target && !isMarkerOnlyAnchor(op.id) && !target.marker) {
           if (op.name !== undefined) target.name = String(op.name);
           if (op.role !== undefined && ['system', 'user', 'assistant'].includes(op.role)) target.role = op.role;
           if (op.content !== undefined) target.content = String(op.content);
-          if (op.enabled !== undefined) target.enabled = Boolean(op.enabled);
+          if (op.enabled !== undefined && !isSystemAnchor(op.id)) target.enabled = Boolean(op.enabled);
           if (op.injection_position !== undefined) target.injection_position = Number(op.injection_position);
           if (op.injection_depth !== undefined) target.injection_depth = Number(op.injection_depth);
           target._dirty = true;
@@ -1466,7 +1811,7 @@ const MKW_PresetAi = (function () {
         }
       } else if (action === 'patch') {
         const target = list.find((x) => String(x.id) === String(op.id));
-        if (target) {
+        if (target && !isMarkerOnlyAnchor(op.id) && !target.marker) {
           const patchList = Array.isArray(op.patches) && op.patches.length > 0
             ? op.patches
             : ((op.find !== undefined || op.append !== undefined || op.prepend !== undefined)
@@ -1937,11 +2282,14 @@ const MKW_PresetAi = (function () {
         else misses.push(`delete_regex 未找到正则: ${rKey}`);
       } else if (act === 'set_field') {
         const pathParts = String(raw.path || '').split('.').filter(Boolean);
-        if (pathParts.length > 0) {
+        const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+        if (pathParts.some((k) => FORBIDDEN_PROTO_KEYS.has(k))) {
+          misses.push(`set_field 拒绝非法原型链键: ${String(raw.path || '')}`);
+        } else if (pathParts.length > 0) {
           let cur = obj;
           for (let j = 0; j < pathParts.length - 1; j++) {
             const pk = pathParts[j];
-            if (cur[pk] === null || typeof cur[pk] !== 'object') cur[pk] = {};
+            if (!Object.prototype.hasOwnProperty.call(cur, pk) || cur[pk] === null || typeof cur[pk] !== 'object') cur[pk] = {};
             cur = cur[pk];
           }
           cur[pathParts[pathParts.length - 1]] = raw.value;
@@ -2019,13 +2367,18 @@ const MKW_PresetAi = (function () {
         try {
           const obj = JSON.parse(beforeContent || '{}');
           const sets = Array.isArray(op.sets) ? op.sets : [];
+          const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
           for (const st of sets) {
             const pathParts = String(st?.path || '').split('.').filter(Boolean);
             if (pathParts.length === 0) continue;
+            if (pathParts.some((k) => FORBIDDEN_PROTO_KEYS.has(k))) {
+              misses.push(`json_set 拒绝非法原型链键: ${String(st?.path || '')}`);
+              continue;
+            }
             let cur = obj;
             for (let i = 0; i < pathParts.length - 1; i++) {
               const k = pathParts[i];
-              if (cur[k] === null || typeof cur[k] !== 'object') cur[k] = {};
+              if (!Object.prototype.hasOwnProperty.call(cur, k) || cur[k] === null || typeof cur[k] !== 'object') cur[k] = {};
               cur = cur[k];
             }
             cur[pathParts[pathParts.length - 1]] = st.value;
@@ -2121,7 +2474,7 @@ const MKW_PresetAi = (function () {
           { role: 'user', content: `${presetName ? `【当前预设】${presetName}\n` : ''}${summary ? `【此前已有备忘】\n${summary}\n\n` : ''}【需要压缩归档的早期工作记录】\n${transcript}` },
         ];
     const sender = typeof sendModuleChatCompletion === 'function'
-      ? (c, msgs, ov) => sendModuleChatCompletion(c, 'memory', msgs, ov)
+      ? (c, msgs, ov) => sendModuleChatCompletion(c, 'preset', msgs, ov)
       : (typeof sendChatCompletion === 'function' ? sendChatCompletion : null);
     if (!sender) return { changed: false, mode, summary: String(summary || '') };
     const nextMemo = await sender(cfg, sumPrompt, { source: '静默压缩预设工作记忆' });
@@ -2146,6 +2499,8 @@ const MKW_PresetAi = (function () {
     parseExternalPresetJson,
     parseChatFloorSpec,
     collectChatFloorsContext,
+    isPresetProfileMode,
+    shouldUseOnDemandCatalogForFile,
     buildPresetAiContext,
     parsePresetAiReply,
     validatePresetOperations,

@@ -31,6 +31,7 @@ const MKW_VarEditor = (function () {
   let loadedFloor = -1;
   let hiddenMetaKeys = {};
   let cardProfile = { isVariableCard: false, kind: "text_card", reason: "" };
+  const RESERVED_ROOT_KEYS = new Set(['$meta', '__MOD__', '__proto__', 'constructor', 'prototype']);
 
   function safeClone(v) {
     if (v === null || v === undefined || typeof v !== 'object') return v;
@@ -56,6 +57,7 @@ const MKW_VarEditor = (function () {
     if (!cardProfile.isVariableCard) {
       committed = {};
       draft = {};
+      snapshots = [];
       hiddenMetaKeys = {};
       usesStatDataWrapper = false;
       loadedFloor = -1;
@@ -96,6 +98,7 @@ const MKW_VarEditor = (function () {
 
     committed = safeClone(visibleSource);
     draft = safeClone(visibleSource);
+    snapshots = [];
     isDemoMode = false;
     const roots = Object.keys(draft);
     if (!roots.includes(activeRoot)) activeRoot = roots[0] || '';
@@ -179,16 +182,23 @@ const MKW_VarEditor = (function () {
     const wasArray = Array.isArray(origVal) || Array.isArray(refVal);
     const wasNull = origVal === null || refVal === null;
     const trimmed = String(rawStr ?? '').trim();
-    if ((wasNull || wasArray) && trimmed === 'null') return null;
-    if (wasArray || (wasNull && trimmed.startsWith('['))) {
-      if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    if ((wasNull || wasArray) && trimmed === 'null') return { ok: true, value: null };
+    if (wasArray) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) return { ok: true, value: parsed };
+      } catch {}
+      return { ok: false, error: '数组格式无效，请输入合法 JSON 数组（如 ["a", "b"]）' };
+    }
+    if (wasNull && trimmed.startsWith('[')) {
+      if (trimmed.endsWith(']')) {
         try {
           const parsed = JSON.parse(trimmed);
-          if (Array.isArray(parsed)) return parsed;
+          if (Array.isArray(parsed)) return { ok: true, value: parsed };
         } catch {}
       }
     }
-    return rawStr;
+    return { ok: true, value: rawStr };
   }
 
   function computeDiffs() {
@@ -249,6 +259,20 @@ const MKW_VarEditor = (function () {
       }
       if (restoreBtn) restoreBtn.disabled = diffCount === 0 && snapshots.length === 0;
       if (applyBtn) applyBtn.disabled = diffCount === 0;
+      rootEl.querySelectorAll('.mkw-ve-tab').forEach((tabBtn) => {
+        const rKey = tabBtn.dataset.veroot;
+        if (!rKey || rKey === '__MOD__') return;
+        const hasDiff = Array.from(diffs.keys()).some((k) => k === rKey || k.startsWith(rKey + '.'));
+        const existingDot = tabBtn.querySelector('.mkw-dot-warn');
+        if (hasDiff && !existingDot) {
+          const dot = (tabBtn.ownerDocument || document).createElement('span');
+          dot.className = 'mkw-dot-warn';
+          dot.style.marginLeft = '4px';
+          tabBtn.appendChild(dot);
+        } else if (!hasDiff && existingDot) {
+          existingDot.remove();
+        }
+      });
       return diffs;
     }
 
@@ -260,8 +284,25 @@ const MKW_VarEditor = (function () {
       bodyEl.innerHTML = '';
       if (activeRoot === '__MOD__') {
         renderModifier(bodyEl);
+      } else if (Object.keys(draft).length === 0) {
+        const emptyDraftEl = (bodyEl.ownerDocument || document).createElement('div');
+        emptyDraftEl.className = 'mkw-diag-empty';
+        emptyDraftEl.style.padding = '24px 14px';
+        emptyDraftEl.innerHTML = `
+          <div style="font-size:13px;font-weight:600;margin-bottom:6px;">🗑️ 所有根节点已清空，点击「应用」保存或「还原」撤销</div>
+          <div class="mkw-muted-line">当前有 ${diffs.size} 处未应用删除，也可切换到「🎛️ 修改器」新增根级变量。</div>
+        `;
+        bodyEl.appendChild(emptyDraftEl);
       } else {
         renderTreeBranch(bodyEl, draft[activeRoot], [activeRoot], diffs);
+        if (searchQuery.trim() && bodyEl.children.length === 0) {
+          const emptyEl = (bodyEl.ownerDocument || document).createElement('div');
+          emptyEl.className = 'mkw-muted-line';
+          emptyEl.style.padding = '18px 12px';
+          emptyEl.style.textAlign = 'center';
+          emptyEl.textContent = `无匹配字段：「${searchQuery.trim()}」`;
+          bodyEl.appendChild(emptyEl);
+        }
       }
       bodyEl.scrollTop = prevScroll;
     }
@@ -269,8 +310,9 @@ const MKW_VarEditor = (function () {
     function renderFull() {
       const roots = Object.keys(draft);
       const diffs = computeDiffs();
+      const isDirty = diffs.size > 0;
 
-      if (roots.length === 0) {
+      if (roots.length === 0 && !isDirty) {
         const isTextCard = !cardProfile.isVariableCard;
         rootEl.innerHTML = `
           <div class="mkw-diag-empty">
@@ -295,7 +337,11 @@ const MKW_VarEditor = (function () {
         return;
       }
 
-      if (!roots.includes(activeRoot) && activeRoot !== '__MOD__') activeRoot = roots[0];
+      if (roots.length === 0) {
+        if (activeRoot !== '__MOD__') activeRoot = '';
+      } else if (!roots.includes(activeRoot) && activeRoot !== '__MOD__') {
+        activeRoot = roots[0];
+      }
 
       const tabsHtml = [...roots, '__MOD__'].map((r) => {
         const isMod = r === '__MOD__';
@@ -353,9 +399,15 @@ const MKW_VarEditor = (function () {
         });
       });
 
+      let veSearchTimer = null;
       rootEl.querySelector('#mkw_ve_search')?.addEventListener('input', (e) => {
-        searchQuery = e.target.value;
-        renderBodyOnly();
+        const val = e.target.value;
+        if (veSearchTimer) clearTimeout(veSearchTimer);
+        veSearchTimer = setTimeout(() => {
+          veSearchTimer = null;
+          searchQuery = val;
+          renderBodyOnly();
+        }, 150);
       });
 
       rootEl.querySelector('#mkw_ve_refresh')?.addEventListener('click', () => {
@@ -375,7 +427,7 @@ const MKW_VarEditor = (function () {
           if (computeDiffs().size > 0) {
             draft = safeClone(committed);
             notify?.('↩️ 已还原未应用的草稿修改');
-            renderBodyOnly();
+            renderFull();
             return;
           }
           if (snapshots.length > 0) {
@@ -391,7 +443,7 @@ const MKW_VarEditor = (function () {
             committed = safeClone(prev.data);
             draft = safeClone(prev.data);
             notify?.('⏪ 已回滚快照并保存');
-            renderBodyOnly();
+            renderFull();
           }
         } catch (err) {
           notify?.(`⚠️ 还原失败：${err?.message || err}`);
@@ -405,10 +457,15 @@ const MKW_VarEditor = (function () {
           if (!isDemoMode && typeof MKW_VariableBridge !== 'undefined') {
             const mergedPayload = { ...safeClone(hiddenMetaKeys), ...safeClone(draft) };
             const patchArg = usesStatDataWrapper ? { stat_data: mergedPayload } : mergedPayload;
+            const removedRootKeys = !usesStatDataWrapper
+              ? Object.keys(committed).filter((k) => !Object.prototype.hasOwnProperty.call(draft, k))
+              : [];
             const res = MKW_VariableBridge.patchVariables(patchArg, {
               createSnapshot: true,
               floor: loadedFloor,
-              replaceStatData: usesStatDataWrapper
+              replaceStatData: usesStatDataWrapper,
+              removedRootKeys,
+              skipGlobalBroadcast: loadedFloor >= 0
             });
             bridgeSnapId = res?.snapshotId || null;
             if (typeof res?.floor === 'number' && res.floor >= 0) appliedFloor = res.floor;
@@ -421,7 +478,7 @@ const MKW_VarEditor = (function () {
           snapshots.push({ data: safeClone(committed), bridgeSnapId, floor: appliedFloor });
           committed = safeClone(draft);
           notify?.(isDemoMode ? '✅ 已应用演示改动并保存快照' : '✅ 已写入变量并保存（下轮自动生效，不触发AI请求）');
-          renderBodyOnly();
+          renderFull();
         } catch (err) {
           notify?.(`⚠️ 应用失败：${err?.message || err}`);
         }
@@ -447,7 +504,12 @@ const MKW_VarEditor = (function () {
         modal.classList.remove('open');
       };
       rootEl.querySelector('#mkw_ve_modal_ok').onclick = () => {
-        setAt(draft, np, parseEditedLeafValue(ta.value, curVal, np));
+        const parsedRes = parseEditedLeafValue(ta.value, curVal, np);
+        if (!parsedRes.ok) {
+          notify?.(`⚠️ ${parsedRes.error}`);
+          return;
+        }
+        setAt(draft, np, parsedRes.value);
         modal.style.display = 'none';
         modal.classList.remove('open');
         renderBodyOnly();
@@ -482,7 +544,8 @@ const MKW_VarEditor = (function () {
 
     function renderModifier(container) {
       const der = draft?.觉醒者?.衍生属性 || draft?.衍生属性 || null;
-      const allRootsLocked = Object.keys(draft).every((k) => lockedPaths.has(k));
+      const draftRoots = Object.keys(draft);
+      const allRootsLocked = draftRoots.length > 0 && draftRoots.every((k) => lockedPaths.has(k));
       container.innerHTML = `
         <div class="mkw-mod-grid">
           <div class="mkw-mod-card">
@@ -504,10 +567,38 @@ const MKW_VarEditor = (function () {
       `;
       container.querySelector('#mkw_mod_heal')?.addEventListener('click', () => {
         if (!der) return;
-        if ('HP_最大' in der) der.HP_当前 = der.HP_最大;
-        if ('MP_最大' in der) der.MP_当前 = der.MP_最大;
-        if ('耐力_最大' in der) der.耐力_当前 = der.耐力_最大;
-        notify?.('💚 已回满状态数值');
+        const derPath = draft?.觉醒者?.衍生属性 ? ['觉醒者', '衍生属性'] : ['衍生属性'];
+        const lockOwner = findLockOwner(derPath);
+        if (lockOwner) {
+          notify?.(`🔒 节点「${lockOwner}」已锁定，请先解锁后再一键回满`);
+          return;
+        }
+        const healPairs = [
+          ['HP_当前', 'HP_最大'],
+          ['MP_当前', 'MP_最大'],
+          ['耐力_当前', '耐力_最大']
+        ];
+        const healedFields = [];
+        const skippedFields = [];
+        for (const [curField, maxField] of healPairs) {
+          if (!(maxField in der)) continue;
+          const fieldLock = findLockOwner([...derPath, curField]);
+          if (fieldLock) {
+            skippedFields.push(curField);
+            continue;
+          }
+          der[curField] = der[maxField];
+          healedFields.push(curField);
+        }
+        if (healedFields.length === 0 && skippedFields.length > 0) {
+          notify?.(`🔒 字段「${skippedFields.join('、')}」已锁定，请先解锁后再一键回满`);
+          return;
+        }
+        if (skippedFields.length > 0) {
+          notify?.(`💚 已回满未锁定状态数值（已跳过锁定项：${skippedFields.join('、')}）`);
+        } else {
+          notify?.('💚 已回满状态数值');
+        }
         renderBodyOnly();
       });
       container.querySelector('#mkw_mod_lock_root')?.addEventListener('click', () => {
@@ -524,8 +615,17 @@ const MKW_VarEditor = (function () {
         const k = container.querySelector('#mkw_mod_new_k')?.value?.trim();
         const rawV = container.querySelector('#mkw_mod_new_v')?.value ?? '';
         if (!k) return notify?.('请输入变量名');
-        const num = Number(rawV);
-        const val = rawV !== '' && !Number.isNaN(num) ? num : (rawV === 'true' ? true : rawV === 'false' ? false : rawV);
+        if (RESERVED_ROOT_KEYS.has(k) || isHiddenMetaKey(k)) {
+          return notify?.(`⚠️ 变量名「${k}」为系统保留关键字，禁止添加`);
+        }
+        const lockOwner = findLockOwner([k]);
+        if (lockOwner) return notify?.(`🔒 节点「${lockOwner}」已锁定，禁止覆写`);
+        if (Object.prototype.hasOwnProperty.call(draft, k) && isObj(draft[k])) {
+          return notify?.(`⚠️ 根节点「${k}」已存在对象树，禁止覆写为单值`);
+        }
+        const trimmedRawV = String(rawV ?? '').trim();
+        const num = Number(trimmedRawV);
+        const val = trimmedRawV !== '' && Number.isFinite(num) ? num : (trimmedRawV === 'true' ? true : trimmedRawV === 'false' ? false : rawV);
         draft[k] = val;
         activeRoot = k;
         notify?.(`已添加变量：${k}`);
@@ -534,6 +634,7 @@ const MKW_VarEditor = (function () {
     }
 
     function renderTreeBranch(container, node, path, diffs) {
+      const topDoc = container?.ownerDocument || (typeof getTopWin === 'function' ? getTopWin().document : document);
       const q = searchQuery.trim().toLowerCase();
 
       function appendLeafRow(target, k, v, np) {
@@ -544,7 +645,7 @@ const MKW_VarEditor = (function () {
         const displayStr = formatLeafDisplay(v);
         if (q && !k.toLowerCase().includes(q) && !displayStr.toLowerCase().includes(q)) return;
 
-        const row = document.createElement('div');
+        const row = topDoc.createElement('div');
         row.className = `mkw-tree-leaf ${diff ? 'is-dirty' : ''}`;
         const rule = inferFieldRule(np, v);
         let inputHtml = '';
@@ -575,11 +676,33 @@ const MKW_VarEditor = (function () {
         `;
         const ctrl = row.querySelector('.mkw-leaf-ctrl');
         const range = row.querySelector('.mkw-range');
-        const applyVal = (raw) => {
+        const applyVal = (raw, isCommit = false) => {
           let nv = raw;
           if (ctrl?.dataset.bool === '1') nv = nv === 'true';
-          else if (typeof v === 'number') nv = Number(nv || 0);
-          else nv = parseEditedLeafValue(nv, v, np);
+          else if (typeof v === 'number') {
+            const rawStr = String(nv ?? '').trim();
+            if (rawStr === '' || rawStr === '-' || rawStr === '+' || rawStr === '.' || rawStr === '-.') {
+              if (isCommit && ctrl) ctrl.value = String(getAt(draft, np));
+              return;
+            }
+            const parsedNum = Number(rawStr);
+            if (!Number.isFinite(parsedNum)) {
+              if (isCommit && ctrl) ctrl.value = String(getAt(draft, np));
+              return;
+            }
+            nv = parsedNum;
+            if (range) range.value = String(nv);
+          } else {
+            const parsedRes = parseEditedLeafValue(nv, getAt(draft, np), np);
+            if (!parsedRes.ok) {
+              if (isCommit) {
+                notify?.(`⚠️ ${parsedRes.error}`);
+                if (ctrl) ctrl.value = formatLeafDisplay(getAt(draft, np));
+              }
+              return;
+            }
+            nv = parsedRes.value;
+          }
           setAt(draft, np, nv);
           const nextDiffs = updateFooterStatus();
           row.classList.toggle('is-dirty', nextDiffs.has(pStr));
@@ -592,8 +715,8 @@ const MKW_VarEditor = (function () {
             row.classList.toggle('is-dirty', nextDiffs.has(pStr));
           });
         }
-        ctrl?.addEventListener('input', (e) => applyVal(e.target.value));
-        ctrl?.addEventListener('change', (e) => applyVal(e.target.value));
+        ctrl?.addEventListener('input', (e) => applyVal(e.target.value, false));
+        ctrl?.addEventListener('change', (e) => applyVal(e.target.value, true));
         row.querySelector('.mkw-expand-str')?.addEventListener('click', () => {
           if (locked) { notify?.(`🔒 已锁定：${lockOwner}，请先解锁再编辑`); return; }
           openTextModal(np, getAt(draft, np));
@@ -631,10 +754,19 @@ const MKW_VarEditor = (function () {
 
           if (isBranch) {
             const open = expandedPaths.has(pStr) || Boolean(q);
+            const keyMatchesQ = Boolean(q) && k.toLowerCase().includes(q);
+            const kids = open ? topDoc.createElement('div') : null;
+            if (kids) {
+              kids.className = 'mkw-tree-children';
+              build(v, np, kids);
+              if (q && kids.childElementCount === 0 && !keyMatchesQ) {
+                continue;
+              }
+            }
             const qtyBadge = getItemCountBadge(v);
-            const nodeEl = document.createElement('div');
+            const nodeEl = topDoc.createElement('div');
             nodeEl.className = 'mkw-tree-node';
-            const row = document.createElement('div');
+            const row = topDoc.createElement('div');
             row.className = 'mkw-tree-row';
             // 去除 (N) 字段总数标注；若是材料/道具对象，显示 x数量
             row.innerHTML = `
@@ -664,10 +796,7 @@ const MKW_VarEditor = (function () {
               openDeleteConfirm(np);
             });
             nodeEl.appendChild(row);
-            if (open) {
-              const kids = document.createElement('div');
-              kids.className = 'mkw-tree-children';
-              build(v, np, kids);
+            if (kids) {
               nodeEl.appendChild(kids);
             }
             target.appendChild(nodeEl);

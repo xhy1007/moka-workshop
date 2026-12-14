@@ -41,16 +41,129 @@ const MKW_AutoDiagUi = (function () {
   let autoWbOnlySelected = false;
   let clearConfirmArmed = false;
   let clearConfirmTimer = null;
+  let pinNoteTokTimer = null;
+  let wbFilterTimer = null;
+  let diagCtxTokSeq = 0;
+  let scrollTimers = [];
+  let scrollRafIds = [];
   let expandedWbBook = '';
   let wbBooksCache = null;
   const wbEntriesCache = new Map();
+
+  function clearScrollHandles() {
+    while (scrollTimers.length > 0) {
+      clearTimeout(scrollTimers.pop());
+    }
+    if (typeof cancelAnimationFrame === 'function') {
+      while (scrollRafIds.length > 0) {
+        cancelAnimationFrame(scrollRafIds.pop());
+      }
+    } else {
+      scrollRafIds.length = 0;
+    }
+  }
+
+  function scheduleScrollTimer(fn, delay) {
+    let tid = null;
+    tid = setTimeout(() => {
+      scrollTimers = scrollTimers.filter((id) => id !== tid);
+      fn();
+    }, delay);
+    scrollTimers.push(tid);
+    return tid;
+  }
+
+  function scheduleScrollRaf(fn) {
+    if (typeof requestAnimationFrame !== 'function') return null;
+    let rid = null;
+    rid = requestAnimationFrame(() => {
+      scrollRafIds = scrollRafIds.filter((id) => id !== rid);
+      fn();
+    });
+    scrollRafIds.push(rid);
+    return rid;
+  }
+
+  const AD_HANDOFF_DEPT_LABELS = {
+    preset: '统筹',
+    chat: '策划',
+    diag: '质检',
+    atlas: '选角',
+    taopi: '选角',
+    album: '图库',
+    settings: '运维',
+  };
+
+  let handoffUpdatedCleanup = null;
+  let disposed = false;
+  let renderEpoch = 0;
+
+  function parseDiagHandoffDirective(rawText) {
+    const src = String(rawText ?? '');
+    try {
+      if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.parseHandoffDirective === 'function') {
+        const res = MKW_Personas.parseHandoffDirective(src);
+        if (res && typeof res === 'object') {
+          const cleanText = typeof res.cleanText === 'string'
+            ? res.cleanText
+            : (typeof res.text === 'string' ? res.text : src);
+          const handoff = res.handoff && typeof res.handoff === 'object'
+            ? res.handoff
+            : (res.toDept ? res : null);
+          return { cleanText, handoff };
+        }
+      }
+    } catch {}
+    return { cleanText: src, handoff: null };
+  }
+
+  function buildDiagHandoffBtnHtml(handoff, speaker, escFn) {
+    if (!handoff || !handoff.toDept) return '';
+    const toDept = String(handoff.toDept).trim().toLowerCase();
+    if (!toDept) return '';
+    const deptName = String(handoff.toDeptLabel || handoff.deptLabel || AD_HANDOFF_DEPT_LABELS[toDept] || toDept);
+    const summary = String(handoff.summary || '').trim();
+    const shortSum = summary.length > 18 ? `${summary.slice(0, 18)}…` : summary;
+    const btnText = String(handoff.buttonLabel || (shortSum ? `➡️ 转交${deptName}部：${shortSum}` : `➡️ 转交${deptName}部...`));
+    const fromPersonaName = String(speaker?.name || '').trim();
+    return `<div class="mkw-handoff-row"><button type="button" class="mkw-btn mkw-handoff-btn" data-to-dept="${escFn(toDept)}" data-summary="${escFn(summary)}" data-from-persona="${escFn(fromPersonaName)}" title="${escFn(summary || `转交至${deptName}部`)}">${escFn(btnText)}</button></div>`;
+  }
+
+  function dispose() {
+    disposed = true;
+    renderEpoch += 1;
+    diagCtxTokSeq += 1;
+    clearScrollHandles();
+    if (typeof handoffUpdatedCleanup === 'function') {
+      try { handoffUpdatedCleanup(); } catch {}
+      handoffUpdatedCleanup = null;
+    }
+    if (clearConfirmTimer) {
+      clearTimeout(clearConfirmTimer);
+      clearConfirmTimer = null;
+    }
+    clearConfirmArmed = false;
+    if (pinNoteTokTimer) {
+      clearTimeout(pinNoteTokTimer);
+      pinNoteTokTimer = null;
+    }
+    if (wbFilterTimer) {
+      clearTimeout(wbFilterTimer);
+      wbFilterTimer = null;
+    }
+    activeRenderCfgCard = null;
+    activeSyncAutoBtn = null;
+  }
 
   function resetWbCache() { wbBooksCache = null; wbEntriesCache.clear(); expandedWbBook = ''; }
 
   let editingDiagMsgId = '';
   async function render(body, { notify, esc, SVG, formatTs, copyText, scrollBottom = true } = {}) {
         if (!body || typeof MKW_AutoDiag === 'undefined') return;
+        disposed = false;
+        const myEpoch = ++renderEpoch;
         await MKW_AutoDiag.ensureSessionLoaded();
+        if (disposed || myEpoch !== renderEpoch) return;
 
         const diagHostRoot = body.parentElement || body;
         diagHostRoot.querySelectorAll('.mkw-ve-modal').forEach((mEl) => {
@@ -71,6 +184,7 @@ const MKW_AutoDiagUi = (function () {
               <div class="mkw-ad-cfg-card" id="mkw_ad_cfg_card"></div>
               <div id="mkw_ad_route_banner_host"></div>
               <div class="mkw-ad-chat" id="mkw_ad_chat_box"></div>
+              <div id="mkw_ad_handoff_banner" class="mkw-handoff-banner" style="display:none;"></div>
               <div class="mkw-ad-input-box" id="mkw_ad_input_bar">
                 <textarea id="mkw_ad_input" class="mkw-ad-textarea" rows="1" placeholder="输入问题或指定修正条目（支持多行输入）..."></textarea>
                 <div class="mkw-ad-input-actions">
@@ -94,7 +208,13 @@ const MKW_AutoDiagUi = (function () {
           const sendPrompt = async () => {
             const inp = body.querySelector('#mkw_ad_input');
             const val = String(inp?.value || '').trim();
-            if (!val || MKW_AutoDiag.getIsBusy()) return;
+            let hasPendingAdHandoff = false;
+            try {
+              if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.getPendingHandoff === 'function') {
+                hasPendingAdHandoff = Boolean(MKW_Personas.getPendingHandoff('diag'));
+              }
+            } catch {}
+            if ((!val && !hasPendingAdHandoff) || MKW_AutoDiag.getIsBusy()) return;
             inp.value = '';
             try { inp.blur?.(); } catch {}
             try { if (typeof MKW_DraftStore !== 'undefined') MKW_DraftStore.clear('auto_diag_chat'); } catch {}
@@ -179,6 +299,7 @@ const MKW_AutoDiagUi = (function () {
               activeSyncAutoBtn?.(false);
             }
             const res = await MKW_AutoDiag.runDiagnosis({ isAuto: false });
+            if (disposed || myEpoch !== renderEpoch) return;
             if (res?.skipped) notify(res.reason);
           });
           body.querySelector('#mkw_ad_chat_box')?.addEventListener('click', () => {
@@ -189,6 +310,63 @@ const MKW_AutoDiagUi = (function () {
             }
           });
         }
+
+        function renderDiagHandoffBanner() {
+          const el = body.querySelector('#mkw_ad_handoff_banner');
+          if (!el) return;
+          let pending = null;
+          try {
+            if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.getPendingHandoff === 'function') {
+              pending = MKW_Personas.getPendingHandoff('diag');
+            }
+          } catch {}
+          if (!pending) {
+            el.style.display = 'none';
+            el.innerHTML = '';
+            return;
+          }
+          const fromKey = String(pending.fromDept || '').trim().toLowerCase();
+          const fromDeptName = AD_HANDOFF_DEPT_LABELS[fromKey] || fromKey || '其他';
+          const who = pending.fromPersonaName ? `·${pending.fromPersonaName}` : '';
+          const sum = String(pending.summary || '').trim();
+          el.style.display = 'flex';
+          el.innerHTML = `<span style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;">📨 <strong>${esc(fromDeptName)}部${esc(who)}转交：</strong>${esc(sum || '已暂存交接摘要，发送消息时自动附带')}</span><button type="button" id="mkw_ad_handoff_dismiss" class="mkw-btn" style="flex-shrink:0;height:22px;min-height:22px;padding:0 7px;font-size:11px;">× 撤回</button>`;
+          el.querySelector('#mkw_ad_handoff_dismiss')?.addEventListener('click', () => {
+            try {
+              if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.clearPendingHandoff === 'function') {
+                MKW_Personas.clearPendingHandoff('diag');
+              }
+            } catch {}
+            renderDiagHandoffBanner();
+            try {
+              const tw = typeof getTopWin === 'function' ? getTopWin() : window;
+              (tw || window).dispatchEvent(new CustomEvent('mkw:handoff-updated', { detail: { dept: 'diag' } }));
+            } catch {}
+          });
+        }
+
+        if (typeof handoffUpdatedCleanup === 'function') {
+          try { handoffUpdatedCleanup(); } catch {}
+          handoffUpdatedCleanup = null;
+        }
+        (() => {
+          const onAdHandoffUpdated = () => {
+            if (disposed || myEpoch !== renderEpoch) return;
+            renderDiagHandoffBanner();
+          };
+          const tw = typeof getTopWin === 'function' ? getTopWin() : window;
+          try { tw?.addEventListener?.('mkw:handoff-updated', onAdHandoffUpdated); } catch {}
+          if (tw && tw !== window) {
+            try { window.addEventListener('mkw:handoff-updated', onAdHandoffUpdated); } catch {}
+          }
+          handoffUpdatedCleanup = () => {
+            try { tw?.removeEventListener?.('mkw:handoff-updated', onAdHandoffUpdated); } catch {}
+            if (tw && tw !== window) {
+              try { window.removeEventListener('mkw:handoff-updated', onAdHandoffUpdated); } catch {}
+            }
+          };
+        })();
+        renderDiagHandoffBanner();
 
         function formatWbHeaderSummary() {
           const st = MKW_AutoDiag.getSelectedWbStats
@@ -219,8 +397,9 @@ const MKW_AutoDiagUi = (function () {
               wbEntriesCache.set(bName, entries);
             })
           ).then(() => {
+            if (disposed || myEpoch !== renderEpoch) return;
             if (typeof onDone === 'function') onDone();
-          }).catch(() => {});
+          }).catch((err) => storageWarning('hydrateSelectedWbTokensInBg', err));
         }
 
         function refreshDiagMemStat(histArg) {
@@ -397,8 +576,6 @@ const MKW_AutoDiagUi = (function () {
 
           function syncWbCountersInPlace(targetBook) {
             const nextSum = formatWbHeaderSummary();
-            const cfgTitle = cfgCard.querySelector('#mkw_ad_cfg_title');
-            if (cfgTitle) cfgTitle.textContent = `自动诊断设置 ${autoCfgOpen ? '▾' : '▸'}${nextSum.shortText}`;
             const wbTitle = cfgCard.querySelector('#mkw_ad_wb_title');
             if (wbTitle) wbTitle.textContent = `📚 诊断世界书勾选（${nextSum.drawerText}）${autoWbOpen ? '▾' : '▸'}`;
             if (targetBook) {
@@ -423,12 +600,11 @@ const MKW_AutoDiagUi = (function () {
             }
           }
 
-          let diagCtxTokSeq = 0;
           function refreshDiagCtxTokenBadge() {
             if (typeof MKW_AutoDiag?.estimateReadableContextTokens !== 'function') return;
             const mySeq = ++diagCtxTokSeq;
             MKW_AutoDiag.estimateReadableContextTokens().then((st) => {
-              if (mySeq !== diagCtxTokSeq) return;
+              if (disposed || myEpoch !== renderEpoch || mySeq !== diagCtxTokSeq) return;
               const el = cfgCard.querySelector('#mkw_ad_ctx_tok');
               if (!el || !st) return;
               const f = MKW_AutoDiag.formatTokens;
@@ -459,10 +635,6 @@ const MKW_AutoDiagUi = (function () {
             if (p) notify(`已切换本卡测试组值班：${p.name}（${p.roleTitle}）`);
             renderChatStream();
           });
-          cfgCard.querySelector('#mkw_ad_cfg_toggle')?.addEventListener('click', () => {
-            autoCfgOpen = !autoCfgOpen;
-            renderCfgCard();
-          });
           cfgCard.querySelectorAll('.mkw-ad-sw').forEach((btn) => {
             btn.addEventListener('click', () => {
               if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
@@ -491,15 +663,22 @@ const MKW_AutoDiagUi = (function () {
           });
           cfgCard.querySelector('#mkw_ad_ctx_floors')?.addEventListener('change', (e) => {
             MKW_AutoDiag.updateSetting('contextFloors', Number(e.target.value));
+            refreshDiagCtxTokenBadge();
           });
           cfgCard.querySelector('#mkw_ad_pin_note')?.addEventListener('input', (e) => {
             MKW_AutoDiag.setCardPinNote?.(e.target.value);
+            if (pinNoteTokTimer) clearTimeout(pinNoteTokTimer);
+            pinNoteTokTimer = setTimeout(() => {
+              pinNoteTokTimer = null;
+              refreshDiagCtxTokenBadge();
+            }, 240);
           });
           cfgCard.querySelector('#mkw_ad_wb_toggle')?.addEventListener('click', async () => {
             autoWbOpen = !autoWbOpen;
             renderCfgCard();
             if (autoWbOpen && !wbBooksCache) {
               wbBooksCache = await MKW_AutoDiag.listDiagWorldbooks();
+              if (disposed || myEpoch !== renderEpoch) return;
               renderCfgCard();
             }
           });
@@ -517,18 +696,19 @@ const MKW_AutoDiagUi = (function () {
             });
             syncWbCountersInPlace('');
             if (autoWbOnlySelected) renderCfgCard();
+            else refreshDiagCtxTokenBadge();
           });
           cfgCard.querySelector('#mkw_ad_wb_refresh')?.addEventListener('click', async () => {
             wbBooksCache = null;
             wbEntriesCache.clear();
             renderCfgCard();
             wbBooksCache = await MKW_AutoDiag.listDiagWorldbooks();
+            if (disposed || myEpoch !== renderEpoch) return;
             renderCfgCard();
           });
           (() => {
             const qInp = cfgCard.querySelector('#mkw_ad_wb_q');
             if (!qInp) return;
-            let qTimer = null;
             let qComp = false;
             const applyQ = (val) => {
               autoWbFilter = val || '';
@@ -536,9 +716,16 @@ const MKW_AutoDiagUi = (function () {
               const qEl = cfgCard.querySelector('#mkw_ad_wb_q');
               if (qEl) { qEl.focus(); qEl.setSelectionRange?.(qEl.value.length, qEl.value.length); }
             };
+            const scheduleQ = (val) => {
+              if (wbFilterTimer) clearTimeout(wbFilterTimer);
+              wbFilterTimer = setTimeout(() => {
+                wbFilterTimer = null;
+                applyQ(val);
+              }, 180);
+            };
             qInp.addEventListener('compositionstart', () => { qComp = true; });
-            qInp.addEventListener('compositionend', (e) => { qComp = false; if (qTimer) clearTimeout(qTimer); qTimer = setTimeout(() => applyQ(e.target.value), 180); });
-            qInp.addEventListener('input', (e) => { if (qComp) return; if (qTimer) clearTimeout(qTimer); const v = e.target.value; qTimer = setTimeout(() => applyQ(v), 180); });
+            qInp.addEventListener('compositionend', (e) => { qComp = false; scheduleQ(e.target.value); });
+            qInp.addEventListener('input', (e) => { if (qComp) return; scheduleQ(e.target.value); });
           })();
           cfgCard.querySelectorAll('.mkw-ad-wb-book-btn').forEach((btn) => {
             btn.addEventListener('click', async () => {
@@ -547,6 +734,7 @@ const MKW_AutoDiagUi = (function () {
               renderCfgCard();
               if (expandedWbBook && !wbEntriesCache.has(bName)) {
                 const entries = await MKW_AutoDiag.loadDiagWorldbookEntries(bName);
+                if (disposed || myEpoch !== renderEpoch) return;
                 wbEntriesCache.set(bName, entries);
                 renderCfgCard();
               }
@@ -558,6 +746,7 @@ const MKW_AutoDiagUi = (function () {
               let entries = wbEntriesCache.get(bName);
               if (!entries) {
                 entries = await MKW_AutoDiag.loadDiagWorldbookEntries(bName);
+                if (disposed || myEpoch !== renderEpoch) return;
                 wbEntriesCache.set(bName, entries);
               }
               MKW_AutoDiag.toggleWholeWorldbook(bName, entries.map((e) => e.uid), chk.checked);
@@ -565,6 +754,7 @@ const MKW_AutoDiagUi = (function () {
                 if (eChk.dataset.book === bName) eChk.checked = chk.checked;
               });
               syncWbCountersInPlace(bName);
+              refreshDiagCtxTokenBadge();
             });
           });
           cfgCard.querySelectorAll('.mkw-ad-wb-entry-chk').forEach((chk) => {
@@ -593,6 +783,7 @@ const MKW_AutoDiagUi = (function () {
             const btn = cfgCard.querySelector('#mkw_ad_clear_hist');
             if (btn) { btn.textContent = '清空'; btn.classList.remove('mkw-btn-primary'); }
             await MKW_AutoDiag.clearHistory();
+            if (disposed || myEpoch !== renderEpoch) return;
             notify('已清空当前自动诊断对话记忆');
           });
 
@@ -616,6 +807,7 @@ const MKW_AutoDiagUi = (function () {
           const chatBox = body.querySelector('#mkw_ad_chat_box');
           if (!chatBox) return;
           const prevChatTop = chatBox.scrollTop || 0;
+          const followLatest = scrollBottom && isNearChatBottom(chatBox);
           const hist = MKW_AutoDiag.getHistory();
           refreshDiagMemStat(hist);
           const busy = MKW_AutoDiag.getIsBusy();
@@ -639,7 +831,7 @@ const MKW_AutoDiagUi = (function () {
             return MKW_Personas.renderRouteKindBadgeHtml(rk);
           };
           chatBox.innerHTML = !hasVisibleDiagMsgs
-            ? `<div class="mkw-ad-empty-fill" style="text-align:left;padding:10px 12px;">
+            ? `<div class="ws-welcome mkw-ad-empty-fill"><span class="ws-emblem"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5M5 11h3l2-4 2 7 1-3h3"/></svg></span>
                  <div style="font-weight:700;font-size:13px;color:var(--tr-accent,#285446);margin-bottom:4px;">${esc(adWg?.title || (profile.isVariableCard ? '🎲 变量卡已就绪（双轨诊断）' : '📄 纯文字卡（已自动跳过变量轨）'))}</div>
                  <div style="font-size:12px;line-height:1.6;margin-bottom:5px;">${esc(adWg?.body || '点左下角「🩺 诊本楼」或直接发消息与 AI 对话；开启「每次回复后自动诊断」后将自动接管。')}</div>
                  <div class="mkw-muted-line" style="font-size:11px;">当前状态：${profile.isVariableCard ? '🎲 变量卡已就绪（双轨巡检）' : '📄 纯文字卡（已自动跳过变量轨）'} · 开启「每次回复后自动诊断」后不打开弹窗也会自动运行。</div>
@@ -660,6 +852,9 @@ const MKW_AutoDiagUi = (function () {
                 }
                 if (m.role === 'user') {
                   const isEditAd = editingDiagMsgId && editingDiagMsgId === m.id;
+                  const adHandoffChipHtml = (m.handoffCard && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.renderHandoffReceiptHtml === 'function')
+                    ? MKW_Personas.renderHandoffReceiptHtml(m.handoffCard, esc)
+                    : '';
                   return `
                     <div class="mkw-ad-msg-user">
                       <div class="mkw-ad-bubble-user">
@@ -672,7 +867,7 @@ const MKW_AutoDiagUi = (function () {
                               <button type="button" class="mkw-ad-mini-btn mkw-ad-edit-save-retry" data-mid="${esc(m.id)}" ${busy ? 'disabled' : ''}>保存并重试</button>
                             </div>
                           </div>
-                        ` : esc(m.content)}
+                        ` : `${adHandoffChipHtml}${m.content ? `<div>${esc(m.content)}</div>` : ''}`}
                       </div>
                       ${isEditAd ? '' : `
                       <div class="mkw-ad-meta-row">
@@ -687,13 +882,17 @@ const MKW_AutoDiagUi = (function () {
                 }
                 const dr = m.diagResult;
                 if (!dr) {
-                  const rawTxt = String(m.rawReply || '').trim();
+                  const rawHandoff = !m.isError ? parseDiagHandoffDirective(String(m.rawReply || '').trim()) : { cleanText: String(m.rawReply || '').trim(), handoff: null };
+                  const contentCleanBase = m.isError ? m.content : (typeof stripAiThinkingAndWrappers === 'function' ? stripAiThinkingAndWrappers(m.content) : m.content);
+                  const contentHandoff = !m.isError ? parseDiagHandoffDirective(contentCleanBase) : { cleanText: String(contentCleanBase || ''), handoff: null };
+                  const rawTxt = rawHandoff.cleanText.trim();
+                  const noDrHandoffBtn = !m.isError ? buildDiagHandoffBtnHtml(contentHandoff.handoff || rawHandoff.handoff, m.speaker, esc) : '';
                   const spTag = (m.speaker?.badge || m.speaker?.name) ? `<div style="font-size:10.5px;font-weight:700;color:var(--tr-gold,var(--tr-accent,#8D6A38));margin-bottom:3px;">${m.speaker.badge ? esc(m.speaker.badge) : `${m.speaker.mode === 'tool' ? '🛠️ ' : '✨ '}${esc(m.speaker.name)}`}</div>` : '';
                   return `
                     <div class="mkw-ad-msg-ai">
                       <div class="mkw-ad-card">
                         ${spTag}
-                        <div style="font-size:12.5px;font-weight:700;color:${m.isError ? 'var(--tr-err,#dc2626)' : 'var(--tr-tx,#141824)'};">${esc(m.isError ? m.content : (typeof stripAiThinkingAndWrappers === 'function' ? stripAiThinkingAndWrappers(m.content) : m.content))}</div>
+                        <div style="font-size:12.5px;font-weight:700;color:${m.isError ? 'var(--tr-err,#dc2626)' : 'var(--tr-tx,#141824)'};">${esc(contentHandoff.cleanText)}</div>
                         ${rawTxt ? `<div class="mkw-ad-prose">${esc(rawTxt)}</div>` : ''}
                         <div class="mkw-ad-track">
                           <div class="mkw-ad-track-row">
@@ -706,6 +905,7 @@ const MKW_AutoDiagUi = (function () {
                           </div>
                         </div>
                       </div>
+                      ${noDrHandoffBtn}
                       <div class="mkw-ad-foot-ops">
                         <span class="mkw-ad-time mkw-msg-ts" style="font-size:9.5px;opacity:0.58;letter-spacing:0.2px;font-variant-numeric:tabular-nums;">${fmtMiniTs(m.timestamp)}</span>
                         <div class="mkw-ad-ops-grp">
@@ -720,7 +920,11 @@ const MKW_AutoDiagUi = (function () {
                 const mf = dr.messageFix || { needed: false, reason: '无异常', patches: [] };
                 const vf = dr.variableFix || { needed: false, reason: '无异常', patch: {} };
                 const varKeys = Object.keys(vf.patch || {}).slice(0, 4).join('、');
-                const proseTxt = String(m.content || dr.summary || '').trim();
+                const rawProseTxt = String(m.content || dr.summary || '').trim();
+                const proseHandoff = parseDiagHandoffDirective(rawProseTxt);
+                const rawReplyHandoff = (!proseHandoff.handoff && m.rawReply) ? parseDiagHandoffDirective(String(m.rawReply)) : { cleanText: '', handoff: null };
+                const proseTxt = proseHandoff.cleanText.trim();
+                const adHandoffBtnHtml = buildDiagHandoffBtnHtml(proseHandoff.handoff || rawReplyHandoff.handoff, m.speaker, esc);
                 const detailBlocks = [];
                 if (mf.needed && Array.isArray(mf.patches) && mf.patches.length > 0) {
                   detailBlocks.push(`【正文补丁 (${mf.patches.length}处)】\n` + mf.patches.map((p, i) => `#${i + 1} 替换:\n- 原文: ${p.find}\n+ 改为: ${p.replace}`).join('\n'));
@@ -735,14 +939,16 @@ const MKW_AutoDiagUi = (function () {
                 const isPureCasualCard = Boolean((dr._isPureChat || m.routeKind === 'casual') && !mf.needed && !vf.needed && !dr._missingPatchWarn);
                 if (isPureCasualCard && proseTxt) {
                   const casualParts = typeof splitCasualVisualBubbles === 'function' ? splitCasualVisualBubbles(proseTxt, 3) : [proseTxt];
+                  const segCls = casualParts.length > 1 ? ' mkw-casual-seg' : '';
                   return `
                     <div class="mkw-ad-msg-ai" style="gap:5px;">
                       ${casualParts.map((seg, segIdx) => `
-                        <div class="mkw-ad-card">
+                        <div class="mkw-ad-card${segCls}">
                           ${segIdx === 0 ? spTag2 : ''}
                           <div class="mkw-ad-prose">${esc(seg)}</div>
                         </div>
                       `).join('')}
+                      ${adHandoffBtnHtml}
                       <div class="mkw-ad-foot-ops">
                         <span style="display:inline-flex;align-items:center;gap:4px;"><span class="mkw-ad-time mkw-msg-ts" style="font-size:9.5px;opacity:0.58;letter-spacing:0.1px;font-variant-numeric:tabular-nums;">${fmtMiniTs(m.timestamp)}</span>${fmtAdRouteTag(m)}</span>
                         <div class="mkw-ad-ops-grp">
@@ -793,6 +999,7 @@ const MKW_AutoDiagUi = (function () {
                         <pre class="mkw-ad-detail-pre">${esc(detailBlocks.join('\n\n'))}</pre>
                       </details>` : ''}
                     </div>
+                    ${adHandoffBtnHtml}
                     <div class="mkw-ad-foot-ops">
                       <span style="display:inline-flex;align-items:center;gap:4px;"><span class="mkw-ad-time mkw-msg-ts" style="font-size:9.5px;opacity:0.58;letter-spacing:0.1px;font-variant-numeric:tabular-nums;">${fmtMiniTs(m.timestamp)}${m.varApplied && m.varWriteBackSnap ? ' · 已写回正文' : ''}</span>${fmtAdRouteTag(m)}</span>
                       <div class="mkw-ad-ops-grp">
@@ -823,30 +1030,54 @@ const MKW_AutoDiagUi = (function () {
             quickBtn.textContent = busy ? '诊断中...' : '🩺 诊本楼';
           }
 
-          if (scrollBottom) {
+          clearScrollHandles();
+          if (followLatest) {
             const snapAdChat = () => {
               const cur = body.querySelector('#mkw_ad_chat_box') || chatBox;
-              if (cur) cur.scrollTop = cur.scrollHeight;
+              if (cur === chatBox && isNearChatBottom(cur)) cur.scrollTop = cur.scrollHeight;
             };
-            snapAdChat();
-            if (typeof requestAnimationFrame === 'function') {
-              requestAnimationFrame(() => {
-                snapAdChat();
-                requestAnimationFrame(snapAdChat);
-              });
-            }
-            setTimeout(snapAdChat, 60);
-            setTimeout(snapAdChat, 160);
+            chatBox.scrollTop = chatBox.scrollHeight;
+            scheduleScrollRaf(() => {
+              snapAdChat();
+              scheduleScrollRaf(snapAdChat);
+            });
+            scheduleScrollTimer(snapAdChat, 60);
+            scheduleScrollTimer(snapAdChat, 160);
           } else if (prevChatTop > 0) {
             chatBox.scrollTop = prevChatTop;
-            if (typeof requestAnimationFrame === 'function') {
-              requestAnimationFrame(() => {
-                const cur = body.querySelector('#mkw_ad_chat_box') || chatBox;
-                if (cur) cur.scrollTop = prevChatTop;
-              });
-            }
+            scheduleScrollRaf(() => {
+              const cur = body.querySelector('#mkw_ad_chat_box') || chatBox;
+              if (cur) cur.scrollTop = prevChatTop;
+            });
           }
 
+          chatBox.querySelectorAll('.mkw-handoff-btn').forEach((b) => {
+            b.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const toDept = String(b.getAttribute('data-to-dept') || '').trim().toLowerCase();
+              if (!toDept) return;
+              const summary = String(b.getAttribute('data-summary') || '').trim();
+              const fromPersonaName = String(b.getAttribute('data-from-persona') || '').trim()
+                || (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.getActivePersona === 'function'
+                  ? String(MKW_Personas.getActivePersona('diag', typeof getCurrentCharacterKeyFast === 'function' ? getCurrentCharacterKeyFast() : '')?.name || '')
+                  : '');
+              try {
+                if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.setPendingHandoff === 'function') {
+                  MKW_Personas.setPendingHandoff({
+                    fromDept: 'diag',
+                    fromPersonaName,
+                    toDept,
+                    summary,
+                  });
+                }
+              } catch {}
+              try {
+                const tw = typeof getTopWin === 'function' ? getTopWin() : window;
+                (tw || window).dispatchEvent(new CustomEvent('mkw:switch-tab', { detail: { tab: toDept } }));
+              } catch {}
+            });
+          });
+          renderDiagHandoffBanner();
           chatBox.querySelectorAll('.mkw-ad-edit-user').forEach((b) => {
             b.addEventListener('click', (e) => {
               e.stopPropagation();
@@ -871,6 +1102,7 @@ const MKW_AutoDiagUi = (function () {
               if (!nextTxt) { notify('消息内容不能为空'); return; }
               editingDiagMsgId = '';
               const r = await MKW_AutoDiag.updateUserMessage(mid, nextTxt);
+              if (disposed || myEpoch !== renderEpoch) return;
               if (r?.ok) notify('已保存修改');
             });
           });
@@ -884,6 +1116,7 @@ const MKW_AutoDiagUi = (function () {
               if (!nextTxt) { notify('消息内容不能为空'); return; }
               editingDiagMsgId = '';
               await MKW_AutoDiag.updateUserMessage(mid, nextTxt);
+              if (disposed || myEpoch !== renderEpoch) return;
               await MKW_AutoDiag.retryUserMessage(mid);
             });
           });
@@ -911,6 +1144,7 @@ const MKW_AutoDiagUi = (function () {
             b.addEventListener('click', async (e) => {
               e.stopPropagation();
               const r = await MKW_AutoDiag.deleteMessage(b.dataset.mid);
+              if (disposed || myEpoch !== renderEpoch) return;
               if (r?.ok) notify('已删除该条消息并同步记忆');
             });
           });
@@ -950,6 +1184,7 @@ const MKW_AutoDiagUi = (function () {
               const baseReq = String(item.userPrompt || '').trim();
               const prompt = (baseReq ? `${baseReq}\n` : '') + '请直接把你刚才口头说明的全部变量/正文改动完整写入末尾 ```json 的 variableFix.patch / messageFix.patches 中，严禁留空，并将对应 needed 设为 true。';
               const r = await MKW_AutoDiag.runDiagnosis({ targetFloor: item.targetFloor >= 0 ? item.targetFloor : -1, userPrompt: prompt, isAuto: false });
+              if (disposed || myEpoch !== renderEpoch) return;
               if (r?.ok) notify('已补出诊断补丁');
             });
           });
@@ -969,5 +1204,5 @@ const MKW_AutoDiagUi = (function () {
   }
   function setAutoBtnSync(fn) { activeSyncAutoBtn = typeof fn === 'function' ? fn : null; }
 
-  return { render, resetWbCache, isCfgOpen, toggleCfg, setAutoBtnSync };
+  return { render, resetWbCache, isCfgOpen, toggleCfg, setAutoBtnSync, dispose };
 })();

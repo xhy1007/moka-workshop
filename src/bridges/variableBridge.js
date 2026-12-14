@@ -18,7 +18,7 @@ const MKW_VariableBridge = (function () {
   function resolveTargetFloor(floor = -1) {
     const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
     const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
-    if (typeof floor === 'number' && floor >= 0 && floor < chat.length) return floor;
+    if (Number.isInteger(floor) && floor >= 0 && floor < chat.length) return floor;
     for (let i = chat.length - 1; i >= 0; i--) {
       if (chat[i] && !chat[i].is_user) return i;
     }
@@ -75,7 +75,7 @@ const MKW_VariableBridge = (function () {
   }
 
   function writeMessageVarsAtFloor(floor, patch, { replace = false } = {}) {
-    if (typeof floor !== 'number' || floor < 0 || !patch || typeof patch !== 'object') return null;
+    if (!Number.isInteger(floor) || floor < 0 || !patch || typeof patch !== 'object' || Array.isArray(patch)) return null;
     const th = getHelper();
     let thRet = null;
     try {
@@ -100,7 +100,7 @@ const MKW_VariableBridge = (function () {
     return thRet && typeof thRet.then === 'function' ? thRet : null;
   }
 
-  function notifyMvuDataUpdated(floor, varsObj, { emitMessageUpdated = true, skipGlobalBroadcast = false } = {}) {
+  function notifyMvuDataUpdated(floor, varsObj, { emitMessageUpdated = true, skipGlobalBroadcast = (typeof floor === 'number' && floor >= 0) } = {}) {
     const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
     const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
     const emit = (typeof eventEmit === 'function' ? eventEmit : null) || topWin?.eventEmit;
@@ -156,51 +156,64 @@ const MKW_VariableBridge = (function () {
     if (!snap) return false;
     const shouldRestoreChat = snap.writeChatVars !== false;
     if (shouldRestoreChat) {
+      const restoreChatVars = (snap.data.chatVars && typeof snap.data.chatVars === 'object') ? snap.data.chatVars : {};
+      const restoreHelperVars = (snap.data.helperVars && typeof snap.data.helperVars === 'object') ? snap.data.helperVars : {};
       if (ctx) {
         ctx.chatMetadata = ctx.chatMetadata || {};
-        ctx.chatMetadata.variables = safeClone(snap.data.chatVars);
+        ctx.chatMetadata.variables = safeClone(restoreChatVars);
         try { ctx.saveMetadataDebounced?.(); } catch {}
       }
       try {
         if (th && typeof th.replaceVariables === 'function') {
-          th.replaceVariables(safeClone(snap.data.helperVars), { type: 'chat' });
+          th.replaceVariables(safeClone(restoreHelperVars), { type: 'chat' });
         }
       } catch {}
     }
     if (typeof snap.data.floor === 'number' && snap.data.floor >= 0) {
-      // 若快照前楼层为空，保留 chat/helper 的 stat_data 兜底，避免撤回把状态栏数据清空导致空白
+      // 若快照前楼层为空，保留 chat/helper 的 stat_data 兜底；若原本皆为空则以 {} 全量覆写清空脏变量
       const restoreMsg = (snap.data.messageVars && Object.keys(snap.data.messageVars).length > 0)
         ? snap.data.messageVars
         : (snap.data.helperVars?.stat_data ? { stat_data: snap.data.helperVars.stat_data }
           : (snap.data.chatVars?.stat_data ? { stat_data: snap.data.chatVars.stat_data } : {}));
-      if (Object.keys(restoreMsg).length > 0) {
-        writeMessageVarsAtFloor(snap.data.floor, restoreMsg, { replace: true });
-      }
+      writeMessageVarsAtFloor(snap.data.floor, restoreMsg, { replace: true });
       notifyMvuDataUpdated(snap.data.floor, snap.data, { skipGlobalBroadcast: !shouldRestoreChat });
     }
     return true;
   }
 
-  function patchVariables(patch = {}, { createSnapshot = true, floor = -1, replaceStatData = false, skipMessageUpdated = false, writeChatVars = true, skipGlobalBroadcast = false } = {}) {
+  function patchVariables(patch = {}, { createSnapshot = true, floor = -1, replaceStatData = false, replaceAll = false, removedRootKeys = [], skipMessageUpdated = false, writeChatVars = true, skipGlobalBroadcast = undefined } = {}) {
     if (!patch || typeof patch !== 'object') return { ok: false, reason: '无效的变量补丁对象' };
     const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
     const th = getHelper();
     const targetFloor = resolveTargetFloor(floor);
     const shouldWriteChat = Boolean(writeChatVars) || targetFloor < 0;
     const snapshotId = createSnapshot ? saveSnapshot('变量补丁前', targetFloor, { writeChatVars: shouldWriteChat }) : null;
+    const removedKeys = Array.isArray(removedRootKeys)
+      ? removedRootKeys.filter((k) => typeof k === 'string' && k.length > 0 && !Object.prototype.hasOwnProperty.call(patch, k))
+      : [];
+    const hasRemovals = removedKeys.length > 0;
 
     const writePromises = [];
     if (shouldWriteChat) {
       if (ctx) {
         ctx.chatMetadata = ctx.chatMetadata || {};
-        ctx.chatMetadata.variables = { ...(ctx.chatMetadata.variables || {}), ...safeClone(patch) };
+        if (replaceAll) {
+          ctx.chatMetadata.variables = safeClone(patch);
+        } else {
+          const nextMeta = { ...(ctx.chatMetadata.variables || {}), ...safeClone(patch) };
+          for (const rk of removedKeys) delete nextMeta[rk];
+          ctx.chatMetadata.variables = nextMeta;
+        }
         try { ctx.saveMetadataDebounced?.(); } catch {}
       }
       try {
         let chatRet = null;
-        if (replaceStatData && th && typeof th.replaceVariables === 'function' && patch.stat_data && typeof patch.stat_data === 'object') {
+        if (replaceAll && th && typeof th.replaceVariables === 'function') {
+          chatRet = th.replaceVariables(safeClone(patch), { type: 'chat' });
+        } else if ((hasRemovals || (replaceStatData && patch.stat_data && typeof patch.stat_data === 'object')) && th && typeof th.replaceVariables === 'function') {
           const curChat = typeof th.getVariables === 'function' ? (th.getVariables({ type: 'chat' }) || {}) : {};
           const nextChat = { ...(curChat && typeof curChat === 'object' ? safeClone(curChat) : {}), ...safeClone(patch) };
+          for (const rk of removedKeys) delete nextChat[rk];
           chatRet = th.replaceVariables(nextChat, { type: 'chat' });
         } else if (th && typeof th.insertOrAssignVariables === 'function') {
           chatRet = th.insertOrAssignVariables(safeClone(patch), { type: 'chat' });
@@ -210,15 +223,19 @@ const MKW_VariableBridge = (function () {
     }
     if (targetFloor >= 0) {
       let msgRet = null;
-      if (replaceStatData && patch.stat_data && typeof patch.stat_data === 'object') {
+      if (replaceAll) {
+        msgRet = writeMessageVarsAtFloor(targetFloor, patch, { replace: true });
+      } else if (hasRemovals || (replaceStatData && patch.stat_data && typeof patch.stat_data === 'object')) {
         const curMsg = readMessageVarsAtFloor(targetFloor);
         const nextMsg = { ...(curMsg && typeof curMsg === 'object' ? safeClone(curMsg) : {}), ...safeClone(patch) };
+        for (const rk of removedKeys) delete nextMsg[rk];
         msgRet = writeMessageVarsAtFloor(targetFloor, nextMsg, { replace: true });
       } else {
         msgRet = writeMessageVarsAtFloor(targetFloor, patch, { replace: false });
       }
       if (msgRet && typeof msgRet.then === 'function') writePromises.push(msgRet);
-      notifyMvuDataUpdated(targetFloor, null, { emitMessageUpdated: !skipMessageUpdated, skipGlobalBroadcast });
+      const effectiveSkipGlobal = skipGlobalBroadcast !== undefined ? Boolean(skipGlobalBroadcast) : (!shouldWriteChat || targetFloor >= 0);
+      notifyMvuDataUpdated(targetFloor, null, { emitMessageUpdated: !skipMessageUpdated, skipGlobalBroadcast: effectiveSkipGlobal });
     }
 
     return {
@@ -237,7 +254,7 @@ const MKW_VariableBridge = (function () {
     const cur = readVariables(targetFloor);
     const hasFloorStat = Boolean(cur.messageVars?.stat_data && typeof cur.messageVars.stat_data === 'object' && Object.keys(cur.messageVars.stat_data).length > 0);
     if (hasFloorStat) {
-      notifyMvuDataUpdated(targetFloor, cur);
+      notifyMvuDataUpdated(targetFloor, cur, { skipGlobalBroadcast: true });
       return true;
     }
 
@@ -273,8 +290,33 @@ const MKW_VariableBridge = (function () {
     return true;
   }
 
-  function resolveInitialStatData(floor = -1) {
-    const isGood = (o) => Boolean(o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length > 0);
+  const wbInitEntriesCache = new Map();
+
+  function isGoodStatObj(o) {
+    return Boolean(o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length > 0);
+  }
+
+  function extractInitStatFromEntries(entries) {
+    const list = Array.isArray(entries)
+      ? entries
+      : (entries && typeof entries === 'object' ? Object.values(entries) : []);
+    for (const entry of list) {
+      const name = String(entry?.name || entry?.comment || '');
+      const content = String(entry?.content || '');
+      if (!/\[initvar\]|\[initialvariables\]|@@initial_variables/i.test(name + '\n' + content.slice(0, 120))) continue;
+      const trimmed = content.trim();
+      const jsonMatch = trimmed.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) continue;
+      try {
+        const parsed = JSON.parse(jsonMatch[0]);
+        if (isGoodStatObj(parsed?.stat_data)) return safeClone(parsed.stat_data);
+        if (isGoodStatObj(parsed)) return safeClone(parsed);
+      } catch {}
+    }
+    return null;
+  }
+
+  function resolveInitialStatFromRuntime(floor = -1) {
     const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
     const targetFloor = resolveTargetFloor(floor);
     // 1) 优先从 MVU 全局接口读取（若 MVU 已加载）
@@ -283,40 +325,107 @@ const MKW_VariableBridge = (function () {
       if (mvu && typeof mvu.getMvuData === 'function') {
         if (targetFloor >= 0) {
           const dMsg = mvu.getMvuData({ type: 'message', message_id: targetFloor });
-          if (isGood(dMsg?.stat_data)) return safeClone(dMsg.stat_data);
+          if (isGoodStatObj(dMsg?.stat_data)) return safeClone(dMsg.stat_data);
         }
         const dChat = mvu.getMvuData({ type: 'chat' });
-        if (isGood(dChat?.stat_data)) return safeClone(dChat.stat_data);
+        if (isGoodStatObj(dChat?.stat_data)) return safeClone(dChat.stat_data);
       }
     } catch {}
     // 2) 其次尝试 EjsTemplate.initialVariables
     try {
       const ejsInit = topWin?.EjsTemplate?.initialVariables;
-      if (isGood(ejsInit?.stat_data)) return safeClone(ejsInit.stat_data);
-      if (isGood(ejsInit)) return safeClone(ejsInit);
+      if (isGoodStatObj(ejsInit?.stat_data)) return safeClone(ejsInit.stat_data);
+      if (isGoodStatObj(ejsInit)) return safeClone(ejsInit);
     } catch {}
-    // 3) 兜底扫描角色绑定世界书中的 [InitVar] / [InitialVariables] JSON 初始变量表
+    return null;
+  }
+
+  function collectCharWorldbookNamesSync(th) {
+    try {
+      if (th && typeof th.getCharWorldbookNames === 'function') {
+        const namesObj = th.getCharWorldbookNames('current');
+        if (namesObj && typeof namesObj.then !== 'function') {
+          return [namesObj?.primary, ...(Array.isArray(namesObj?.additional) ? namesObj.additional : [])].filter(Boolean);
+        }
+      }
+    } catch (err) { storageWarning('collectCharWorldbookNamesSync', err); }
+    try {
+      if (typeof getCurrentCharInfo === 'function') {
+        const bound = getCurrentCharInfo()?.boundBook;
+        if (bound) return [bound];
+      }
+    } catch (err) { storageWarning('collectCharWorldbookNamesSync', err); }
+    return [];
+  }
+
+  async function resolveInitialStatDataAsync(floor = -1) {
+    const fromRuntime = resolveInitialStatFromRuntime(floor);
+    if (fromRuntime) return fromRuntime;
+    // 3) 兜底异步扫描角色绑定世界书中的 [InitVar] / [InitialVariables] JSON 初始变量表
     try {
       const th = getHelper();
-      if (th && typeof th.getCharWorldbookNames === 'function' && typeof th.getWorldbook === 'function') {
-        const namesObj = th.getCharWorldbookNames('current');
-        const wbNames = [namesObj?.primary, ...(Array.isArray(namesObj?.additional) ? namesObj.additional : [])].filter(Boolean);
-        for (const wbName of wbNames) {
-          const entries = th.getWorldbook(wbName);
-          if (!Array.isArray(entries)) continue;
-          for (const entry of entries) {
-            const name = String(entry?.name || entry?.comment || '');
-            const content = String(entry?.content || '');
-            if (!/\[initvar\]|\[initialvariables\]|@@initial_variables/i.test(name + '\n' + content.slice(0, 120))) continue;
-            const trimmed = content.trim();
-            const jsonMatch = trimmed.match(/\{[\s\S]*\}/);
-            if (!jsonMatch) continue;
-            try {
-              const parsed = JSON.parse(jsonMatch[0]);
-              if (isGood(parsed?.stat_data)) return safeClone(parsed.stat_data);
-              if (isGood(parsed)) return safeClone(parsed);
-            } catch {}
-          }
+      let wbNames = [];
+      if (th && typeof th.getCharWorldbookNames === 'function') {
+        const namesObj = await th.getCharWorldbookNames('current');
+        wbNames = [namesObj?.primary, ...(Array.isArray(namesObj?.additional) ? namesObj.additional : [])].filter(Boolean);
+      } else {
+        wbNames = collectCharWorldbookNamesSync(th);
+      }
+      for (const wbName of wbNames) {
+        let entries = null;
+        if (th && typeof th.getWorldbook === 'function') {
+          try { entries = await th.getWorldbook(wbName); } catch {}
+        } else if (typeof getWorldbook === 'function') {
+          try { entries = await getWorldbook(wbName); } catch {}
+        } else if (th && typeof th.getWorldbookSync === 'function') {
+          try { entries = th.getWorldbookSync(wbName); } catch {}
+        }
+        if (entries && (Array.isArray(entries) || typeof entries === 'object')) {
+          wbInitEntriesCache.set(wbName, entries);
+          const hit = extractInitStatFromEntries(entries);
+          if (hit) return hit;
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  function resolveInitialStatData(floor = -1) {
+    const fromRuntime = resolveInitialStatFromRuntime(floor);
+    if (fromRuntime) return fromRuntime;
+    // 3) 同步兜底：优先使用 getWorldbookSync / 已缓存的世界书条目；若 getWorldbook 返回 Promise 则后台预热缓存供后续同步读取
+    try {
+      const th = getHelper();
+      const wbNames = collectCharWorldbookNamesSync(th);
+      for (const wbName of wbNames) {
+        let entries = null;
+        if (th && typeof th.getWorldbookSync === 'function') {
+          try { entries = th.getWorldbookSync(wbName); } catch {}
+        }
+        if (!entries && wbInitEntriesCache.has(wbName)) {
+          entries = wbInitEntriesCache.get(wbName);
+        }
+        if (!entries && typeof wbEntriesCache !== 'undefined' && wbEntriesCache instanceof Map && wbEntriesCache.has(wbName)) {
+          entries = wbEntriesCache.get(wbName);
+        }
+        if (!entries && th && typeof th.getWorldbook === 'function') {
+          try {
+            const raw = th.getWorldbook(wbName);
+            if (raw && typeof raw.then === 'function') {
+              raw.then((resolved) => {
+                if (resolved && (Array.isArray(resolved) || typeof resolved === 'object')) {
+                  wbInitEntriesCache.set(wbName, resolved);
+                }
+              }).catch(() => {});
+            } else if (raw && (Array.isArray(raw) || typeof raw === 'object')) {
+              entries = raw;
+              wbInitEntriesCache.set(wbName, raw);
+            }
+          } catch {}
+        }
+        if (entries) {
+          const hit = extractInitStatFromEntries(entries);
+          if (hit) return hit;
         }
       }
     } catch {}
@@ -402,6 +511,7 @@ const MKW_VariableBridge = (function () {
     patchVariables,
     ensureFloorStatData,
     resolveInitialStatData,
+    resolveInitialStatDataAsync,
     notifyMvuDataUpdated
   };
 })();

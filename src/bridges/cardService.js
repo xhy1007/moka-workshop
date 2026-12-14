@@ -11,8 +11,8 @@
 
 function getCardRequestHeaders() {
   const ctx = getSTContext();
-  if (ctx && typeof ctx.getCardRequestHeaders === 'function') {
-    return ctx.getCardRequestHeaders();
+  if (ctx && typeof ctx.getRequestHeaders === 'function') {
+    return ctx.getRequestHeaders();
   }
   return { 'Content-Type': 'application/json' };
 }
@@ -23,11 +23,14 @@ function formatStamp(ts = Date.now()) {
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
+let volatilePendingTx = null;
 function getPendingTx() {
+  if (volatilePendingTx) return volatilePendingTx;
   try {
     const raw = getTopWin().localStorage.getItem(PENDING_TX_KEY);
     return raw ? JSON.parse(raw) : null;
-  } catch {
+  } catch (err) {
+    storageWarning('读取中断记录', err);
     return null;
   }
 }
@@ -35,13 +38,50 @@ function getPendingTx() {
 function setPendingTx(tx) {
   try {
     getTopWin().localStorage.setItem(PENDING_TX_KEY, JSON.stringify(tx));
-  } catch {}
+    volatilePendingTx = null;
+  } catch (err) {
+    volatilePendingTx = { ...tx };
+    storageWarning('保存中断记录', err);
+  }
 }
 
 function clearPendingTx() {
+  volatilePendingTx = null;
   try {
     getTopWin().localStorage.removeItem(PENDING_TX_KEY);
-  } catch {}
+  } catch (err) { storageWarning('clearPendingTx', err); }
+}
+
+async function recoverPendingTx(tx) {
+  const snap = tx.snapshotId ? await getRollbackSnapshotById(tx.snapshotId) : null;
+  const globalId = tx.globalSnapshotId || snap?.globalSnapshotId;
+  let restored = false;
+  const failures = [];
+  const attempt = async (label, fn) => {
+    try { await fn(); restored = true; }
+    catch (err) { failures.push(label + '恢复失败：' + (err?.message || err)); }
+  };
+  if (globalId) await attempt('全局资产', () => restoreGlobalSnapshot(globalId));
+  if (snap) {
+    if (snap.cardSnapshot) await attempt('角色卡', () => restoreCharacterFromSnapshot(snap.cardSnapshot));
+    if (snap.deltas || snap.books) {
+      const data = { ...snap };
+      if (snap.deltas && Array.isArray(tx.attemptedBooks)) {
+        const attempted = new Set(tx.attemptedBooks);
+        data.deltas = Object.fromEntries(Object.entries(snap.deltas).filter(([name]) => attempted.has(name)));
+      }
+      if (Object.keys(data.deltas || data.books).length) await attempt('世界书', () => rollbackSnapshot(data));
+    }
+  } else if (tx.snapshotId) {
+    failures.push('找不到对应的改动前快照');
+  } else if (!globalId && tx.charAvatar) {
+    const orig = await getOriginBackupByAvatar(tx.charAvatar);
+    if (orig?.books) await attempt('世界书', () => restoreBooksFromPlainMap(orig.books));
+    if (orig?.cardSnapshot) await attempt('角色卡', () => restoreCharacterFromSnapshot(orig.cardSnapshot));
+  }
+  if (failures.length) throw new Error(failures.join('，'));
+  if (!restored) throw new Error('未找到可恢复的快照，请检查备份');
+  clearPendingTx();
 }
 
 function deepClone(obj) {
@@ -534,6 +574,14 @@ async function applyCardOperations(cardOps) {
   let touchedRegex = false;
   let touchedScripts = false;
 
+  const checkCodeDanger = (code) => {
+    if (typeof checkDangerousCode === 'function') return checkDangerousCode(code);
+    const raw = String(code || '');
+    const m = raw.match(/(?:\b(?:localStorage|sessionStorage)\s*(?:\.\s*clear\b|\[)|\bindexedDB\s*(?:\.\s*deleteDatabase\b|\[)|\bStorage\s*(?:\.\s*prototype\b|\[\s*['"`]prototype['"`]\s*\])|\bdocument\s*(?:\.\s*cookie\b|\[\s*['"`]cookie['"`]\s*\])|\blocation\s*(?:\.\s*href\s*=|\[\s*['"`](?:href|replace|assign)['"`]\s*\]|\.\s*(?:replace|assign)\s*\()|\[\s*['"`](?:localStorage|sessionStorage|indexedDB|deleteDatabase|eval|constructor|cookie)['"`]\s*\]|\beval\s*\(|\.\s*constructor\s*\.\s*constructor\b)/i)
+      || raw.match(/(?:\bnew\s+Function\b|\bFunction\s*\(|\[\s*['"`]Function['"`]\s*\])/);
+    return m ? `检测到高危破坏性调用（${m[0].slice(0, 48)}），已被代码安全铁闸拦截` : null;
+  };
+
   const applyPatchesToText = (orig, patches, label) => {
     let out = String(orig || '');
     let hit = 0;
@@ -601,15 +649,22 @@ async function applyCardOperations(cardOps) {
         }
       }
     } else if (target === 'regex') {
-      const matchIdx = nextRegex.findIndex((r) =>
+      const hasRxKey = Boolean(String(op.id || '').trim() || String(op.scriptName || '').trim());
+      const matchIdx = hasRxKey ? nextRegex.findIndex((r) =>
         (op.id && r.id === op.id) || (op.scriptName && String(r.scriptName || '').trim() === String(op.scriptName).trim())
-      );
-      if (action === 'create' || (action === 'update' && matchIdx < 0)) {
+      ) : -1;
+      if (action === 'create' && matchIdx < 0) {
+        const repStr = String(op.replaceString ?? '');
+        const danger = checkCodeDanger(repStr);
+        if (danger) {
+          stats.misses.push(`regex: 硬拦截「${op.scriptName || '新建局部正则'}」${danger}`);
+          continue;
+        }
         nextRegex.push({
           id: op.id || `trtp_rx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
           scriptName: String(op.scriptName || '新建局部正则'),
           findRegex: String(op.findRegex || ''),
-          replaceString: String(op.replaceString ?? ''),
+          replaceString: repStr,
           trimStrings: Array.isArray(op.trimStrings) ? op.trimStrings : [],
           placement: Array.isArray(op.placement) && op.placement.length > 0 ? op.placement : [2],
           disabled: Boolean(op.disabled),
@@ -622,68 +677,34 @@ async function applyCardOperations(cardOps) {
         });
         touchedRegex = true;
         stats.regex++;
-      } else if (action === 'delete' && matchIdx >= 0) {
-        nextRegex.splice(matchIdx, 1);
-        touchedRegex = true;
-        stats.regex++;
-      } else if (matchIdx >= 0) {
-        const cur = nextRegex[matchIdx];
-        if (action === 'patch') {
-          const r = applyPatchesToText(cur.replaceString, op.patches, `regex:${cur.scriptName}`);
-          if (r.hit > 0) cur.replaceString = r.text;
-          if (typeof op.findRegex === 'string' && op.findRegex) cur.findRegex = op.findRegex;
-          if (typeof op.disabled === 'boolean') cur.disabled = op.disabled;
-          touchedRegex = true;
-          stats.regex++;
-        } else {
-          if (typeof op.findRegex === 'string') cur.findRegex = op.findRegex;
-          if (typeof op.replaceString === 'string') cur.replaceString = op.replaceString;
-          if (Array.isArray(op.placement)) cur.placement = op.placement;
-          if (typeof op.disabled === 'boolean') cur.disabled = op.disabled;
-          touchedRegex = true;
-          stats.regex++;
-        }
       } else {
-        stats.misses.push(`regex: 未找到名为「${op.scriptName || op.id}」的局部正则`);
+        stats.misses.push('regex: 只允许新建局部正则，不能覆盖、修改或删除已有项');
       }
     } else if (target === 'script') {
       const matchIdx = nextScripts.findIndex((s) =>
         (op.id && s.id === op.id) || (op.name && String(s.name || '').trim() === String(op.name).trim())
       );
-      if (action === 'create' || (action === 'update' && matchIdx < 0)) {
+      if (action === 'create' && matchIdx < 0) {
+        const scriptContent = String(op.content || '');
+        const danger = checkCodeDanger(scriptContent);
+        if (danger) {
+          stats.misses.push(`script: 硬拦截「${op.name || '新建角色脚本'}」${danger}`);
+          continue;
+        }
         nextScripts.push({
           type: 'script',
           id: op.id || `trtp_sc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
           name: String(op.name || '新建角色脚本'),
           enabled: op.enabled !== false,
-          content: String(op.content || ''),
+          content: scriptContent,
           info: String(op.info || ''),
           button: { enabled: false, buttons: [] },
           data: {},
         });
         touchedScripts = true;
         stats.scripts++;
-      } else if (action === 'delete' && matchIdx >= 0) {
-        nextScripts.splice(matchIdx, 1);
-        touchedScripts = true;
-        stats.scripts++;
-      } else if (matchIdx >= 0) {
-        const cur = nextScripts[matchIdx];
-        if (action === 'patch') {
-          const r = applyPatchesToText(cur.content, op.patches, `script:${cur.name}`);
-          if (r.hit > 0) cur.content = r.text;
-          if (typeof op.enabled === 'boolean') cur.enabled = op.enabled;
-          touchedScripts = true;
-          stats.scripts++;
-        } else {
-          if (typeof op.content === 'string') cur.content = op.content;
-          if (typeof op.info === 'string') cur.info = op.info;
-          if (typeof op.enabled === 'boolean') cur.enabled = op.enabled;
-          touchedScripts = true;
-          stats.scripts++;
-        }
       } else {
-        stats.misses.push(`script: 未找到名为「${op.name || op.id}」的角色脚本`);
+        stats.misses.push('script: 只允许新建角色脚本，不能覆盖、修改或删除已有项');
       }
     }
   }

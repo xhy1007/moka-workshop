@@ -17,6 +17,7 @@ const MKW_BackstageLedger = (() => {
   let memEntries = null;
   let memRoomSnaps = null;
   let memModeState = null;
+  let _suppressLedgerCloudPublish = false;
 
   function ensureModeState() {
     if (!memModeState || typeof memModeState !== 'object') {
@@ -80,7 +81,7 @@ const MKW_BackstageLedger = (() => {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') return parsed;
       }
-    } catch {}
+    } catch (err) { storageWarning('readStorage', err); }
     return fallback;
   }
 
@@ -88,7 +89,10 @@ const MKW_BackstageLedger = (() => {
     try {
       const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
       topWin.localStorage?.setItem(key, JSON.stringify(val));
-    } catch {}
+    } catch (err) { storageWarning('writeStorage', err); }
+    if (key === LEDGER_KEY && Array.isArray(val) && !_suppressLedgerCloudPublish && typeof publishCloudStateSlice === 'function') {
+      try { publishCloudStateSlice('ledger', val.slice(0, MAX_ENTRIES)); } catch (err) { storageWarning('writeStorage', err); }
+    }
   }
 
   function ensureEntries() {
@@ -211,7 +215,46 @@ const MKW_BackstageLedger = (() => {
     const list = ensureEntries();
     if (list.length === 0) return [];
     const n = Math.max(1, Math.min(MAX_ENTRIES, Number(limit) || 15));
-    return list.slice(-n);
+    const sorted = list.slice().sort((a, b) => (Number(a?.ts) || 0) - (Number(b?.ts) || 0));
+    return sorted.slice(-n);
+  }
+
+  function mergeRemoteLedger(remoteSlice) {
+    if (!remoteSlice || !Array.isArray(remoteSlice.data)) return false;
+    const local = ensureEntries();
+    const entryKey = (e) => {
+      if (e.id) return String(e.id);
+      return `${e.ts || 0}|${e.dept || ''}|${String(e.text || e.summary || '').slice(0, 40)}`;
+    };
+    const seen = new Map();
+    const localKeys = new Set();
+    for (const e of local) {
+      if (!e || typeof e !== 'object' || Array.isArray(e)) continue;
+      const k = entryKey(e);
+      if (!seen.has(k)) seen.set(k, e);
+      localKeys.add(k);
+    }
+    for (const e of remoteSlice.data) {
+      if (!e || typeof e !== 'object' || Array.isArray(e)) continue;
+      const k = entryKey(e);
+      if (!seen.has(k)) seen.set(k, e);
+    }
+    const merged = Array.from(seen.values())
+      .sort((a, b) => (Number(b?.ts) || 0) - (Number(a?.ts) || 0))
+      .slice(0, MAX_ENTRIES)
+      .reverse();
+
+    const hasDiff = merged.length !== local.length || merged.some((e) => !localKeys.has(entryKey(e)));
+    if (!hasDiff) return false;
+
+    memEntries = merged;
+    _suppressLedgerCloudPublish = true;
+    try {
+      writeStorage(LEDGER_KEY, memEntries);
+    } finally {
+      _suppressLedgerCloudPublish = false;
+    }
+    return true;
   }
 
   function consumeReturnTip() {
@@ -323,7 +366,7 @@ const MKW_BackstageLedger = (() => {
     }
     if (changed) {
       if (Object.keys(snaps).length === 0) {
-        try { getTopWin().localStorage?.removeItem(ROOM_SNAP_KEY); } catch {}
+        try { getTopWin().localStorage?.removeItem(ROOM_SNAP_KEY); } catch (err) { storageWarning('clearDept', err); }
       } else {
         writeStorage(ROOM_SNAP_KEY, snaps);
       }
@@ -358,6 +401,7 @@ const MKW_BackstageLedger = (() => {
     formatShortTime,
     consumeReturnTip,
     getModeState,
+    mergeRemoteLedger,
     clear,
   };
 })();

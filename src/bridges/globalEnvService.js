@@ -1,8 +1,8 @@
   // ===== src/globalEnvService.js =====
 /**
- * 魔卡工坊 · 专家模式全局环境扫描、权限防越线铁闸、全局快照与脚本导出引擎 (v0.5.0)
+ * 幕后工坊 · 专家模式全局环境扫描、权限防越线铁闸、全局快照与脚本导出引擎
  * - 双区环境扫描：分区一（当前角色卡绑定正则/脚本/世界书）+ 分区二（全局独立插件只读 / 全局正则与轻量脚本勾选授权 / 正文预设只读）
- * - 硬编码禁区保护：智绘姬、神谕、ACU 数据库、魔卡工坊自身、酒馆助手本体及 >30KB 未归属大型脚本一律锁死禁改
+ * - 硬编码禁区保护：智绘姬、神谕、ACU 数据库、幕后工坊自身、酒馆助手本体及 >30KB 未归属大型脚本一律锁死禁改
  * - 写入全局正则/脚本前强制拍「全局资产快照」存入 IndexedDB，随时一键回滚
  * - 支持将 AI 产出的独立脚本自动封包为「酒馆助手一键导入 .json」供玩家下载安装
  */
@@ -14,7 +14,10 @@ const MOKA_OWNED_MARKER = '[魔卡工坊]';
 const LARGE_SCRIPT_LOCK_BYTES = 30 * 1024;
 
 const PROTECTED_PLUGIN_RE = /(同人套皮|st-tongren-taopi|ACU|数据库|智绘姬|神谕|酒馆助手|TavernHelper|JS-Slash-Runner|MVU|可视化前端|st-memory|prompt-inspector|ST-Prompt-Template|Prompt[\s_-]?Template|提示词模板)/i;
-const DANGEROUS_CODE_RE = /\b(localStorage\s*\.\s*clear|sessionStorage\s*\.\s*clear|indexedDB\s*\.\s*deleteDatabase|document\s*\.\s*cookie\s*=|window\s*\.\s*location\s*\.\s*href\s*=)/i;
+const DANGEROUS_CODE_RE = /(?:\b(?:localStorage|sessionStorage)\s*(?:\.\s*clear\b|\[)|\bindexedDB\s*(?:\.\s*deleteDatabase\b|\[)|\bStorage\s*(?:\.\s*prototype\b|\[\s*['"`]prototype['"`]\s*\])|\bdocument\s*(?:\.\s*cookie\b|\[\s*['"`]cookie['"`]\s*\])|\blocation\s*(?:\.\s*href\s*=|\[\s*['"`](?:href|replace|assign)['"`]\s*\]|\.\s*(?:replace|assign)\s*\()|\b(?:window|globalThis|self|top|parent|document)\s*(?:\.\s*location\s*=|\[\s*['"`](?:localStorage|sessionStorage|indexedDB|eval|location|document|cookie|Storage|constructor)['"`]\s*\])|\[\s*['"`](?:localStorage|sessionStorage|indexedDB|deleteDatabase|eval|constructor|cookie)['"`]\s*\]|\beval\s*\(|\(\s*0\s*,\s*eval\s*\)|\b(?:window|globalThis|self|top|parent)\s*\.\s*eval\b|\.\s*constructor\s*\.\s*constructor\b|\.\s*constructor\s*\(\s*['"`]|\b(?:setTimeout|setInterval)\s*\(\s*['"`]|\bcreateElement\s*\(\s*['"`](?:script|iframe)['"`]\s*\)|\{\s*[^}\r\n]{0,160}\b(?:eval|localStorage|sessionStorage|indexedDB|constructor|cookie|location)\b[^}\r\n]{0,160}\}\s*=)/i;
+const DANGEROUS_CODE_CASE_RE = /(?:\bnew\s+Function\b|\b(?:Function|eval)\b\s*(?:[`(]|\.\s*(?:apply|call|bind)\b|[,)]|\]|\s*;)|\[\s*['"`]Function['"`]\s*\]|\{\s*[^}\r\n]{0,160}\bFunction\b[^}\r\n]{0,160}\}\s*=|\bimport\s*\(|\.\s*constructor\s*(?:`|\()|=\s*[^\r\n;]{0,80}\.\s*constructor\b|\b(?:setTimeout|setInterval)\s*\.\s*(?:call|apply|bind)\b|\bReflect\s*\.\s*(?:get|construct|apply)\s*\()/;
+const HAS_GLOBAL_BRACKET_RE = /\b(?:window|globalThis|self|top|parent)\s*\[/;
+const OBFUSCATED_DANGEROUS_LITERAL_RE = /['"`](?:localStorage|sessionStorage|indexedDB|deleteDatabase|eval|Function|constructor|cookie|location|document\.cookie|Storage\.prototype)['"`]/;
 
 function byteLen(str) {
   try {
@@ -35,32 +38,122 @@ function isMokaOwned(name, content = '') {
   return String(name || '').includes(MOKA_OWNED_MARKER) || String(content || '').includes(MOKA_OWNED_MARKER);
 }
 
-function checkDangerousCode(code) {
-  const m = String(code || '').match(DANGEROUS_CODE_RE);
-  if (!m) return null;
-  return `检测到高危破坏性调用（${m[0]}），已被代码安全铁闸拦截`;
+function decodeBase64Safe(b64) {
+  try {
+    if (typeof atob === 'function') return atob(b64);
+    if (typeof Buffer !== 'undefined') return Buffer.from(b64, 'base64').toString('utf8');
+  } catch {}
+  return null;
 }
 
-function isMokaSelfPlugin(name, content = '') {
+function normalizeCodeForSecurityScan(code) {
+  let s = String(code || '');
+  if (!s) return '';
+  s = s.replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (m, hex) => {
+    const cp = parseInt(hex, 16);
+    return Number.isFinite(cp) && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+  });
+  s = s.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  s = s.replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  s = s.replace(/String\s*\.\s*fromCharCode\s*\(\s*([0-9,\s]+)\s*\)/g, (m, nums) => {
+    try {
+      const chars = nums.split(',').map((n) => parseInt(n.trim(), 10)).filter((n) => Number.isFinite(n) && n >= 0 && n <= 0xffff);
+      return chars.length ? `'${String.fromCharCode(...chars)}'` : m;
+    } catch {
+      return m;
+    }
+  });
+  s = s.replace(/\batob\s*\(\s*(['"`])([A-Za-z0-9+/=\s]+)\1\s*\)/g, (m, _q, b64) => {
+    const decoded = decodeBase64Safe(b64.replace(/\s+/g, ''));
+    if (typeof decoded === 'string' && decoded.length > 0 && decoded.length <= 256) {
+      return `'${decoded.replace(/['\r\n]/g, '')}'`;
+    }
+    return m;
+  });
+  // 仅折叠可静态求值的文本，不执行脚本。
+  s = s.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\?\.\s*(?=[[(`])/g, '').replace(/\?\./g, '.');
+  for (let i = 0; i < 8; i++) {
+    const next = s
+      .replace(/\$\{\s*(['"`])([a-zA-Z0-9_$]*)\1\s*\}/g, '$2')
+      .replace(/(['"`])([^'"`\\\r\n]*)\1\s*\+\s*(['"`])([^'"`\\\r\n]*)\3/g, (_, q1, a, _q2, b) => `${q1}${a}${b}${q1}`)
+      .replace(/\[\s*(['"`])([^'"`\\\r\n]+)\1(?:\s*,\s*(['"`])([^'"`\\\r\n]+)\3)+\s*\]\s*\.\s*join\s*\(\s*(['"`])\5\s*\)/g, (m) => {
+        const parts = [];
+        m.replace(/(['"`])([^'"`\\\r\n]+)\1/g, (_pm, _q, p) => { parts.push(p); return _pm; });
+        return `'${parts.join('')}'`;
+      });
+    if (next === s) break;
+    s = next;
+  }
+  return s;
+}
+
+function checkDangerousCode(code) {
+  const raw = String(code || '');
+  if (!raw) return null;
+  const norm = normalizeCodeForSecurityScan(raw);
+  const candidates = norm === raw ? [raw] : [raw, norm];
+  for (const candidate of candidates) {
+    const m1 = candidate.match(DANGEROUS_CODE_RE);
+    if (m1) return `检测到高危破坏性调用（${m1[0].slice(0, 48)}），已被代码安全铁闸拦截`;
+    const m2 = candidate.match(DANGEROUS_CODE_CASE_RE);
+    if (m2) return `检测到高危动态执行调用（${m2[0].slice(0, 48)}），已被代码安全铁闸拦截`;
+  }
+  if (norm !== raw) {
+    const obfMatch = norm.match(OBFUSCATED_DANGEROUS_LITERAL_RE);
+    if (obfMatch && !OBFUSCATED_DANGEROUS_LITERAL_RE.test(raw)) {
+      return `检测到疑似混淆拼接高危 API（${obfMatch[0].slice(0, 48)}），已被代码安全铁闸拦截`;
+    }
+  }
+  // 将局部全局对象别名纳入下标访问检测。
+  const globals = new Set(['window', 'globalThis', 'self', 'parent', 'top']);
+  for (const m of norm.matchAll(/\b([$\w]+)\s*=\s*([$\w]+)\b/g)) {
+    if (globals.has(m[2])) globals.add(m[1]);
+  }
+  for (const m of norm.matchAll(/\b([$\w]+)\s*\[\s*([^\]\r\n]{1,512})\]/g)) {
+    if (!globals.has(m[1])) continue;
+    if (!/^(?:['"`][\w$.-]+['"`]|\d+)\s*$/.test(m[2]) || OBFUSCATED_DANGEROUS_LITERAL_RE.test(m[2])) {
+      return '检测到全局对象动态下标访问，已被代码安全铁闸拦截';
+    }
+  }
+  if (HAS_GLOBAL_BRACKET_RE.test(norm) && OBFUSCATED_DANGEROUS_LITERAL_RE.test(norm)) {
+    return '检测到全局对象动态下标访问高危 API，已被代码安全铁闸拦截';
+  }
+  if (/\batob\s*\(/i.test(raw) && (/\b(?:eval|Function|constructor)\b/.test(norm) || HAS_GLOBAL_BRACKET_RE.test(norm))) {
+    return '检测到 atob 结合动态执行/全局下标访问，已被代码安全铁闸拦截';
+  }
+  return null;
+}
+
+const MOKA_SELF_NAME_OR_ID_RE = /(?:幕后工坊|魔卡工坊|万能助手|st-waneng-assistant|st-tongren-taopi|backstage[-_]workshop|moka[-_]workshop)/i;
+
+function isMokaWorkshopSelf(name = '', id = '', content = '') {
   const n = String(name || '').trim();
+  const i = String(id || '').trim();
   const c = String(content || '');
-  if (/^魔卡工坊(?:\s*v[\d.]+)?$/i.test(n)) return true;
-  if (c.includes('ST_Tongren_Taopi_DB_v1') || c.includes('st_tongren_taopi_cfg_v1')) return true;
+  if (c.includes('ST_Tongren_Taopi_DB_v1') || c.includes('st_tongren_taopi_cfg_v1') || c.includes('st-waneng-assistant-137')) return true;
+  if (/(?:st-waneng-assistant|st-tongren-taopi|backstage[-_]workshop|moka[-_]workshop)/i.test(i)) return true;
+  if (n.includes(MOKA_OWNED_MARKER)) return false;
+  if (MOKA_SELF_NAME_OR_ID_RE.test(n) || MOKA_SELF_NAME_OR_ID_RE.test(i)) return true;
   return false;
 }
 
-function isProtectedGlobalItem(name, content = '', kind = 'script') {
+function isMokaSelfPlugin(name, content = '', id = '') {
+  return isMokaWorkshopSelf(name, id, content);
+}
+
+function isProtectedGlobalItem(name, content = '', kind = 'script', id = '') {
   const n = String(name || '');
-  // 1) 魔卡工坊本体必须保护
-  if (isMokaSelfPlugin(n, content)) {
-    return { locked: true, reason: '魔卡工坊本体（硬锁死禁改）' };
+  const i = String(id || '');
+  // 1) 魔卡工坊本体必须保护（后端写入兜底硬拦截）
+  if (isMokaSelfPlugin(n, content, i)) {
+    return { locked: true, reason: '幕后工坊本体（硬锁死禁改）' };
   }
   // 2) 由魔卡工坊制作出来的产物（带 [魔卡工坊] 标记）一律不保护，方便随时修改与排错
   if (isMokaOwned(n, content)) {
     return { locked: false, reason: '' };
   }
   // 3) 第三方独立插件与 >30KB 大型成品脚本加锁保护
-  if (PROTECTED_PLUGIN_RE.test(n)) {
+  if (PROTECTED_PLUGIN_RE.test(n) || PROTECTED_PLUGIN_RE.test(i)) {
     return { locked: true, reason: '受保护第三方插件/系统核心（硬锁死禁改）' };
   }
   if (kind === 'script' && byteLen(content) > LARGE_SCRIPT_LOCK_BYTES) {
@@ -175,7 +268,7 @@ async function scanEnvironmentAssets() {
       kbStr: formatKB(b),
       raw: r,
     };
-  });
+  }).filter((item) => !isMokaWorkshopSelf(item.name, item.id, `${item.raw?.findRegex || ''}\n${item.raw?.replaceString || ''}`));
 
   const cardScripts = (card.helperScripts || []).map((s, i) => {
     const b = byteLen(s?.content || '');
@@ -188,7 +281,7 @@ async function scanEnvironmentAssets() {
       kbStr: formatKB(b),
       raw: s,
     };
-  });
+  }).filter((item) => !isMokaWorkshopSelf(item.name, item.id, item.raw?.content || ''));
 
   let boundBookEntries = 0;
   let boundBookBytes = 0;
@@ -207,13 +300,14 @@ async function scanEnvironmentAssets() {
   const rawGlobalRegex = Array.isArray(es.regex) ? es.regex : [];
   const globalRegexes = rawGlobalRegex.map((r, i) => {
     const name = String(r?.scriptName || `全局正则 #${i + 1}`);
+    const id = String(r?.id || `grx_${i}`);
     const bodyStr = `${r?.findRegex || ''}\n${r?.replaceString || ''}`;
     const b = byteLen(JSON.stringify(r || {}));
     const owned = isMokaOwned(name, bodyStr);
-    const lock = isProtectedGlobalItem(name, bodyStr, 'regex');
+    const lock = isProtectedGlobalItem(name, bodyStr, 'regex', id);
     return {
       idx: i,
-      id: String(r?.id || `grx_${i}`),
+      id,
       name,
       enabled: !r?.disabled,
       bytes: b,
@@ -223,18 +317,19 @@ async function scanEnvironmentAssets() {
       lockReason: lock.reason,
       raw: r,
     };
-  });
+  }).filter((item) => !isMokaWorkshopSelf(item.name, item.id, `${item.raw?.findRegex || ''}\n${item.raw?.replaceString || ''}`));
 
   const { list: rawGlobalScripts } = getGlobalScriptsContainer(ctx);
   const globalScripts = rawGlobalScripts.map((s, i) => {
     const name = String(s?.name || `全局脚本 #${i + 1}`);
+    const id = String(s?.id || `gsc_${i}`);
     const content = String(s?.content || '');
     const b = byteLen(content);
     const owned = isMokaOwned(name, content);
-    const lock = isProtectedGlobalItem(name, content, 'script');
+    const lock = isProtectedGlobalItem(name, content, 'script', id);
     return {
       idx: i,
-      id: String(s?.id || `gsc_${i}`),
+      id,
       name,
       enabled: s?.enabled !== false,
       bytes: b,
@@ -244,7 +339,7 @@ async function scanEnvironmentAssets() {
       lockReason: lock.reason,
       raw: s,
     };
-  });
+  }).filter((item) => !isMokaWorkshopSelf(item.name, item.id, item.raw?.content || ''));
 
   // 汇总已安装的第三方扩展（只读保护区）
   const lockedPlugins = [];
@@ -265,6 +360,7 @@ async function scanEnvironmentAssets() {
   const skipExtKeys = new Set(['regex', 'tavern_helper', 'JS-Slash-Runner', 'tavern_helper_scripts', 'disabledExtensions', 'expressions', 'memory', 'variables', 'connectionManager']);
   for (const [k, v] of Object.entries(es)) {
     if (skipExtKeys.has(k) || !v || typeof v !== 'object') continue;
+    if (isMokaWorkshopSelf(k, k)) continue;
     if (seenPluginNames.has(k)) continue;
     const b = byteLen(JSON.stringify(v));
     lockedPlugins.push({
@@ -280,6 +376,7 @@ async function scanEnvironmentAssets() {
     const menuItems = topDoc.querySelectorAll('#extensionsMenu .list-group-item, #extensionsMenu > div');
     menuItems.forEach((el) => {
       const t = String(el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (isMokaWorkshopSelf(t, el.id || el.dataset?.id || '')) return;
       if (t && t.length <= 36 && !seenPluginNames.has(t) && !lockedPlugins.some((p) => p.name === t)) {
         lockedPlugins.push({
           name: t,
@@ -314,238 +411,12 @@ async function scanEnvironmentAssets() {
       mainPreset,
     },
   };
-  result.conflicts = detectEnvironmentConflicts(result);
   return result;
-}
-
-/**
- * 构建专家模式下的全局环境摘要与用户显式授权的全局正则/脚本上下文
- */
-
-const CONFLICT_DOMAINS = [
-  { id: 'think', label: '思维链/思考块', re: /(think|thinking|thought|imgthink|cot|reasoning|思维链)/i },
-  { id: 'status', label: '状态栏/HUD/变量标签', re: /(status|hud|updatevariable|variables|state_box|状态栏|属性面板|数值|mvu|era)/i },
-  { id: 'bubble', label: '对话引号/气泡美化', re: /(“|”|「|」|bubble|气泡|dialogue|quote)/i },
-  { id: 'image', label: '图片/插图标签', re: /(<image|<img|image_gen|画图|生图|插图)/i },
-  { id: 'details', label: '折叠块 details', re: /(<details|<summary)/i },
-];
-
-function extractRegexTags(rawFind) {
-  const tags = new Set();
-  const s = String(rawFind || '');
-  const re = /<\/?([a-zA-Z][a-zA-Z0-9_-]{1,24})/g;
-  let m;
-  while ((m = re.exec(s)) !== null) {
-    tags.add(m[1].toLowerCase());
-  }
-  return tags;
-}
-
-function getDomainsForText(txt) {
-  const s = String(txt || '');
-  return CONFLICT_DOMAINS.filter((d) => d.re.test(s));
-}
-
-function regexRemovesOrHides(raw) {
-  const rep = String(raw?.replaceString ?? '').trim();
-  return rep === '' || /display\s*:\s*none/i.test(rep) || Boolean(raw?.promptOnly && rep === '');
-}
-
-/**
- * 本地零 Token 自动冲突检测：
- * 1) 角色卡局部正则 ↔ 全局正则冲突（同标签/同域重叠，或全局先一步隐藏/吞掉卡内依赖标签）
- * 2) 角色卡局部正则/脚本 ↔ 当前激活全局正文预设冲突（预设与角色卡存在同类标签/变量/思维链规则重叠）
- * 3) 全局正则内部重复冲突 & 正则语法报错
- * 4) 角色卡局部脚本 ↔ 全局第三方插件同域冲突（如 MVU/变量脚本）
- */
-function detectEnvironmentConflicts(scan) {
-  const conflicts = [];
-  const seen = new Set();
-  const push = (severity, category, pair, detail, advice) => {
-    const key = `${category}|${pair}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    conflicts.push({ severity, category, pair, detail, advice });
-  };
-
-  const cardRx = (scan?.cardAssets?.regexes || []).filter((r) => r.enabled);
-  const cardSc = (scan?.cardAssets?.scripts || []).filter((s) => s.enabled);
-  const globRx = (scan?.globalAssets?.allGlobalRegexes || []).filter((r) => r.enabled);
-  const lockedPlugins = scan?.globalAssets?.lockedPlugins || [];
-  const preset = scan?.globalAssets?.mainPreset || {};
-
-  // 1) 正则语法异常检查（局部 + 全局）
-  for (const r of [...cardRx, ...globRx]) {
-    const f = String(r.raw?.findRegex || '').trim();
-    if (!f) continue;
-    try {
-      const m = f.match(/^\/([\s\S]*)\/([gimsuyd]*)$/);
-      if (m) new RegExp(m[1], m[2]);
-      else new RegExp(f);
-    } catch (err) {
-      push('high', '正则语法错误', `${r.name}`, `无法编译正则：${err?.message || err}`, '建议禁用或切换到「统筹 / 质检」排查修复该正则语法');
-    }
-  }
-
-  // 2) 角色卡局部正则 ↔ 全局正则冲突
-  for (const cr of cardRx) {
-    const cFind = String(cr.raw?.findRegex || '');
-    const cTags = extractRegexTags(cFind);
-    const cDomains = getDomainsForText(`${cr.name} ${cFind}`);
-
-    for (const gr of globRx) {
-      const gFind = String(gr.raw?.findRegex || '');
-      const gTags = extractRegexTags(gFind);
-      const gDomains = getDomainsForText(`${gr.name} ${gFind}`);
-
-      const sharedTags = Array.from(cTags).filter((t) => gTags.has(t));
-      if (sharedTags.length > 0) {
-        const gHides = regexRemovesOrHides(gr.raw);
-        push(
-          'high',
-          '卡内正则 ↔ 全局正则',
-          `卡内《${cr.name}》 ↔ 全局《${gr.name}》`,
-          `双方同时匹配标签 <${sharedTags.join('>、<')}>${gHides ? '，且全局正则会隐藏或清空该标签，可能导致卡内美化/状态栏不显示' : '，可能互相覆盖或重复渲染'}`,
-          `建议先在酒馆全局正则中暂时关闭《${gr.name}》测试，或调整其中一条的匹配标签`,
-        );
-        continue;
-      }
-
-      const sharedDom = cDomains.filter((d) => gDomains.some((gd) => gd.id === d.id));
-      if (sharedDom.length > 0) {
-        push(
-          'warn',
-          '卡内正则 ↔ 全局正则',
-          `卡内《${cr.name}》 ↔ 全局《${gr.name}》`,
-          `双方均同时启用且作用于「${sharedDom.map((d) => d.label).join('、')}」，叠加运行可能引发排版错位或内容被吞`,
-          `若出现显示异常，建议先手动关闭全局《${gr.name}》排查`,
-        );
-      }
-    }
-  }
-
-  // 3) 角色卡局部正则/脚本 ↔ 当前激活全局正文预设冲突
-  if (preset.available && preset.preview) {
-    const presetTags = extractRegexTags(preset.preview);
-    const presetDomains = getDomainsForText(preset.preview);
-
-    for (const cr of cardRx) {
-      const cFind = String(cr.raw?.findRegex || '');
-      const cTags = extractRegexTags(cFind);
-      const cDomains = getDomainsForText(`${cr.name} ${cFind}`);
-      const overlapTags = Array.from(cTags).filter((t) => presetTags.has(t));
-
-      if (overlapTags.length > 0) {
-        push(
-          'warn',
-          '卡内正则 ↔ 正文预设',
-          `卡内《${cr.name}》 ↔ 预设《${preset.name}》`,
-          `角色卡局部正则与当前正文预设均涉及 <${overlapTags.join('>、<')}> 标签规则，需确认格式定义是否一致`,
-          '若掉状态栏或标签外露，可勾选下方「允许 AI 只读查看正文预设」让「统筹 / 质检」对比排查',
-        );
-      } else if (cDomains.some((d) => d.id === 'status' || d.id === 'think') && presetDomains.some((pd) => cDomains.some((cd) => cd.id === pd.id))) {
-        const hit = cDomains.filter((d) => (d.id === 'status' || d.id === 'think') && presetDomains.some((pd) => pd.id === d.id));
-        push(
-          'warn',
-          '卡内正则 ↔ 正文预设',
-          `卡内《${cr.name}》 ↔ 预设《${preset.name}》`,
-          `角色卡与正文预设均包含「${hit.map((x) => x.label).join('、')}」相关规则，偶发格式打架`,
-          '如遇输出格式异常，可勾选只读正文预设让 AI 检查是否需要关闭预设里的对应条目',
-        );
-      }
-    }
-  }
-
-  // 4) 全局正则内部互相冲突（同标签被多条启用的全局正则重复处理）
-  for (let i = 0; i < globRx.length; i++) {
-    const a = globRx[i];
-    const aTags = extractRegexTags(a.raw?.findRegex || '');
-    for (let j = i + 1; j < globRx.length; j++) {
-      const b = globRx[j];
-      const bTags = extractRegexTags(b.raw?.findRegex || '');
-      const shared = Array.from(aTags).filter((t) => bTags.has(t));
-      if (shared.length > 0) {
-        push(
-          'warn',
-          '全局正则内部冲突',
-          `全局《${a.name}》 ↔ 全局《${b.name}》`,
-          `两条已启用的全局正则同时匹配 <${shared.join('>、<')}>，后执行者可能覆盖前者`,
-          '如非刻意串联，建议关闭其中一条',
-        );
-      }
-    }
-  }
-
-  // 5) 角色卡局部脚本 ↔ 全局第三方插件同域冲突（如 MVU/变量脚本）
-  for (const cs of cardSc) {
-    const csTxt = `${cs.name} ${String(cs.raw?.content || '').slice(0, 2000)}`;
-    if (/(mvu|UpdateVariable|stat_data)/i.test(csTxt)) {
-      const mvuPlug = lockedPlugins.find((p) => /mvu/i.test(p.name));
-      if (mvuPlug) {
-        push(
-          'warn',
-          '卡内脚本 ↔ 全局插件',
-          `卡内脚本《${cs.name}》 ↔ 全局插件《${mvuPlug.name}》`,
-          '当前卡自带 MVU/变量脚本，同时检测到全局已装 MVU 扩展，通常协同工作，但版本不一致时可能引发变量重复更新',
-          '如遇数值错乱，可切换到「质检」结合只读诊断检查版本兼容性',
-        );
-      }
-    }
-  }
-
-  return conflicts.slice(0, 16);
-}
-
-function buildGlobalAuthorizedContext(scan, auth = {}) {
-  if (!scan) return '';
-  const authRegexSet = new Set(Array.isArray(auth.regexIds) ? auth.regexIds : []);
-  const authScriptSet = new Set(Array.isArray(auth.scriptIds) ? auth.scriptIds : []);
-  const includePreset = Boolean(auth.includeMainPreset);
-
-  const lines = [];
-  lines.push('=== 酒馆环境双区体检摘要（供统筹与质检排雷参考） ===');
-  lines.push(`[分区一·当前角色卡] ${scan.cardAssets.cardName} | 局部正则 ${scan.cardAssets.regexes.length} 条 | 局部脚本 ${scan.cardAssets.scripts.length} 个 | 绑定世界书「${scan.cardAssets.boundBook || '无'}」(${scan.cardAssets.boundBookEntries}条, ${scan.cardAssets.boundBookKb}) | 聊天变量 ${scan.cardAssets.varsKb}`);
-  lines.push(`[分区二·全局只读保护插件(${scan.globalAssets.lockedPlugins.length}个，严禁修改)] ${scan.globalAssets.lockedPlugins.slice(0, 18).map((p) => `${p.name}(${p.kbStr})`).join('、') || '无'}`);
-  lines.push(`[分区二·全局可授权资产] 全局正则 ${scan.globalAssets.editableRegexes.length} 条（本次已授权 ${authRegexSet.size} 条） | 轻量全局脚本 ${scan.globalAssets.editableScripts.length} 个（本次已授权 ${authScriptSet.size} 个）`);
-  lines.push(`[分区二·当前全局正文预设（严格只读，严禁改写）] ${scan.globalAssets.mainPreset.name}（启用 ${scan.globalAssets.mainPreset.enabledCount}/${scan.globalAssets.mainPreset.promptCount} 条，约 ${scan.globalAssets.mainPreset.kbStr}）`);
-  if (Array.isArray(scan.conflicts) && scan.conflicts.length > 0) {
-    lines.push(`[⚡ 自动冲突检测结果（共发现 ${scan.conflicts.length} 项潜在冲突，回复时请优先提醒用户）]`);
-    scan.conflicts.forEach((c, idx) => {
-      lines.push(`  ${idx + 1}. [${c.severity === 'high' ? '高危' : '提示'} · ${c.category}] ${c.pair}：${c.detail}（建议：${c.advice}）`);
-    });
-  } else {
-    lines.push('[⚡ 自动冲突检测结果] 暂未检测到明显的正则/脚本/预设冲突。');
-  }
-
-  const pickedRx = scan.globalAssets.editableRegexes.filter((r) => authRegexSet.has(r.id));
-  if (pickedRx.length > 0) {
-    lines.push('\n--- [用户显式授权读写的全局正则] ---');
-    for (const r of pickedRx) {
-      lines.push(`[global_regex id="${r.id}"] scriptName="${r.name}" | enabled=${r.enabled} | size=${r.kbStr}`);
-      lines.push(`findRegex: ${r.raw?.findRegex || ''}`);
-      lines.push(`replaceString:\n${r.raw?.replaceString || ''}`);
-    }
-  }
-
-  const pickedSc = scan.globalAssets.editableScripts.filter((s) => authScriptSet.has(s.id));
-  if (pickedSc.length > 0) {
-    lines.push('\n--- [用户显式授权读写的全局轻量脚本] ---');
-    for (const s of pickedSc) {
-      lines.push(`[global_script id="${s.id}"] name="${s.name}" | enabled=${s.enabled} | size=${s.kbStr}`);
-      lines.push(`content:\n${String(s.raw?.content || '').slice(0, 28000)}`);
-    }
-  }
-
-  if (includePreset && scan.globalAssets.mainPreset.available) {
-    lines.push('\n--- [当前全局正文预设内容（仅只读排雷参考，严禁尝试修改或覆盖）] ---');
-    lines.push(scan.globalAssets.mainPreset.preview);
-  }
-
-  return lines.join('\n');
 }
 
 // ==================== 全局资产快照保险箱 (IndexedDB) ====================
 function openSnapDB() {
+  if (disposed) return Promise.reject(new Error('工坊已卸载'));
   const topWin = getTopWin();
   return new Promise((resolve, reject) => {
     const idb = topWin.indexedDB || window.indexedDB;
@@ -575,9 +446,16 @@ function openSnapDB() {
         }
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    let blocked = false;
+    req.onsuccess = () => {
+      if (disposed || blocked) {
+        req.result.close();
+        return reject(new Error('快照连接已取消'));
+      }
+      resolve(req.result);
+    };
     req.onerror = () => reject(req.error || new Error('打开本地数据库失败'));
-    req.onblocked = () => reject(new Error('打开本地数据库被阻塞'));
+    req.onblocked = () => { blocked = true; reject(new Error('打开本地数据库被阻塞')); };
   });
 }
 
@@ -630,7 +508,10 @@ async function saveGlobalSnapshot(label = '全局改动前自动快照') {
     } finally {
       db.close();
     }
-  } catch {}
+  } catch (err) {
+    storageWarning('保存全局快照', err);
+    throw new Error('无法保存全局快照，已暂停写入');
+  }
   return rec;
 }
 
@@ -692,16 +573,20 @@ async function restoreGlobalSnapshot(snapId) {
   if (Array.isArray(rec.data.regex)) {
     es.regex = JSON.parse(JSON.stringify(rec.data.regex));
   }
-  const { holder, key } = getGlobalScriptsContainer(ctx);
-  if (holder && key && Array.isArray(rec.data.scripts)) {
-    holder[key] = JSON.parse(JSON.stringify(rec.data.scripts));
+  const { holder, key, viaApi, list } = getGlobalScriptsContainer(ctx);
+  if (Array.isArray(rec.data.scripts) && JSON.stringify(list) !== JSON.stringify(rec.data.scripts)) {
+    const scripts = JSON.parse(JSON.stringify(rec.data.scripts));
+    if (holder && key) holder[key] = scripts;
+    else if (viaApi && getHelperApiFn('replaceScriptTrees')) {
+      await getHelperApiFn('replaceScriptTrees')(scripts, { type: 'global' });
+    } else throw new Error('无法访问全局脚本写入接口');
   }
-  try { ctx.saveSettingsDebounced?.(); } catch {}
+  await ctx.saveSettingsDebounced?.();
   return rec;
 }
 
 // ==================== 受控全局写入引擎（代码层防越线硬拦截） ====================
-async function applyGlobalOperations(globalOps = [], auth = {}) {
+async function applyGlobalOperations(globalOps = [], auth = {}, beforeWrite = null) {
   const list = Array.isArray(globalOps) ? globalOps : [];
   if (list.length === 0) return { applied: 0, blocked: [], snapshotId: '' };
 
@@ -712,6 +597,7 @@ async function applyGlobalOperations(globalOps = [], auth = {}) {
   const authRegexSet = new Set(Array.isArray(auth.regexIds) ? auth.regexIds : []);
   const authScriptSet = new Set(Array.isArray(auth.scriptIds) ? auth.scriptIds : []);
   const snap = await saveGlobalSnapshot(`应用 ${list.length} 项全局改动前`);
+  if (beforeWrite) await beforeWrite(snap.id);
 
   let applied = 0;
   const blocked = [];
@@ -726,12 +612,18 @@ async function applyGlobalOperations(globalOps = [], auth = {}) {
       const targetId = String(op.id || '').trim();
 
       if (action === 'create') {
+        const repCode = String(op.replaceString || '');
+        const rxDanger = checkDangerousCode(repCode);
+        if (rxDanger) {
+          blocked.push(`硬拦截：全局正则「${rawName || '全局美化正则'}」${rxDanger}`);
+          continue;
+        }
         const finalName = rawName.includes(MOKA_OWNED_MARKER) ? rawName : `${MOKA_OWNED_MARKER} ${rawName || '全局美化正则'}`;
         es.regex.push({
           id: `moka_grx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
           scriptName: finalName,
           findRegex: String(op.findRegex || ''),
-          replaceString: String(op.replaceString || ''),
+          replaceString: repCode,
           trimStrings: Array.isArray(op.trimStrings) ? op.trimStrings : [],
           placement: Array.isArray(op.placement) && op.placement.length > 0 ? op.placement : [2],
           disabled: Boolean(op.disabled),
@@ -751,7 +643,7 @@ async function applyGlobalOperations(globalOps = [], auth = {}) {
         }
         const cur = es.regex[idx];
         const curId = String(cur.id || `grx_${idx}`);
-        const lock = isProtectedGlobalItem(cur.scriptName, cur.replaceString, 'regex');
+        const lock = isProtectedGlobalItem(cur.scriptName, cur.replaceString, 'regex', curId);
         if (lock.locked) {
           blocked.push(`硬拦截：全局正则「${cur.scriptName}」属于受保护项（${lock.reason}）`);
           continue;
@@ -763,16 +655,66 @@ async function applyGlobalOperations(globalOps = [], auth = {}) {
         if (action === 'delete') {
           es.regex.splice(idx, 1);
           applied++;
-        } else if (action === 'update') {
+        } else if (action === 'update' || action === 'replace') {
+          if (op.replaceString !== undefined) {
+            const rxDanger = checkDangerousCode(String(op.replaceString));
+            if (rxDanger) {
+              blocked.push(`硬拦截：全局正则「${cur.scriptName}」${rxDanger}`);
+              continue;
+            }
+          }
           if (op.findRegex !== undefined) cur.findRegex = String(op.findRegex);
           if (op.replaceString !== undefined) cur.replaceString = String(op.replaceString);
           if (op.disabled !== undefined) cur.disabled = Boolean(op.disabled);
           if (Array.isArray(op.placement)) cur.placement = op.placement;
           applied++;
+        } else if (action === 'append' || action === 'prepend') {
+          const frag = String(op.replaceString ?? op.content ?? '');
+          const fragDanger = checkDangerousCode(frag);
+          if (fragDanger) {
+            blocked.push(`硬拦截：全局正则「${cur.scriptName}」新增片段${fragDanger}`);
+            continue;
+          }
+          const combined = action === 'append'
+            ? `${String(cur.replaceString || '')}
+${frag}`
+            : `${frag}
+${String(cur.replaceString || '')}`;
+          const combinedDanger = checkDangerousCode(combined);
+          if (combinedDanger) {
+            blocked.push(`硬拦截：全局正则「${cur.scriptName}」合并后${combinedDanger}`);
+            continue;
+          }
+          cur.replaceString = combined;
+          if (op.disabled !== undefined) cur.disabled = Boolean(op.disabled);
+          applied++;
         } else if (action === 'patch' && Array.isArray(op.patches)) {
-          let s = String(cur.replaceString || '');
+          let rxFragDanger = null;
           for (const pt of op.patches) {
-            if (pt?.find && s.includes(pt.find)) s = s.replace(pt.find, String(pt.replace ?? ''));
+            const d = checkDangerousCode(String(pt?.replace ?? ''));
+            if (d) { rxFragDanger = d; break; }
+          }
+          if (rxFragDanger) {
+            blocked.push(`硬拦截：全局正则「${cur.scriptName}」补丁片段${rxFragDanger}`);
+            continue;
+          }
+          let s = String(cur.replaceString || '');
+          let rxPatchHit = 0;
+          for (const pt of op.patches) {
+            if (pt?.find && s.includes(pt.find)) {
+              const nextS = s.replace(pt.find, () => String(pt.replace ?? ''));
+              if (nextS !== s) rxPatchHit++;
+              s = nextS;
+            }
+          }
+          if (rxPatchHit === 0) {
+            blocked.push(`全局正则「${cur.scriptName}」补丁未命中任何片段，已跳过`);
+            continue;
+          }
+          const rxDanger = checkDangerousCode(s);
+          if (rxDanger) {
+            blocked.push(`硬拦截：全局正则「${cur.scriptName}」补丁后${rxDanger}`);
+            continue;
           }
           cur.replaceString = s;
           applied++;
@@ -820,7 +762,7 @@ async function applyGlobalOperations(globalOps = [], auth = {}) {
         }
         const cur = listArr[idx];
         const curId = String(cur.id || `gsc_${idx}`);
-        const lock = isProtectedGlobalItem(cur.name, cur.content, 'script');
+        const lock = isProtectedGlobalItem(cur.name, cur.content, 'script', curId);
         if (lock.locked) {
           blocked.push(`硬拦截：全局脚本「${cur.name}」${lock.reason}`);
           continue;
@@ -832,14 +774,46 @@ async function applyGlobalOperations(globalOps = [], auth = {}) {
         if (action === 'delete') {
           listArr.splice(idx, 1);
           applied++;
-        } else if (action === 'update') {
+        } else if (action === 'update' || action === 'replace') {
           cur.content = code;
           if (op.enabled !== undefined) cur.enabled = Boolean(op.enabled);
           applied++;
+        } else if (action === 'append' || action === 'prepend') {
+          const combined = action === 'append'
+            ? `${String(cur.content || '')}
+${code}`
+            : `${code}
+${String(cur.content || '')}`;
+          const combinedDanger = checkDangerousCode(combined);
+          if (combinedDanger) {
+            blocked.push(`硬拦截：全局脚本「${cur.name}」合并后${combinedDanger}`);
+            continue;
+          }
+          cur.content = combined;
+          if (op.enabled !== undefined) cur.enabled = Boolean(op.enabled);
+          applied++;
         } else if (action === 'patch' && Array.isArray(op.patches)) {
-          let s = String(cur.content || '');
+          let fragDanger = null;
           for (const pt of op.patches) {
-            if (pt?.find && s.includes(pt.find)) s = s.replace(pt.find, String(pt.replace ?? ''));
+            const d = checkDangerousCode(String(pt?.replace ?? ''));
+            if (d) { fragDanger = d; break; }
+          }
+          if (fragDanger) {
+            blocked.push(`硬拦截：全局脚本「${cur.name}」补丁片段${fragDanger}`);
+            continue;
+          }
+          let s = String(cur.content || '');
+          let patchHit = 0;
+          for (const pt of op.patches) {
+            if (pt?.find && s.includes(pt.find)) {
+              const nextS = s.replace(pt.find, () => String(pt.replace ?? ''));
+              if (nextS !== s) patchHit++;
+              s = nextS;
+            }
+          }
+          if (patchHit === 0) {
+            blocked.push(`全局脚本「${cur.name}」补丁未命中任何片段，已跳过`);
+            continue;
           }
           const d2 = checkDangerousCode(s);
           if (d2) {
@@ -878,7 +852,7 @@ async function applyGlobalOperations(globalOps = [], auth = {}) {
 function downloadExportArtifact(fileOp) {
   const topDoc = getTopWin().document;
   const ftype = String(fileOp.fileType || 'tavern_helper_script').toLowerCase();
-  const baseName = String(fileOp.fileName || fileOp.name || '魔卡工坊导出脚本').replace(/[\\/:*?"<>|]+/g, '_').trim();
+  const baseName = String(fileOp.fileName || fileOp.name || '幕后工坊导出脚本').replace(/[\\/:*?"<>|]+/g, '_').trim();
   const content = String(fileOp.content || '');
 
   let outText = content;
@@ -903,6 +877,8 @@ function downloadExportArtifact(fileOp) {
     outText = JSON.stringify(pkg, null, 2);
     if (!/\.json$/i.test(outName)) outName += '_酒馆助手导入.json';
   } else if (ftype === 'regex_json') {
+    const rxDanger = checkDangerousCode(String(fileOp.replaceString ?? content));
+    if (rxDanger) throw new Error(rxDanger);
     const rxObj = {
       id: `moka_rx_${Date.now().toString(36)}`,
       scriptName: String(fileOp.name || baseName.replace(/\.json$/i, '')),

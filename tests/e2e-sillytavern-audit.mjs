@@ -293,6 +293,22 @@ class MockElement {
     else this.children.push(child);
     return child;
   }
+  get parentElement() { return this.parentNode && this.parentNode.tagName ? this.parentNode : null; }
+  get firstElementChild() { return this.children[0] || null; }
+  get lastElementChild() { return this.children[this.children.length - 1] || null; }
+  after(...nodes) {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx < 0) return;
+    let offset = 1;
+    for (const n of nodes) {
+      if (!n) continue;
+      if (n.parentNode) n.parentNode.removeChild(n);
+      n.parentNode = this.parentNode;
+      this.parentNode.children.splice(idx + offset, 0, n);
+      offset++;
+    }
+  }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
   contains(node) {
     let cur = node;
@@ -784,7 +800,7 @@ await runCheck('T06: 真实本地 HTTP 服务器连通 (/v1/models + /v1/chat/co
   assert.ok(r2.includes('流式回复') && streamed.length > 0, `Unexpected stream reply: ${r2}`);
 });
 
-await runCheck('T07: 10 人 3 天轮班 + 8 小时三班倒全自动当班标注与无手动开关验证', async () => {
+await runCheck('T07: 全员 3 天轮班 + 8 小时三班倒全自动上班标注与无手动开关验证', async () => {
   const P = sandbox.__MKW_E2E__.MKW_Personas;
   const seen = new Set();
   const base = new Date(2026, 11, 1, 10, 0, 0);
@@ -795,7 +811,7 @@ await runCheck('T07: 10 人 3 天轮班 + 8 小时三班倒全自动当班标注
   }
   assert.ok(seen.size >= 2, `Expected 3-day rotation across 9 days, got ${seen.size}`);
   const html = P.renderSwitcherSelectHtml('chat', 'xiafei', 'tr_chat_persona_sel');
-  assert.ok(/\((当班|下班|睡|休)\)/.test(html), `Missing duty status label in switcher: ${html}`);
+  assert.ok(/\((上班|下班|睡|休)\)/.test(html), `Missing duty status label in switcher: ${html}`);
   assert.equal(doc.querySelector('#tr_auto_duty_toggle'), null, 'Unexpected manual auto-duty switch found');
 });
 
@@ -832,7 +848,7 @@ await runCheck('T10 (B04 + B09 + B10): 统筹 preset:refresh 总线重绘、策�
 });
 
 
-await runCheck('T11: 图二 10 人个人记忆重启回显修复（切 AI 模式保存 → 销毁重装 → 运维页正确回显）', async () => {
+await runCheck('T11: 图二 全员个人记忆重启回显修复（切 AI 模式保存 → 销毁重装 → 运维页正确回显）', async () => {
   const api = sandbox.__MKW_E2E__;
   const c = api.loadConfig();
   c.personaMemory = { mode: 'ai', cycleRounds: 30 };
@@ -854,7 +870,7 @@ await runCheck('T11: 图二 10 人个人记忆重启回显修复（切 AI 模式
   assert.ok(modal.querySelector('#tr_pmem_clear_all_btn'), 'Missing #tr_pmem_clear_all_btn');
 });
 
-await runCheck('T12: 真·物理删除验证（清空会话与删除 10 人记忆彻底移除 localStorage 键，不留空壳）', async () => {
+await runCheck('T12: 真·物理删除验证（清空会话与删除 全员记忆彻底移除 localStorage 键，不留空壳）', async () => {
   const api = sandbox.__MKW_E2E__;
   await api.saveCardChatSession('card_test_hard_del', [{ role: 'user', content: 'hi' }], 'sum');
   assert.ok(localStorageMock.getItem('st_moka_chat_last_v1::card_test_hard_del'), 'Expected session key before clear');
@@ -886,10 +902,36 @@ await runCheck('T13: 三部门工作记录独立保底（3 轮工作 + 30 轮闲
   assert.ok(picked.length <= 14, `Expected compact window, got ${picked.length}`);
 });
 
-await runCheck('T14: 图一分功能记忆默认「仅截断(推荐)」且说明明确区分工作记录与 10 人个人记忆', async () => {
+await runCheck('T14: 分功能路由默认选中统筹、默认「仅截断(推荐)」且面板内零“记忆”字眼', async () => {
   const modal = doc.querySelector('#trtp_wn_modal');
+  const card = modal.querySelector('#tr_routing_card');
+  const modSel = modal.querySelector('#tr_rt_mod_sel');
+  const modeSel = modal.querySelector('#tr_rt_mem_mode');
+  assert.equal(modSel?.value, 'preset', `Expected default module preset, got ${modSel?.value}`);
+  assert.equal(modeSel?.value, 'disabled', `Expected default memMode disabled, got ${modeSel?.value}`);
   const hint = modal.querySelector('#tr_rt_mem_hint')?.textContent || '';
-  assert.ok(hint.includes('工作对话记录') && hint.includes('10 人个人私聊记忆'), `Unexpected hint: ${hint}`);
+  assert.ok(hint.includes('对话框工作记录'), `Unexpected hint: ${hint}`);
+  // 遍历全部 5 个模块 + 3 种模式，确保分功能路由卡片内绝不出现「记忆」字眼
+  for (const mod of ['preset', 'card_mod', 'diag', 'taopi', 'memory']) {
+    modSel.value = mod;
+    modSel.dispatchEvent({ type: 'change', target: modSel });
+    const cardTxt = String(card?.textContent || '');
+    assert.ok(!cardTxt.includes('记忆'), `Found forbidden word 记忆 under module=${mod}`);
+    if (mod === 'preset' || mod === 'card_mod' || mod === 'diag') {
+      for (const m of ['disabled', 'local', 'ai']) {
+        modeSel.value = m;
+        modeSel.dispatchEvent({ type: 'change', target: modeSel });
+        const txtM = String(card?.textContent || '');
+        assert.ok(!txtM.includes('记忆'), `Found forbidden word 记忆 under module=${mod}, mode=${m}`);
+      }
+      modeSel.value = 'disabled';
+      modeSel.dispatchEvent({ type: 'change', target: modeSel });
+    }
+  }
+  modSel.value = 'preset';
+  modSel.dispatchEvent({ type: 'change', target: modSel });
+  const ovTxt = String(modal.querySelector('#tr_rt_overview_body')?.textContent || '');
+  assert.ok(ovTxt.includes('统筹') && ovTxt.includes('选角') && !ovTxt.includes('同人套皮'), `Unexpected overview: ${ovTxt}`);
 });
 
 
@@ -919,7 +961,7 @@ await runCheck('T16: 图二单人/全员含好感度导出 → 单人删除仅�
   const P = api.MKW_Personas;
   await api.appendPersonaMemory('P1', [{ role: 'user', text: '微姐早安', ts: Date.now() }]);
   await api.appendPersonaMemory('C1', [{ role: 'user', text: '苏编早安', ts: Date.now() }]);
-  P.setBondRecord('P1', { activeDays: 12, chatTurns: 36, knownPlayerName: '阿明' });
+  P.setBondRecord('P1', { activeDays: 12, countedDates: Array.from({ length: 12 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')}`), chatTurns: 36, knownPlayerName: '阿明' });
   P.setBondRecord('C1', { activeDays: 5, chatTurns: 15, knownPlayerName: '阿明' });
 
   const singleBundle = await api.exportAllPersonaMemoryBundle('P1');
@@ -944,7 +986,7 @@ await runCheck('T17: v1.9.5 重试覆盖个人记忆防重复 + 好感不双计 
   const api = sandbox.__MKW_E2E__;
   const P = api.MKW_Personas;
   await api.clearPersonaMemoriesHard('P1');
-  const tBase = Date.now();
+  const tBase = Date.now() - 300000;
   await api.appendPersonaMemory('P1', [
     { ts: tBase, role: 'user', text: '我准备点个外卖', cardName: 'TestCard', dept: 'preset' },
     { ts: tBase + 500, role: 'assistant', text: '旧回复第1版', cardName: 'TestCard', dept: 'preset' },

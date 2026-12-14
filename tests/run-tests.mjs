@@ -19,7 +19,7 @@ assert.equal(fs.existsSync(jsPath), true, 'dist JS 必须存在');
 const pkg = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
 assert.equal(pkg.name, `幕后工坊${_curVer}`);
 assert.equal(pkg.id, 'st-waneng-assistant-137');
-assert.equal(pkg.button?.buttons?.[0]?.name, '🪄 幕后工坊');
+assert.equal(pkg.button?.buttons?.[0]?.name, '幕后工坊');
 
 // 轻量 DOM 模拟器，用于验证脚本启动、菜单挂载、弹窗渲染、Tab 切换及老配置兼容
 class MockClassList {
@@ -401,7 +401,6 @@ const probe = `
     jbBridge, jbBuildMessages, deepMergeConfig,
     inspectCurrentCharacterCard,
     scanEnvironmentAssets,
-    detectEnvironmentConflicts,
     loadConfig,
     saveConfig,
     resolveModuleRoute, resolveCasualChatRoute, normalizeCasualChatRouting, decideCasualOrWorkRoute,
@@ -430,8 +429,8 @@ vm.runInNewContext(code, sandbox, { filename: 'moka-workshop-dev.js' });
 // 1. 验证魔法棒菜单挂载 & 按钮事件绑定
 const menuItem = mockDoc.getElementById('trtp_wn_ext_menu_item');
 assert.ok(menuItem, '必须在 #extensionsMenu 挂载 trtp_wn_ext_menu_item');
-assert.ok(menuItem.innerHTML.includes(`幕后工坊${_curVer}`), `菜单应显示名称 幕后工坊${_curVer}`);
-assert.ok(buttonHandlers.has('btn:🪄 幕后工坊') && buttonHandlers.has(`btn:🪄 幕后工坊${_curVer}`), '应同时绑定固定按钮 🪄 幕后工坊 与版本兼容按钮');
+assert.ok(menuItem.innerHTML.includes('幕后工坊'), '菜单应显示名称 幕后工坊');
+assert.ok(buttonHandlers.has('btn:幕后工坊') && buttonHandlers.has('btn:🪄 幕后工坊'), '应同时绑定纯文字按钮 幕后工坊 与旧版兼容按钮');
 
 // 2. 点击打开弹窗，验证 5 个 Tab 与老版本兼容
 menuItem.click();
@@ -1140,7 +1139,7 @@ assert.ok(probeApi, '探针应成功挂载');
         let veRefreshHits = 0;
         let veFetchHits = 0;
         const prevVeFetch = sandbox.fetch;
-        sandbox.fetch = async () => { veFetchHits++; return { ok: true, json: async () => ({ choices: [{ message: { content: '{}' } }] }) }; };
+        sandbox.fetch = async () => { veFetchHits++; const body = JSON.stringify({ choices: [{ message: { content: '{"summary":"ok","messageFix":{"needed":false},"variableFix":{"needed":false}}' } }] }); return { ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => body, json: async () => JSON.parse(body) }; };
         sandbox.TavernHelper.refreshOneMessage = (f) => {
           veRefreshHits++;
           // 模拟重绘后酒馆再次派发渲染事件，验证安全重绘不会自触发自动诊断请求
@@ -1263,8 +1262,8 @@ assert.ok(probeApi, '探针应成功挂载');
   assert.equal(card.available, true);
   const scan = await probeApi.scanEnvironmentAssets();
   assert.ok(scan && scan.globalAssets, '环境扫描必须正常返回 globalAssets');
-  const conflicts = probeApi.detectEnvironmentConflicts(scan);
-  assert.ok(Array.isArray(conflicts), '冲突检测必须返回数组');
+  assert.equal(scan.conflicts, undefined, '冲突预警引擎已彻底移除，不应再挂载 scan.conflicts');
+  assert.equal(modal.querySelector('#tr_expert_env_card'), null, '策划页环境扫描卡片已彻底移除');
 }
 
 // 1.3.0 专项自检：全模块草稿会话保留、截断全类型抢救、实时变量上下文、手动取勾世界书严格不发、思维链统一口径
@@ -2272,15 +2271,14 @@ assert.ok(probeApi, '探针应成功挂载');
       const resAi = await probeApi.MKW_PresetAi.compressPresetMemoryIfNeeded({ history: hAi, summary: '', presetName: 'P1' });
       assert.equal(resAi.changed, true, 'L12: 玩家主动设为 ai 模式时应自动触发记忆压缩');
       assert.equal(memFetchCalls.length, 1, 'L12: ai 自动压缩应发起 1 次请求');
-      assert.ok(memFetchCalls[0].url.includes('memory-only.example'), 'L12: ai 压缩必须走 memory 专属 API 地址，而非预设主模型');
-      assert.equal(memFetchCalls[0].model, 'mem-fast', 'L12: ai 压缩必须使用 memory 专属模型');
+      assert.ok(!memFetchCalls[0].url.includes('memory-only.example'), 'L12: v2.0.4 统筹工作记录 ai 压缩必须跟随统筹自身 API，而非旧 memory 槽位');
       assert.equal(resAi.summary, 'AI压缩后的高密度备忘录', 'L12: ai 压缩应写入返回备忘');
       assert.ok(hAi.some((m) => m.isMemNotice && m.content === '工作记忆已压缩'), 'L12: ai 压缩后应追加「记忆已压缩」提示条');
 
-      // 静态校验 card_mod 与 diag 均已统一接入 memory 专属线路且 card_mod 会自动触发压缩
+      // 静态校验 card_mod 与 diag 均已跟随各自部门 API 线路且 card_mod 会自动触发压缩
       const diagSrc = fs.readFileSync(path.join(process.cwd(), 'src/modules/diag_assistant/autoDiag.js'), 'utf8');
-      assert.ok(diagSrc.includes("sendModuleChatCompletion(c, 'memory', msgs, ov)"), 'L12: 变量诊断 AI 压缩必须走 memory 专属线路');
-      assert.ok(wbUiSrc.includes("sendModuleChatCompletion(c, 'memory', msgs, ov)"), 'L12: 角色卡改造 AI 压缩必须走 memory 专属线路');
+      assert.ok(diagSrc.includes("sendModuleChatCompletion(c, 'diag', msgs, ov)"), 'L12: 变量诊断 AI 压缩必须跟随质检自身 API');
+      assert.ok(wbUiSrc.includes("sendModuleChatCompletion(c, 'card_mod', msgs, ov)"), 'L12: 角色卡改造 AI 压缩必须跟随策划自身 API');
       assert.ok(wbUiSrc.includes('autoCompressChatMemoryIfNeeded(modal).catch'), 'L12: 角色卡改造回复完成后应按玩家配置的 memMode 执行记忆处理');
 
       // L13: v1.4.25 全能内置思维链(<preset_cot>折叠/剥离) + action=create新建文件 + 本地0请求酒馆活地图 + 1M完整投喂/主预设静音 + 空工具注册表
@@ -2327,14 +2325,14 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(!psUiSrc.includes('mkw_ps_compress_chat'), 'L14: 预设页必须已移除手动压缩按钮');
       assert.ok(!wbUiSrc.includes('tr_compress_mem_btn'), 'L14: 改卡页必须已移除遗留手动压缩按钮监听');
       assert.ok(psUiSrc.includes('sentAttachments: sentAttMeta'), 'L14: 预设页用户消息必须记录本次发送的附件并在气泡显示');
-      assert.ok(psUiSrc.includes('ATT_HARD_MAX_TOKENS') && psUiSrc.includes('800000'), 'L14: 统筹页附件应按 80万 Token 安全上限拦截');
+      assert.ok(psUiSrc.includes('ATT_SINGLE_FILE_MAX_BYTES') && psUiSrc.includes('ATT_BASKET_TOTAL_MAX_BYTES') && psUiSrc.includes('ATT_PRESEND_GUARD_TOKENS'), 'L14: 统筹页附件应使用 10MB 单文件 / 25MB 文件篮物理保护与发送前预检');
       assert.ok(wbUiSrc.includes('id="tr_chat_attach"') && wbUiSrc.includes('accept="image/*"') && !wbUiSrc.includes('text.slice(0, 120000)'), 'L14: 策划页应仅开放图片上传且无 12 万字旧截断');
       const hugeHist = Array.from({ length: 135 }, (_, idx) => ({ id: `m_${idx}`, role: idx % 2 === 0 ? 'user' : 'assistant', content: `msg_${idx}`, archivedInSummary: idx < 30 }));
       await probeApi.saveScopedChatSession('card_mod', 'trim_test', hugeHist, '旧备忘');
       const loadedTrim = await probeApi.loadScopedChatSession('card_mod', 'trim_test');
       assert.equal(loadedTrim.history.length, 120, 'L14: 单会话存储超过 120 条时必须自动裁掉最老的已归档原文');
       assert.equal(loadedTrim.summary, '旧备忘', 'L14: 自动瘦身必须完整保留压缩备忘录');
-      assert.ok(wbUiSrc.includes('value="memory"'), 'L12: 连接页分功能配置下拉框必须包含 memory 选项');
+      assert.ok(!wbUiSrc.includes('<option value="memory">'), 'L12: v2.0.4 连接页分功能配置下拉框已移除后台总结 memory 选项');
 
       // L15: v1.4.25 破限 preset 分支对齐 fileOperations + 嵌套 ```bash 完整JSON提取 + 对象content序列化 + exportFiles兼容 + 全模块隐藏思维链
       const presetJbTool = probeApi.jbBridge('preset', 'tool');
@@ -2858,11 +2856,11 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(uiSrc26.includes('<div class="tr-pane active" data-pane="preset">'), 'L26: 统筹页必须为默认首页');
       assert.ok(uiSrc26.includes('<details id="tr_persona_mode_card" class="tr-card">'), 'L26: 运维工坊氛围模式必须为可折叠下拉卡片');
       assert.ok(!uiSrc26.includes('中转站') && !fs.readFileSync(path.join(ROOT, 'src/core/llmClient.js'), 'utf8').includes('中转站'), 'L26: 界面与报错文案不得残留中转站字样');
-      assert.ok(presetSys26.includes('oju') && presetSys26.includes('同人图鉴'), 'L26: 10人幕后人设必须知晓选角功能与合作作者 oju 整理的同人图鉴');
+      assert.ok(presetSys26.includes('oju') && presetSys26.includes('同人图鉴'), 'L26: 全员幕后人设必须知晓选角功能与合作作者 oju 整理的同人图鉴');
       assert.ok(!uiSrc26.includes('我们不可能全都看过'), 'L26: 选角介绍文案不得使用“我们”');
 
       // L27 实测：三对话框提示词去暗发/休眠同步/两层黑板/微信式闲聊规范/自动巡检轻量化
-      assert.ok(presetSys26.includes('纯口语对话体') && presetSys26.includes('30~120 字') && presetSys26.includes('禁止小说式旁白'), 'L27: 人设提示词必须包含微信式纯口语闲聊格式与字数约束');
+      assert.ok(presetSys26.includes('微信熟人') && presetSys26.includes('15~60 字') && presetSys26.includes('禁止小说式旁白'), 'L27: 人设提示词必须包含微信式短口语闲聊格式与字数约束');
       assert.ok(presetSys26.includes('严禁假装看过别的部门的文件全文'), 'L27: 共享交接黑板必须带防跨部门文件串台约束');
       const autoDiagSys27 = P26.buildPersonaSystemBlock({ dept: 'diag', cardKey: 'card_alpha.png', cardName: '测试卡A', isAuto: true });
       assert.ok(autoDiagSys27.includes('自动巡检值班人设') && !autoDiagSys27.includes('纯口语对话体') && !autoDiagSys27.includes('工坊交接黑板'), 'L27: 质检后台自动巡检必须走极简人设头，不注闲聊规则与黑板');
@@ -2874,7 +2872,7 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(spMeta27.badge && spMeta27.badge.includes('苏砚') && spMeta27.badge.includes('策划'), 'L27: buildSpeakerMeta 必须返回带人名与部门的 badge 字段');
       assert.ok(presetSys26.includes('21 世纪现代') && presetSys26.includes('严禁 AI 八股') && presetSys26.includes('规则自知不自报'), 'L27: 人设提示词必须包含21世纪现代白话、去八股与活人收尾规范');
       const perSrc27 = fs.readFileSync(path.join(ROOT, 'src/core/personas.js'), 'utf8');
-      assert.ok(!perSrc27.includes('换身皮囊') && !perSrc27.includes('宿命感') && !perSrc27.includes('温存细节'), 'L27: 10人人设文案不得残留古风或戏腔词汇');
+      assert.ok(!perSrc27.includes('换身皮囊') && !perSrc27.includes('宿命感') && !perSrc27.includes('温存细节'), 'L27: 全员人设文案不得残留古风或戏腔词汇');
 
       // L28 实测：v1.5.1 跨刷新撤回回查 IndexedDB、双处 speaker 持久化、质检撤回返回值校验、统筹非激活预设撤销、三对话框移动端单次点按发送
       const storageSrc28 = fs.readFileSync(path.join(ROOT, 'src/core/storage.js'), 'utf8');
@@ -2961,14 +2959,14 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(customSplit34.prefix[1].content.includes('<summary>') && !customSplit34.prefix[1].content.includes('{{roll') && !customSplit34.prefix[1].content.includes('{{random'), 'L34: 自定义预设必须跨条目解析 {@setvar}/{@getvar} 及 {{roll}}/{{random}}');
 
 
-      // L35 实测：v1.6.0 全量待办回归（10人精修+跨卡30条黑板+工具人切换埋点+质检极速工位+1M记忆放宽+统筹专属10工具二次确认）
-      // L35.1 10 人人设精修校验
+      // L35 实测：v1.6.0 全量待办回归（全员精修+跨卡30条黑板+工具人切换埋点+质检极速工位+1M记忆放宽+统筹专属10工具二次确认）
+      // L35.1 全员人设精修校验
       const allPersonas = [
         ...probeApi.MKW_Personas.ROSTER.preset,
         ...probeApi.MKW_Personas.ROSTER.chat,
         ...probeApi.MKW_Personas.ROSTER.diag,
       ];
-      assert.equal(allPersonas.length, 10, 'L35.1: 必须保留完整 10 人群像');
+      assert.equal(allPersonas.length, 10, 'L35.1: 必须保留完整 全员群像');
       for (const pObj of allPersonas) {
         assert.ok(Array.isArray(pObj.samples) && pObj.samples.length === 3, `L35.1: ${pObj.name} 必须具备 3 句原声口语范例`);
         assert.ok(typeof pObj.desk === 'string' && pObj.desk.length >= 12, `L35.1: ${pObj.name} 必须具备工位与作息细节`);
@@ -3391,7 +3389,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   assert.ok(psUi.includes('async function hydrateGitPluginAsset') && psUi.includes('manifest.json') && psUi.includes('待拉源码'), 'L44: 应支持 Git 插件同源按需拉取 manifest.json 与入口 JS 源码');
   assert.ok(psUi.includes('const unhydratedGit = preCheckedHosts.filter'), 'L44: 发送前应自动补拉已勾选但尚未拉取源码的 Git 插件');
   assert.ok(teJs.includes('manifest.json') && teJs.includes('codeSnippet'), 'L44: toolEngine 的 inspect_regex_scripts 应支持拉取 Git 插件 manifest 与源码片段');
-  assert.ok(/EXT_VERSION = '1\.(?:6\.9|[7-9]\.\d+)'/.test(cJs), 'L44: 版本号应不低于 1.6.9');
+  assert.ok(/EXT_VERSION = '(?:1\.(?:6\.9|[7-9]\.\d+)|[2-9]\.\d+\.\d+)'/.test(cJs), 'L44: 版本号应不低于 1.6.9');
 }
 
 
@@ -3409,7 +3407,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   assert.ok(adJs.includes('function normalizeVariablePatchInput') && adJs.includes('function detectProseClaimsEdit'), 'L45: 质检应支持多风格变量补丁归一与口头改动防静默检测');
   assert.ok(aduiJs.includes('mkw-ad-complete-json') && aduiJs.includes('补出补丁'), 'L45: 质检界面应在模型未吐 JSON 时提供一键补出补丁按钮');
   assert.ok(paJs.includes('preset_operations') && pvJs.includes('worldbook_operations'), 'L45: 统筹/策划/选角应兼容下划线字段别名');
-  assert.ok(/EXT_VERSION = '1\.(?:7\.\d+|[8-9]\.\d+)'/.test(cJs), 'L45: 版本号应不低于 1.7.0');
+  assert.ok(/EXT_VERSION = '(?:1\.(?:7\.\d+|[8-9]\.\d+)|[2-9]\.\d+\.\d+)'/.test(cJs), 'L45: 版本号应不低于 1.7.0');
 
   // 运行时实测：在独立沙盒中真实执行 safeParseJsonLoose / parseDiagJson / parseOperationsFromReply
   const sandbox = {};
@@ -3478,7 +3476,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   const aduiJs = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiagUi.js'), 'utf8');
   const cJs = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8');
 
-  assert.ok(/EXT_VERSION = '1\.(?:7\.[1-9]|[8-9]\.\d+)'/.test(cJs), 'L46: 版本号应不低于 1.7.1');
+  assert.ok(/EXT_VERSION = '(?:1\.(?:7\.[1-9]|[8-9]\.\d+)|[2-9]\.\d+\.\d+)'/.test(cJs), 'L46: 版本号应不低于 1.7.1');
   assert.ok(cJs.includes("activeLlmPresetId: '__builtin_jb__'"), 'L46: 首次安装默认配置应显式启用脚本内置破限 __builtin_jb__');
   assert.ok(perJs.includes('规则自知不自报') && perJs.includes('仅凌晨 0~5 点算熬夜'), 'L46: 人设规范应包含去工单腔与时段校准');
   assert.ok(adJs.includes('_isPureChat = true') && aduiJs.includes("dr._isPureChat && !mf.needed && !vf.needed"), 'L46: 质检纯闲聊时应隐藏工单状态条');
@@ -3499,10 +3497,10 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 }
 
 
-// L47: v1.7.2 质检纯闲聊轻装分流（0影响自动诊断/诊本楼/改数）+ 10人全员性格速写与错别字纠正 + 口语12小时时间戳
+// L47: v1.7.2 质检纯闲聊轻装分流（0影响自动诊断/诊本楼/改数）+ 全员全员性格速写与错别字纠正 + 口语12小时时间戳
 {
   const cJs = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8');
-  assert.ok(/EXT_VERSION = '1\.(?:7\.[2-9]|[8-9]\.\d+)'/.test(cJs), 'L47: 版本号应 >= 1.7.2');
+  assert.ok(/EXT_VERSION = '(?:1\.(?:7\.[2-9]|[8-9]\.\d+)|[2-9]\.\d+\.\d+)'/.test(cJs), 'L47: 版本号应 >= 1.7.2');
 
   // 1) 自动诊断、诊本楼、变量/排雷指令 100% 不进闲聊分流；纯闲聊进轻装分流
   const fn = probeApi.MKW_AutoDiag.isCasualDiagPrompt;
@@ -3514,7 +3512,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   assert.equal(fn('那薇姐平时对你们怎么样', false), true, 'L47-RT6: 问同事日常应进入轻装闲聊分流');
   assert.equal(fn('那你有没有男朋友啊', false), true, 'L47-RT7: 闲聊择偶观应进入轻装闲聊分流');
 
-  // 2) 10人大名单必须含昵称、性格速写、程野为女性及“微不是薇”纠错铁律
+  // 2) 全员大名单必须含昵称、性格速写、程野为女性及“微不是薇”纠错铁律
   const fullP = probeApi.MKW_Personas.buildPersonaSystemBlock({ dept: 'diag', cardKey: 'c1', cardName: '卡1', liteMode: false });
   assert.ok(fullP.includes('沈知微（微姐，注意是“微”不是“薇”'), 'L47-RT8: 大名单应明确微姐字形防跟着写错字');
   assert.ok(fullP.includes('程野（阿野·豪爽直球大姐头，女）'), 'L47-RT9: 大名单应明确程野为女性防写成“他”');
@@ -3530,7 +3528,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 // L48: v1.7.3 个人跨角色卡闲聊记忆(400条/时间排序/去重/停用词召回) + 同组换班防全知 + 隐形熟络度与出勤印象(零UI零数字) + 去攻略边界与自然记忆感
 {
   const cJs = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8');
-  assert.ok(/EXT_VERSION = '1\.(?:7\.[3-9]|[8-9]\.\d+)'/.test(cJs), 'L48: 版本号应 >= 1.7.3');
+  assert.ok(/EXT_VERSION = '(?:1\.(?:7\.[3-9]|[8-9]\.\d+)|[2-9]\.\d+\.\d+)'/.test(cJs), 'L48: 版本号应 >= 1.7.3');
 
   const stJs = fs.readFileSync(path.join(ROOT, 'src/core/storage.js'), 'utf8');
   assert.ok(stJs.includes('MAX_PERSONA_MEM_MSGS = 600') && stJs.includes('function loadPersonaMemory') && stJs.includes('function appendPersonaMemory'), 'L48-1: storage.js 应提供 400 条上限的个人跨卡记忆读写');
@@ -3607,7 +3605,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 // L49: v1.7.4 520条跨卡记忆极限压力测试 + 真实天数硬锁防1天速通 + 允许攻略多人 + 玩家本人名捕获与{{user}}戏内外隔离
 {
   const cJs = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8');
-  assert.ok(/EXT_VERSION = '1\.(?:7\.[4-9]|[8-9]\.\d+)'/.test(cJs), 'L49: 版本号应 >= 1.7.4');
+  assert.ok(/EXT_VERSION = '(?:1\.(?:7\.[4-9]|[8-9]\.\d+)|[2-9]\.\d+\.\d+)'/.test(cJs), 'L49: 版本号应 >= 1.7.4');
 
   // 1) 玩家本人 vs 酒馆 {{user}} 戏内外隔离规则校验
   probeApi.MKW_Personas.setEnabled(true);
@@ -3779,18 +3777,18 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 
 
 
-// L50: v1.7.5 21世纪工坊实景与10人生活血肉 + 完整年月日口语时间头 + 未联网防瞎猜 + 三对话框按人隐藏他人私聊(含玩家私聊句)且保留诊断/工作卡
+// L50: v1.7.5 21世纪工坊实景与全员生活血肉 + 完整年月日口语时间头 + 未联网防瞎猜 + 三对话框按人隐藏他人私聊(含玩家私聊句)且保留诊断/工作卡
 {
   const cJs = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8');
-  assert.ok(/EXT_VERSION = '1\.(?:7\.[5-9]|[8-9]\.\d+)'/.test(cJs), 'L50: 版本号应 >= 1.7.5');
+  assert.ok(/EXT_VERSION = '(?:1\.(?:7\.[5-9]|[8-9]\.\d+)|[2-9]\.\d+\.\d+)'/.test(cJs), 'L50: 版本号应 >= 1.7.5');
 
-  // 1) 10 人全员含 style/life/love 生活档案，提示词含滨江老厂房实景与未联网防瞎猜护栏
+  // 1) 全员全员含 style/life/love 生活档案，提示词含滨江老厂房实景与未联网防瞎猜护栏
   const allP50 = [
     ...(probeApi.MKW_Personas.ROSTER.preset || []),
     ...(probeApi.MKW_Personas.ROSTER.chat || []),
     ...(probeApi.MKW_Personas.ROSTER.diag || []),
   ];
-  assert.equal(allP50.length, 10, 'L50-1: 全员应为10人');
+  assert.equal(allP50.length, 10, 'L50-1: 全员应为全员');
   for (const p of allP50) {
     assert.ok(p.style && p.life && p.love, `L50-2: ${p.name} 应补齐外在气质/日常爱好/亲密态度字段`);
   }
@@ -3861,7 +3859,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 // L51: v1.7.6 统筹开启只读工具时未勾选条目可直接列目录+读完整正文(不再900字截断) + 解除提示词强迫勾选冲突 + 顶部提示条联动
 {
   const cJs = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8');
-  assert.ok(/EXT_VERSION = '1\.(?:7\.[6-9]|[8-9]\.\d+)'/.test(cJs), 'L51: 版本号应 >= 1.7.6');
+  assert.ok(/EXT_VERSION = '(?:1\.(?:7\.[6-9]|[8-9]\.\d+)|[2-9]\.\d+\.\d+)'/.test(cJs), 'L51: 版本号应 >= 1.7.6');
 
   const longBody = '【防全知规则正文开始】' + '严禁角色越界偷看玩家心理与后台设定。'.repeat(120) + '【防全知规则正文结尾_END_MARKER】';
   assert.ok(longBody.length > 2000, 'L51: 测试长正文应超过2000字');
@@ -3912,7 +3910,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 // L52: v1.7.7 统筹 patch 改前/改后对比渲染修复(op.patches多段/追加/插入) + 撤回后自动退回草稿箱支持再次应用 + 去除PRESET_CHANGED防闪屏 + 手动保存提醒
 {
   const cJs = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8');
-  assert.ok(/EXT_VERSION = '1\.(?:7\.[7-9]|[8-9]\.\d+)'/.test(cJs), 'L52: 版本号应 >= 1.7.7');
+  assert.ok(/EXT_VERSION = '(?:1\.(?:7\.[7-9]|[8-9]\.\d+)|[2-9]\.\d+\.\d+)'/.test(cJs), 'L52: 版本号应 >= 1.7.7');
 
   const pmSrc = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/presetManager.js'), 'utf8');
   assert.ok(!pmSrc.includes("eventSource?.emit?.(evType") && !pmSrc.includes('updateChatCompletionPreset?.()'), 'L52-1: syncNativeTavernPresetUi 不得再广播 PRESET_CHANGED 或调 updateChatCompletionPreset 导致酒馆闪屏');
@@ -3927,7 +3925,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 // L53: v1.7.8 统筹顶栏默认收起(仅常驻Token条+下拉按钮) + 勾选底部条目防跳顶(mkw_ps_top_drawer滚动记忆) + 已应用绿色草稿提示条一键关闭 + 三对话框隐藏他人私聊核验
 {
   const cJs = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8');
-  assert.ok(/EXT_VERSION = '1\.(?:7\.[8-9]|[8-9]\.\d+)'/.test(cJs), 'L53: 版本号应 >= 1.7.8');
+  assert.ok(/EXT_VERSION = '(?:1\.(?:7\.[8-9]|[8-9]\.\d+)|[2-9]\.\d+\.\d+)'/.test(cJs), 'L53: 版本号应 >= 1.7.8');
 
   const puSrc = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
   assert.ok(puSrc.includes('let topPanelOpen = false;'), 'L53-1: 统筹顶部控制抽屉默认应处于收起状态');
@@ -3944,9 +3942,9 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   assert.ok(drawer53 && toggle53, 'L53-5: 渲染后必须存在顶栏折叠按钮与抽屉容器');
   assert.ok(String(mount53.innerHTML || '').includes('id="mkw_ps_top_drawer" style="display:none;'), 'L53-6: 默认只展示常驻Token条，顶部抽屉初始应为 display:none');
   toggle53.click();
-  assert.ok(String(mount53.innerHTML || '').includes('id="mkw_ps_top_drawer" style="display:flex;'), 'L53-7: 点击「▾ 面板」后顶部抽屉应展开为 display:flex');
+  assert.ok(drawer53.style?.display === 'flex' || String(mount53.innerHTML || '').includes('id="mkw_ps_top_drawer" style="display:flex;'), 'L53-7: 点击「▾ 面板」后顶部抽屉应展开为 display:flex');
   mount53.querySelector('#mkw_ps_top_toggle').click();
-  assert.ok(String(mount53.innerHTML || '').includes('id="mkw_ps_top_drawer" style="display:none;'), 'L53-8: 点击「▴ 收起面板」后顶部抽屉应收起回 display:none');
+  assert.ok(drawer53.style?.display === 'none' || String(mount53.innerHTML || '').includes('id="mkw_ps_top_drawer" style="display:none;'), 'L53-8: 点击「▴ 收起面板」后顶部抽屉应收起回 display:none');
 
   // 再次核验三个对话框均已接入 computeVisibleMessageFlags
   for (const rel of ['src/modules/diag_assistant/autoDiagUi.js', 'src/modules/preset_studio/presetStudioUi.js', 'src/modules/workbench/ui.js']) {
@@ -3956,35 +3954,35 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 }
 
 
-// L54: v1.7.9 真实时间3天轮换8小时排班(10人全表/无下拉剧透标签/不写死台词) + 换班首轮时间差微反应 + 纯闲聊跳过破限后缀 + 三对话框极小紧凑时间戳(YY-MM-DD-HH-mm)
+// L54: v1.7.9 真实时间3天轮换8小时排班(全员全表/无下拉剧透标签/不写死台词) + 换班首轮时间差微反应 + 纯闲聊跳过破限后缀 + 三对话框极小紧凑时间戳(YY-MM-DD-HH-mm)
 {
   const cJs = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8');
-  assert.ok(/EXT_VERSION = '1\.(?:7\.9|[8-9]\.\d+)'/.test(cJs), 'L54: 版本号应 >= 1.7.9');
+  assert.ok(/EXT_VERSION = '(?:1\.(?:7\.9|[8-9]\.\d+)|[2-9]\.\d+\.\d+)'/.test(cJs), 'L54: 版本号应 >= 1.7.9');
 
   // 1) 极小时间戳格式 YY-MM-DD-HH-mm
   const sampleTs = new Date(2026, 11, 12, 18, 1, 0).getTime();
   assert.equal(probeApi.MKW_Personas.formatCompactMsgTime(sampleTs), '26/12/12 18:01', 'L54-1: 极小时间戳必须输出斜杠 YY/MM/DD HH:mm 格式');
 
-  // 2) 3天一轮换排班表：同一天内完全确定，过3天后顺位轮换，策划4人含1名轮休
+  // 2) v1.9.24 按天顺位弹性排班表：策划4人做三休一，统筹/质检3人做二休一+夜班远程，同一天内24小时确定，次日顺位轮换
   const day0 = new Date(2026, 11, 12, 19, 0, 0).getTime();
   const day0Late = new Date(2026, 11, 12, 23, 30, 0).getTime();
-  const day3 = new Date(2026, 11, 15, 19, 0, 0).getTime();
+  const day1 = new Date(2026, 11, 13, 19, 0, 0).getTime();
   const s0a = probeApi.MKW_Personas.getShiftSchedule(day0);
   const s0b = probeApi.MKW_Personas.getShiftSchedule(day0Late);
-  const s3 = probeApi.MKW_Personas.getShiftSchedule(day3);
+  const s1 = probeApi.MKW_Personas.getShiftSchedule(day1);
   assert.deepEqual(s0a.depts, s0b.depts, 'L54-2: 同一天内24小时排班表必须完全一致，刷新不穿帮');
-  assert.notEqual(s0a.depts.preset.early, s3.depts.preset.early, 'L54-3: 相隔3天后统筹早班必须顺位轮换');
-  assert.notEqual(s0a.depts.chat.rest, s3.depts.chat.rest, 'L54-4: 相隔3天后策划轮休同事必须顺位轮换');
-  assert.ok(s0a.depts.chat.rest && s0a.depts.preset.early && s0a.depts.preset.evening && s0a.depts.preset.night, 'L54-5: 各部门早/晚/夜三班与策划轮休必须完整覆盖10人');
+  assert.notEqual(s0a.depts.preset.early, s1.depts.preset.early, 'L54-3: 次日统筹早班必须顺位轮换（做二休一）');
+  assert.notEqual(s0a.depts.chat.rest, s1.depts.chat.rest, 'L54-4: 次日策划轮休同事必须顺位轮换（做三休一）');
+  assert.ok(s0a.depts.chat.rest && s0a.depts.preset.rest && s0a.depts.diag.rest && s0a.depts.preset.nightRemote && s0a.depts.diag.nightRemote && !s0a.depts.chat.nightRemote, 'L54-5: 三部门每日均有1人轮休且仅策划通宵坐班、统筹/质检夜班远程');
 
-  // 3) 睡眠/补觉窗口与在岗同事准确识别
-  const nightWorkerId = s0a.depts.preset.night;
-  const earlyWorkerId = s0a.depts.preset.early;
+  // 3) 睡眠/补觉窗口与在岗同事准确识别（策划通宵夜班同事上午10:30补觉）
+  const nightWorkerId = s0a.depts.chat.night;
+  const earlyWorkerId = s0a.depts.chat.early;
   const morningRecover = new Date(2026, 11, 12, 10, 30, 0).getTime();
   const nightSt = probeApi.MKW_Personas.getPersonaShiftStatus(nightWorkerId, morningRecover);
-  assert.equal(nightSt.isOnDuty, false, 'L54-6: 夜班同事上午10:30应处于下班状态');
-  assert.equal(nightSt.isSleepWindow, true, 'L54-7: 夜班同事上午10:30应识别为补觉时段');
-  assert.equal(nightSt.onDutyColleague.id, earlyWorkerId, 'L54-8: 上午10:30在岗同事必须精准指向当班早班同事');
+  assert.equal(nightSt.isOnDuty, false, 'L54-6: 策划夜班同事上午10:30应处于下班状态');
+  assert.equal(nightSt.isSleepWindow, true, 'L54-7: 策划夜班同事上午10:30应识别为补觉时段');
+  assert.equal(nightSt.onDutyColleague.id, earlyWorkerId, 'L54-8: 上午10:30在岗同事必须精准指向上班早班同事');
 
   // 4) 换班首轮时间差微反应：10分钟前小橘改完预设 -> 切微姐首轮触发，第二轮微姐自己回复后自动不再触发，私聊不泄露
   probeApi.MKW_Personas.setEnabled(true);
@@ -3999,7 +3997,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
     ],
   });
   assert.ok(blkTurn1.includes('刚交接班（仅本轮首句触发，下轮自动撤下）') && blkTurn1.includes('林小橘') && blkTurn1.includes('约 10 分钟前'), 'L54-9: 10分钟内换班首轮必须注入弹性交接班提示');
-  assert.ok(blkTurn1.includes('沈知微(微姐)') && blkTurn1.includes('苏砚(苏编)') && blkTurn1.includes('林晚晴(晚晴)'), 'L54-10: 实时排班块必须含完整10人表以便玩家索要值班表');
+  assert.ok(blkTurn1.includes('沈知微(微姐)') && blkTurn1.includes('苏砚(苏编)') && blkTurn1.includes('林晚晴(晚晴)'), 'L54-10: 实时排班块必须含完整全员表以便玩家索要值班表');
 
   const blkTurn2 = probeApi.MKW_Personas.buildShiftRosterBlock({
     dept: 'preset',
@@ -4022,9 +4020,9 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   });
   assert.ok(blkPureChatPrev.includes('绝不提及或猜测上一班的私聊内容') && !blkPureChatPrev.includes('处理完手头的活'), 'L54-12: 上一轮是他人的私下闲聊时只给纯交接过渡且严禁窥探私聊内容');
 
-  // 5) v1.8.27 下拉框标注实时在岗状态(当班/下班/睡/休) + 纯闲聊跳过破限 + 三对话框接入极小时间戳
+  // 5) v1.8.27 下拉框标注实时在岗状态(上班/下班/睡/休) + 纯闲聊跳过破限 + 三对话框接入极小时间戳
   const swHtml = probeApi.MKW_Personas.renderSwitcherSelectHtml('preset', '', 'test_sw', '', day0);
-  assert.ok(swHtml.includes('(当班)'), 'L54-13: v1.8.27 人设下拉框必须标注当前(当班)同事');
+  assert.ok(swHtml.includes('(上班)'), 'L54-13: v1.8.27 人设下拉框必须标注当前(上班)同事');
 
   for (const rel of ['src/modules/preset_studio/presetStudioUi.js', 'src/modules/workbench/ui.js', 'src/modules/diag_assistant/autoDiagUi.js']) {
     const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -4222,7 +4220,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 
 
 
-// L59: v1.8.6 10人个人长期记忆三层抗衰减压缩(跨卡30+20=50轮/2次压缩防传话筒/先落盘后删/关键词唤醒/工作轻量注入/提示词防泄漏/双进度条/10人备份还原)
+// L59: v1.8.6 全员个人长期记忆三层抗衰减压缩(跨卡30+20=50轮/2次压缩防传话筒/先落盘后删/关键词唤醒/工作轻量注入/提示词防泄漏/双进度条/全员备份还原)
 {
   const baseCfg59 = probeApi.loadConfig();
   const prevFetch59 = sandbox.fetch;
@@ -4408,14 +4406,14 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
     assert.equal(rLocal.mode, 'local', 'L59-7c: 本地模式不得调用 AI');
     assert.equal((await probeApi.loadPersonaMemory('W1')).length, 10, 'L59-7d: 本地模式应精准保留最近 5 轮(10条)');
 
-    // 8) 10 人记忆备份导出/导入无损还原 + 运维页配置卡存在
+    // 8) 全员记忆备份导出/导入无损还原 + 运维页配置卡存在
     const bundle = await probeApi.exportAllPersonaMemoryBundle();
     assert.equal(Object.keys(bundle.personas).length, 10, 'L59-8a: 导出包必须完整包含全部 10 位同事');
     await probeApi.savePersonaLongMemory('W3', { coreProfile: { habits: [], insideJokes: [], promises: [], milestones: [] }, episodes: [], workHighlights: [] });
     const imp = await probeApi.importAllPersonaMemoryBundle(bundle);
     assert.equal(imp.ok && imp.count === 10, true, 'L59-8b: 导入备份必须成功恢复 10 位同事数据');
     assert.equal((await probeApi.loadPersonaLongMemory('W3')).episodes.length, 11, 'L59-8c: 恢复后 W3 的 11 张回忆卡必须完整还原');
-    assert.ok(modal.querySelector('#tr_persona_mem_card') && modal.querySelector('#tr_pmem_progress_body'), 'L59-8d: 运维页必须渲染 10 人个人长期记忆统一配置卡与只读进度一览');
+    assert.ok(modal.querySelector('#tr_persona_mem_card') && modal.querySelector('#tr_pmem_progress_body'), 'L59-8d: 运维页必须渲染 全员个人长期记忆统一配置卡与只读进度一览');
   } finally {
     sandbox.fetch = prevFetch59;
     probeApi.saveConfig(baseCfg59);
@@ -4423,7 +4421,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 }
 
 
-// L57: v1.8.27 严格3天轮班全自动当班切换（无开关）+ 30天最低攻略羁绊曲线 + 10人语言指纹 + 跨部门15分钟热接力
+// L57: v1.8.27 严格3天轮班全自动上班切换（无开关）+ 30天最低攻略羁绊曲线 + 全员语言指纹 + 跨部门15分钟热接力
 {
   probeApi.MKW_Personas.setEnabled(true);
   // 1) 连续 12 天（4 个完整的 3 天轮班周期）验证：每 3 天严格顺位轮换，同周期内 3 天排班一致
@@ -4435,15 +4433,15 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
     const tNight = tEarly - 8 * 3600000;   // 02:00 夜班
     const sc = probeApi.MKW_Personas.getShiftSchedule(tEarly);
     cycles.push({ d, cycleIdx: sc.cycleIdx, presetEarly: sc.depts.preset.early, chatRest: sc.depts.chat.rest, diagNight: sc.depts.diag.night });
-    // 同日三班自动切换当班人（无手动覆盖时 100% 等于当班人）
-    assert.equal(probeApi.MKW_Personas.getAssignedId('preset', '', tEarly), sc.depts.preset.early, `L57-1: 第${d}天早班统筹应自动切到早班当班人`);
-    assert.equal(probeApi.MKW_Personas.getAssignedId('preset', '', tEvening), sc.depts.preset.evening, `L57-2: 第${d}天晚班统筹应自动切到晚班当班人`);
-    assert.equal(probeApi.MKW_Personas.getAssignedId('chat', 'card_x', tEarly), sc.depts.chat.early, `L57-3: 第${d}天早班策划应自动切到早班当班人`);
-    assert.equal(probeApi.MKW_Personas.getAssignedId('diag', 'card_x', tEvening), sc.depts.diag.evening, `L57-4: 第${d}天晚班质检应自动切到晚班当班人`);
+    // 同日三班自动切换上班人（无手动覆盖时 100% 等于上班人）
+    assert.equal(probeApi.MKW_Personas.getAssignedId('preset', '', tEarly), sc.depts.preset.early, `L57-1: 第${d}天早班统筹应自动切到早班上班人`);
+    assert.equal(probeApi.MKW_Personas.getAssignedId('preset', '', tEvening), sc.depts.preset.evening, `L57-2: 第${d}天晚班统筹应自动切到晚班上班人`);
+    assert.equal(probeApi.MKW_Personas.getAssignedId('chat', 'card_x', tEarly), sc.depts.chat.early, `L57-3: 第${d}天早班策划应自动切到早班上班人`);
+    assert.equal(probeApi.MKW_Personas.getAssignedId('diag', 'card_x', tEvening), sc.depts.diag.evening, `L57-4: 第${d}天晚班质检应自动切到晚班上班人`);
     const scNight = probeApi.MKW_Personas.getShiftSchedule(tNight);
-    assert.equal(probeApi.MKW_Personas.getAssignedId('diag', 'card_x', tNight), scNight.depts.diag.night, `L57-5: 第${d}天夜班质检应自动切到夜班当班人`);
+    assert.equal(probeApi.MKW_Personas.getAssignedId('diag', 'card_x', tNight), scNight.depts.diag.night, `L57-5: 第${d}天夜班质检应自动切到夜班上班人`);
   }
-  // 校验每跨一个 cycleIdx（3天），三部门当班/轮休人严格发生轮换
+  // 校验每跨一个 cycleIdx（3天），三部门上班/轮休人严格发生轮换
   for (let i = 1; i < cycles.length; i++) {
     if (cycles[i].cycleIdx === cycles[i - 1].cycleIdx) {
       assert.equal(cycles[i].presetEarly, cycles[i - 1].presetEarly, 'L57-6: 同一3天周期内统筹早班保持稳定');
@@ -4455,7 +4453,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
     }
   }
 
-  // 2) 当班期内手动点选其他同事临时生效，切到下一个 8 小时班次后自动恢复当班同事
+  // 2) 上班期内手动点选其他同事临时生效，切到下一个 8 小时班次后自动恢复上班同事
   const slot1 = new Date(2027, 1, 10, 10, 0, 0).getTime(); // 早班
   const slot2 = new Date(2027, 1, 10, 18, 0, 0).getTime(); // 晚班
   const onDuty1 = probeApi.MKW_Personas.getOnDutyId('preset', slot1);
@@ -4463,11 +4461,11 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   probeApi.MKW_Personas.setActivePersona('preset', offDuty1, '', slot1);
   assert.equal(probeApi.MKW_Personas.getAssignedId('preset', '', slot1), offDuty1, 'L57-11: 同班次内手动选人必须生效');
   const onDuty2 = probeApi.MKW_Personas.getOnDutyId('preset', slot2);
-  assert.equal(probeApi.MKW_Personas.getAssignedId('preset', '', slot2), onDuty2, 'L57-12: 进入下一8小时班次后必须自动交接给新当班同事');
+  assert.equal(probeApi.MKW_Personas.getAssignedId('preset', '', slot2), onDuty2, 'L57-12: 进入下一8小时班次后必须自动交接给新上班同事');
 
   // 3) 30 天内置羁绊全阶段边界验收（挑选 0 天干净角色完整走一遍 0→1→2→7→16→25→29→30 天）
   const cleanPid = ['W3', 'W4', 'D3', 'P3', 'D1'].find((id) => probeApi.MKW_Personas.getBondState(id).activeDays === 0) || 'W4';
-  const bStart = new Date(2027, 2, 1, 14, 0, 0).getTime();
+  const bStart = Date.now() - 40 * 86400000;
   assert.equal(probeApi.MKW_Personas.getBondStage(cleanPid), 1, 'L57-13: 初始必须为阶段1');
   const advanceDays = (pid, fromDay, toDay) => {
     for (let d = fromDay; d < toDay; d++) {
@@ -4489,7 +4487,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   probeApi.MKW_Personas.recordPersonaInteraction(cleanPid, { isWork: true, ts: bStart + 31 * 86400000, userText: '帮我查下这楼变量，对了以后叫我阿星就行' });
   assert.equal(probeApi.MKW_Personas.getBondState(cleanPid).knownPlayerName, '阿星', 'L57-21: 工作轮次顺嘴告知现实称呼也应记住');
 
-  // 5) 10 人语言节奏指纹全部注入 + 跨部门 15 分钟热接力生效
+  // 5) 全员语言节奏指纹全部注入 + 跨部门 15 分钟热接力生效
   const sysBlk = probeApi.MKW_Personas.buildPersonaSystemBlock({ dept: 'preset', cardKey: '' });
   assert.ok(sysBlk.includes('语言节奏指纹'), 'L57-22: 完整人设块必须注入语言节奏指纹');
   probeApi.MKW_BackstageLedger.record({ dept: 'preset', actor: '林小橘', cardName: '测试卡', summary: '精简了母猪文风冲突条目', kind: 'preset' });
@@ -4497,4 +4495,4 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   assert.ok(relayBlk.includes('跨部门热接力') && relayBlk.includes('林小橘'), 'L57-23: 15分钟内跨部门操作应注入自然热接力提示');
 }
 
-console.log('电脑端沙盒全量自检通过: 30个模块 + 6栏2字导航(统筹→策划→质检→选角→图库→运维) + 10人幕后群像 + 独立预设工作台(AI/手工) + 菜单挂载 + 销毁清理全部正常!');
+console.log('电脑端沙盒全量自检通过: 30个模块 + 6栏2字导航(统筹→策划→质检→选角→图库→运维) + 全员幕后群像 + 独立预设工作台(AI/手工) + 菜单挂载 + 销毁清理全部正常!');

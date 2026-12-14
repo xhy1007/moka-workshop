@@ -166,11 +166,13 @@ function extractAtlasTraits(content) {
   return mask;
 }
 
-const SKIN_DOT_SUFFIX_RE = /·\s*(?:.*(?:服装|演出服|演唱会|泳装|泳衣|比基尼|礼服|晚礼服|皮肤|换装|常服|便服|校服|制服|水手服|女仆|兔女郎|旗袍|和服|浴衣|花嫁|婚纱|睡衣|巫女|修女|偶像|圣诞|万圣|新春|春节|新年|夏日|夏装|冬装|舞会|盛装|限定|异格|形态|版本|ver\.?|alter|swimsuit|bikini|dress|costume|skin|maid|bunny|bride|kimono|yukata))/i;
+const SKIN_VARIANT_KW_SRC = '(?:服装|演出服|演唱会|泳装|泳衣|比基尼|礼服|晚礼服|皮肤|换装|常服|便服|校服|制服|水手服|女仆|兔女郎|旗袍|和服|浴衣|花嫁|婚纱|睡衣|巫女|修女|偶像|圣诞|万圣|新春|春节|新年|夏日|夏装|冬装|舞会|盛装|限定|异格|形态|版本|ver\\.?|alter|swimsuit|bikini|dress|costume|skin|maid|bunny|bride|kimono|yukata)';
+const SKIN_DOT_SUFFIX_RE = new RegExp(`·\\s*(?:.*${SKIN_VARIANT_KW_SRC})`, 'i');
+const SKIN_DOT_PREFIX_RE = new RegExp(`(?:${SKIN_VARIANT_KW_SRC})[^·]*\\s*·`, 'i');
 
 function isSkinVariantItem(name, content = '', sec = []) {
   const n = String(name || '');
-  if (/[（(][^）)]+[）)]/.test(n) || SKIN_DOT_SUFFIX_RE.test(n)) return true;
+  if (/[（(][^）)]+[）)]/.test(n) || SKIN_DOT_SUFFIX_RE.test(n) || SKIN_DOT_PREFIX_RE.test(n)) return true;
   if (/alternate_costume/i.test(String(content || ''))) return true;
   if (Array.isArray(sec) && sec.some((x) => /服装|演出服|演唱会|泳装|礼服|皮肤|换装/.test(String(x || '')))) return true;
   return false;
@@ -614,17 +616,27 @@ async function importExternalKbFile(file) {
       const name = String(e.comment || e.name || '').trim();
       const keys = Array.isArray(e.key) ? e.key.map(String) : [];
       const content = String(e.content || '');
-      const ctag = extractCtagFromText(content) || extractCtagFromText(name);
-      const wtag = extractWtagFromText(content);
-      if (!name && keys.length === 0) continue;
-      const traits = extractAtlasTraits(content);
-      const isSkin = isSkinVariantItem(name, content, []) ? 1 : 0;
+      const ctag = String(e.ctag || e.tag || '').trim().toLowerCase()
+        || extractCtagFromText(content)
+        || extractCtagFromText(name);
+      const wtag = String(e.wtag || e.work || '').trim() || extractWtagFromText(content);
+      if (!name && keys.length === 0 && !ctag) continue;
+      const traits = (typeof e.traits === 'number' && Number.isFinite(e.traits) && e.traits !== 0)
+        ? e.traits
+        : extractAtlasTraits(content);
+      const vibe = (typeof e.vibe === 'number' && Number.isFinite(e.vibe) && e.vibe !== 0)
+        ? e.vibe
+        : extractAtlasVibe(content);
+      const isSkin = (e.isSkin === 0 || e.isSkin === 1 || typeof e.isSkin === 'boolean')
+        ? (e.isSkin ? 1 : 0)
+        : (isSkinVariantItem(name, content, []) ? 1 : 0);
       items.push({
-        name: name || keys[0],
+        name: name || keys[0] || ctag,
         ctag,
         wtag,
         keys: keys.slice(0, 6),
         traits,
+        vibe,
         isSkin,
         posts: 0,
         search: `${name} ${ctag} ${wtag} ${keys.slice(0, 6).join(' ')}`.toLowerCase(),
@@ -639,10 +651,13 @@ async function importExternalKbFile(file) {
       const keys = Array.isArray(e.keys) ? e.keys.map(String) : [];
       const content = String(e.content || '');
       if (!name && !ctag) continue;
-      const traits = (typeof e.traits === 'number' && Number.isFinite(e.traits))
+      const traits = (typeof e.traits === 'number' && Number.isFinite(e.traits) && e.traits !== 0)
         ? e.traits
         : extractAtlasTraits(content);
-      const isSkin = e.isSkin !== undefined
+      const vibe = (typeof e.vibe === 'number' && Number.isFinite(e.vibe) && e.vibe !== 0)
+        ? e.vibe
+        : extractAtlasVibe(content);
+      const isSkin = (e.isSkin === 0 || e.isSkin === 1 || typeof e.isSkin === 'boolean')
         ? (e.isSkin ? 1 : 0)
         : (isSkinVariantItem(name, content, []) ? 1 : 0);
       items.push({
@@ -651,6 +666,7 @@ async function importExternalKbFile(file) {
         wtag,
         keys: keys.slice(0, 6),
         traits,
+        vibe,
         isSkin,
         posts: Number.isFinite(Number(e.posts)) ? Number(e.posts) : 0,
         search: `${name} ${ctag} ${wtag} ${keys.slice(0, 6).join(' ')}`.toLowerCase(),
@@ -685,13 +701,14 @@ async function searchLocalKb(query, limit = 25) {
   const exactMatches = [];
   const partialMatches = [];
   const maxPartial = Math.max(limit * 6, 120);
+  let minPartialScore = Infinity;
+  let minPartialIdx = -1;
   const items = cachedLocalKb.items;
   const maxScan = Math.min(items.length, 250000);
   for (let i = 0; i < maxScan; i++) {
     const item = items[i];
     if (!item) continue;
     const isExact = item.ctag === rawQ || String(item.name || '').toLowerCase() === rawQ;
-    if (!isExact && partialMatches.length >= maxPartial) continue;
     let score = isExact ? 100 : 0;
     const searchStr = String(item.search || '');
     for (const t of tokens) {
@@ -701,7 +718,23 @@ async function searchLocalKb(query, limit = 25) {
       exactMatches.push({ score, item });
       if (exactMatches.length >= limit) break;
     } else if (score > 0) {
-      partialMatches.push({ score, item });
+      if (partialMatches.length < maxPartial) {
+        partialMatches.push({ score, item });
+        if (score < minPartialScore) {
+          minPartialScore = score;
+          minPartialIdx = partialMatches.length - 1;
+        }
+      } else if (score > minPartialScore && minPartialIdx >= 0) {
+        partialMatches[minPartialIdx] = { score, item };
+        minPartialScore = Infinity;
+        minPartialIdx = -1;
+        for (let k = 0; k < partialMatches.length; k++) {
+          if (partialMatches[k].score < minPartialScore) {
+            minPartialScore = partialMatches[k].score;
+            minPartialIdx = k;
+          }
+        }
+      }
     }
   }
   exactMatches.sort((a, b) => b.score - a.score);
@@ -831,7 +864,7 @@ async function searchLocalKbByTraits(reqMask, opts = {}) {
   const seenBase = new Set();
   for (let i = 0; i < matched.length && out.length < limit; i++) {
     const it = matched[i].item;
-    const baseName = String(it.name || '').replace(/[（(][^）)]+[）)]/g, '').replace(SKIN_DOT_SUFFIX_RE, '').trim();
+    const baseName = String(it.name || '').replace(/[（(][^）)]+[）)]/g, '').replace(SKIN_DOT_SUFFIX_RE, '').replace(SKIN_DOT_PREFIX_RE, '').trim();
     const baseKey = String(it.ctag || '').replace(/_\([^)]+\)$/, '') + '::' + baseName;
     if (seenBase.has(baseKey)) continue;
     seenBase.add(baseKey);
@@ -941,11 +974,16 @@ async function collectKnowledgeContext(cfg, opts = {}) {
       scoredWorkItems.push({ it, score });
     }
     scoredWorkItems.sort((a, b) => b.score - a.score);
-    for (const { it } of scoredWorkItems.slice(0, Math.min(18, limit))) {
+    let workAdded = 0;
+    const workCap = Math.min(18, limit);
+    for (const { it } of scoredWorkItems) {
+      if (workAdded >= workCap) break;
+      if (enforcePureHuman && NON_HUMAN_TAG_RE.test(`${it.ctag || ''} ${it.name || ''} ${(it.keys || []).join(' ')}`)) continue;
       const key = `${it.ctag || ''}::${it.name}`.toLowerCase();
       if (!seenKey.has(key)) {
         seenKey.add(key);
-        candidates.push({ name: it.name, ctag: it.ctag, wtag: it.wtag, keys: it.keys || [] });
+        candidates.push({ source: '外挂知识库(本地)', name: it.name, ctag: it.ctag, wtag: it.wtag, keys: it.keys || [] });
+        workAdded += 1;
       }
     }
   }
@@ -1154,6 +1192,7 @@ async function syncAtlasFromCloudManifest(manifestUrl = DEFAULT_ATLAS_MANIFEST_U
     : {};
 
   // 可选拉取 meta.json.gz（中文作品名）与 posts_stats.json.gz（Danbooru 热度）
+  let savedMetaSha = cachedLocalKb?.metaSha256 || '';
   let workNames = (cachedLocalKb && cachedLocalKb.workNames) ? { ...cachedLocalKb.workNames } : {};
   if (manifest?.meta?.file) {
     try {
@@ -1172,9 +1211,10 @@ async function syncAtlasFromCloudManifest(manifestUrl = DEFAULT_ATLAS_MANIFEST_U
             if (Array.isArray(arr) && arr[3]) nextW[wt] = String(arr[3]);
           }
           workNames = nextW;
+          savedMetaSha = metaSha;
         }
       }
-    } catch {}
+    } catch (err) { storageWarning('图鉴元数据待重试', err); }
   }
 
   let postsMap = null;
@@ -1237,7 +1277,7 @@ async function syncAtlasFromCloudManifest(manifestUrl = DEFAULT_ATLAS_MANIFEST_U
     name: `《同人图鉴》云端库 ${manifest.version || ''}`.trim(),
     version: String(manifest.version || ''),
     schemaVersion: KB_SCHEMA_VERSION,
-    metaSha256: String(manifest?.meta?.sha256 || ''),
+    metaSha256: savedMetaSha,
     updatedAt: String(manifest.updatedAt || new Date().toISOString()).slice(0, 10),
     manifestUrl: cleanUrl,
     workNames,

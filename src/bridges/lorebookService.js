@@ -69,6 +69,7 @@ function sanitizeBookName(name) {
 function getCurrentCharInfo() {
   const topWin = getTopWin();
   const ctx = getSTContext();
+  if (ctx?.groupId) return { name: '', char: null, boundBook: '' };
   const chars = Array.isArray(ctx?.characters) ? ctx.characters : [];
   let ch = null;
 
@@ -216,7 +217,7 @@ function extractEntryCardTag(entry) {
 
 function normalizeCardBaseName(name) {
   return String(name || '')
-    .replace(/[（(][^）)]*(?:版|重制|v?\d+(?:\.\d+)*)[^）)]*[）)]/gi, '')
+    .replace(/[（(][^（()）]{1,120}[）)]/g, (m) => (/(?:版|重制|v?\d+(?:\.\d+)*)/i.test(m) ? '' : m))
     .replace(/\s+v?\d+(?:\.\d+)*(?:[a-z_-]+)?$/i, '')
     .replace(/[_\-\s]+$/g, '')
     .trim()
@@ -373,12 +374,14 @@ function getActiveTaopiTargetBook() {
   return getDefaultTargetBookName('');
 }
 
+let taopiSyncGeneration = 0;
 let _taopiSyncInFlight = null;
 let _taopiLastSyncedCard = '';
 let _taopiLastSyncedAt = 0;
 let _taopiLastSyncStats = null;
 
 function invalidateGlobalTaopiSyncCache() {
+  taopiSyncGeneration++;
   _taopiLastSyncedCard = '';
   _taopiLastSyncedAt = 0;
   _taopiLastSyncStats = null;
@@ -386,24 +389,26 @@ function invalidateGlobalTaopiSyncCache() {
 
 async function syncGlobalTaopiBookActivation(force = false) {
   const { name: charName, char } = getCurrentCharInfo();
-  if (!char || !charName) return { exists: false, total: 0, active: 0, dormant: 0, changed: 0 };
+  if (!char || !charName) return { exists: false, total: 0, active: 0, cardActive: 0, dormant: 0, changed: 0 };
   const now = Date.now();
   if (!force && _taopiLastSyncStats && _taopiLastSyncedCard === charName && (now - _taopiLastSyncedAt) < 15000) {
     return _taopiLastSyncStats;
   }
-  if (_taopiSyncInFlight && _taopiSyncInFlight.charName === charName) {
-    return await _taopiSyncInFlight.promise;
-  }
+  const prior = _taopiSyncInFlight;
+  if (!force && prior?.charName === charName && prior.generation === taopiSyncGeneration) return prior.promise;
+  const generation = ++taopiSyncGeneration;
   const runPromise = (async () => {
+    if (prior) await prior.promise;
   try {
     const allBooks = await listWorldbookNames().catch(() => []);
     if (!allBooks.includes(GLOBAL_TAOPI_BOOK)) {
-      return { exists: false, total: 0, active: 0, dormant: 0, changed: 0 };
+      return { exists: false, total: 0, active: 0, cardActive: 0, dormant: 0, changed: 0 };
     }
     const data = await loadWorldbookData(GLOBAL_TAOPI_BOOK);
     const normRes = normalizeGlobalTaopiBookLayout(data);
     let total = 0;
     let active = 0;
+    let cardActive = 0;
     let dormant = 0;
     let changed = normRes.changed ? 1 : 0;
     for (const entry of Object.values(data.entries || {})) {
@@ -418,31 +423,36 @@ async function syncGlobalTaopiBookActivation(force = false) {
       if (!isAnyGlobalPrefixedEntry(entry)) continue;
       const owned = isEntryOwnedByCard(entry, charName);
       const wantDisable = !owned;
-      if (owned) active++;
-      else dormant++;
+      if (owned) {
+        active++;
+        cardActive++;
+      } else {
+        dormant++;
+      }
       if (Boolean(entry.disable) !== wantDisable) {
         entry.disable = wantDisable;
         changed++;
       }
     }
-    if (changed > 0) {
+    if (changed > 0 && generation === taopiSyncGeneration) {
       await saveWorldbookData(GLOBAL_TAOPI_BOOK, data, false);
       await refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], false).catch(() => {});
     }
-    const res = { exists: true, total, active, dormant, changed };
+    const res = { exists: true, total, active, cardActive, dormant, changed };
+    if (generation !== taopiSyncGeneration) return res;
     _taopiLastSyncedCard = charName;
     _taopiLastSyncedAt = Date.now();
     _taopiLastSyncStats = res;
     return res;
   } catch {
-    return { exists: false, total: 0, active: 0, dormant: 0, changed: 0 };
+    return { exists: false, total: 0, active: 0, cardActive: 0, dormant: 0, changed: 0 };
   } finally {
     if (_taopiSyncInFlight && _taopiSyncInFlight.promise === runPromise) {
       _taopiSyncInFlight = null;
     }
   }
   })();
-  _taopiSyncInFlight = { charName, promise: runPromise };
+  _taopiSyncInFlight = { charName, generation, promise: runPromise };
   return await runPromise;
 }
 
@@ -521,21 +531,24 @@ async function migrateLegacyGlobalTaopiBook(legacyBookName = '') {
   let skipped = 0;
   for (const srcEntry of Object.values(legacyData?.entries || {})) {
     if (!srcEntry || isTaopiSystemEntry(srcEntry)) continue;
-    const comment = String(srcEntry.comment || '未命名条目').trim();
-    if (existingComments.has(comment)) {
+    const rawComment = String(srcEntry.comment || '未命名条目').trim();
+    const isUser = isTaopiUserEntry(srcEntry);
+    const normalizedComment = isUser
+      ? (rawComment.replace(/^\[[^\]]+\]\s*/, '').trim() || 'user_主角')
+      : rawComment;
+    if (existingComments.has(normalizedComment)) {
       skipped++;
       continue;
     }
     maxUid += 1;
-    const isUser = isTaopiUserEntry(srcEntry);
     newData.entries[String(maxUid)] = {
       ...JSON.parse(JSON.stringify(srcEntry)),
       uid: maxUid,
-      comment: isUser ? (comment.replace(/^\[[^\]]+\]\s*/, '').trim() || 'user_主角') : comment,
+      comment: normalizedComment,
       position: Number.isFinite(Number(srcEntry.position)) ? Number(srcEntry.position) : 1,
       order: isUser ? 1999 : (Number.isFinite(Number(srcEntry.order)) ? Number(srcEntry.order) : 2000),
     };
-    existingComments.add(comment);
+    existingComments.add(normalizedComment);
     migrated++;
   }
   const normRes = normalizeGlobalTaopiBookLayout(newData);
@@ -714,6 +727,21 @@ function normalizeHelperEntry(e, idx) {
     : (Array.isArray(e?.keysecondary) ? e.keysecondary : []);
   const isConst = e?.strategy?.type === 'constant' || Boolean(e?.constant);
   const disable = typeof e?.enabled === 'boolean' ? !e.enabled : Boolean(e?.disable);
+  const posType = typeof e?.position?.type === 'string' ? e.position.type : '';
+  const normPos = Number.isFinite(Number(e?.position))
+    ? Number(e.position)
+    : (posType === 'before_character_definition' ? 0 : 1);
+  const helperMeta = (e && typeof e === 'object' && (e.strategy || (e.position && typeof e.position === 'object') || e.probability !== undefined || e.recursion || e.effect))
+    ? {
+        origPosNum: normPos,
+        strategyLogic: e?.strategy?.keys_secondary?.logic,
+        scanDepth: e?.strategy?.scan_depth,
+        position: e?.position && typeof e.position === 'object' ? { ...e.position } : null,
+        probability: e?.probability,
+        recursion: e?.recursion && typeof e.recursion === 'object' ? { ...e.recursion } : null,
+        effect: e?.effect && typeof e.effect === 'object' ? { ...e.effect } : null,
+      }
+    : (e?._helperMeta || null);
   return {
     uid,
     comment: String(e?.name || e?.comment || `条目_${uid}`),
@@ -724,10 +752,11 @@ function normalizeHelperEntry(e, idx) {
     selective: !isConst,
     disable,
     order: Number(e?.position?.order ?? e?.order ?? 100),
-    position: Number.isFinite(Number(e?.position)) ? Number(e.position) : 1,
+    position: normPos,
     displayIndex: (e?.displayIndex !== null && e?.displayIndex !== undefined && e?.displayIndex !== '' && Number.isFinite(Number(e.displayIndex)))
       ? Number(e.displayIndex)
       : idx,
+    ...(helperMeta ? { _helperMeta: helperMeta } : {}),
   };
 }
 
@@ -748,28 +777,83 @@ function sortEntriesInHostOrder(entriesObj) {
     });
 }
 
+function parseStrictFiniteNumber(v) {
+  if (v === null || v === undefined || typeof v === 'boolean') return null;
+  if (typeof v === 'string' && v.trim() === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+const NATIVE_POS_TO_HELPER_TYPE = {
+  0: 'before_character_definition',
+  1: 'after_character_definition',
+  2: 'before_author_note',
+  3: 'after_author_note',
+  4: 'at_depth',
+  5: 'before_example_messages',
+  6: 'after_example_messages',
+};
+const NATIVE_ROLE_TO_HELPER = { 0: 'system', 1: 'user', 2: 'assistant' };
+const NATIVE_LOGIC_TO_HELPER = { 0: 'and_any', 1: 'not_all', 2: 'not_any', 3: 'and_all' };
+
 function toHelperEntries(entriesMap) {
-  return sortEntriesInHostOrder(entriesMap).map((e) => ({
-    uid: Number(e.uid) || 0,
-    name: String(e.comment || ''),
-    enabled: !e.disable,
-    strategy: {
-      type: e.constant ? 'constant' : 'selective',
-      keys: Array.isArray(e.key) ? e.key : [],
-      keys_secondary: { logic: 'and_any', keys: Array.isArray(e.keysecondary) ? e.keysecondary : [] },
-      scan_depth: 'same_as_global',
-    },
-    position: {
-      type: Number(e.position) === 0 ? 'before_character_definition' : 'after_character_definition',
-      role: 'system',
-      depth: 4,
-      order: Number(e.order) || 100,
-    },
-    content: String(e.content || ''),
-    probability: 100,
-    recursion: { prevent_incoming: true, prevent_outgoing: true, delay_until: null },
-    effect: { sticky: null, cooldown: null, delay: null },
-  }));
+  return sortEntriesInHostOrder(entriesMap).map((e) => {
+    const meta = e?._helperMeta && typeof e._helperMeta === 'object' ? e._helperMeta : null;
+    const rawPos = parseStrictFiniteNumber(e.position);
+    const posUnchanged = Boolean(meta?.position?.type) && rawPos !== null && rawPos === Number(meta.origPosNum);
+    const posType = posUnchanged
+      ? meta.position.type
+      : (NATIVE_POS_TO_HELPER_TYPE[rawPos] || (rawPos === 0 ? 'before_character_definition' : 'after_character_definition'));
+    const nativeRole = typeof e.role === 'string' && e.role.trim()
+      ? e.role.trim()
+      : (NATIVE_ROLE_TO_HELPER[parseStrictFiniteNumber(e.role)] || 'system');
+    const nativeDepth = parseStrictFiniteNumber(e.depth);
+    const nativeOrder = parseStrictFiniteNumber(e.order);
+    const nativeProb = parseStrictFiniteNumber(e.probability);
+    const nativeScanDepth = parseStrictFiniteNumber(e.scanDepth);
+    const nativeLogic = NATIVE_LOGIC_TO_HELPER[parseStrictFiniteNumber(e.selectiveLogic)] || 'and_any';
+    const nativeSticky = parseStrictFiniteNumber(e.sticky);
+    const nativeCooldown = parseStrictFiniteNumber(e.cooldown);
+    const nativeDelay = parseStrictFiniteNumber(e.delay);
+    const posObj = {
+      ...(meta?.position && typeof meta.position === 'object' ? meta.position : {}),
+      type: posType,
+      role: meta?.position?.role ?? nativeRole,
+      depth: meta?.position?.depth ?? (nativeDepth !== null ? nativeDepth : 4),
+      order: nativeOrder !== null ? nativeOrder : 100,
+    };
+    const nativeRecursion = {
+      prevent_incoming: e.excludeRecursion !== undefined ? Boolean(e.excludeRecursion) : true,
+      prevent_outgoing: e.preventRecursion !== undefined ? Boolean(e.preventRecursion) : true,
+      delay_until: e.delayUntilRecursion === true || (typeof e.delayUntilRecursion === 'number' && e.delayUntilRecursion > 0)
+        ? e.delayUntilRecursion
+        : null,
+    };
+    const nativeEffect = {
+      sticky: nativeSticky !== null && nativeSticky > 0 ? nativeSticky : null,
+      cooldown: nativeCooldown !== null && nativeCooldown > 0 ? nativeCooldown : null,
+      delay: nativeDelay !== null && nativeDelay > 0 ? nativeDelay : null,
+    };
+    return {
+      uid: Number(e.uid) || 0,
+      name: String(e.comment || ''),
+      enabled: !e.disable,
+      strategy: {
+        type: e.constant ? 'constant' : 'selective',
+        keys: Array.isArray(e.key) ? e.key : [],
+        keys_secondary: {
+          logic: meta?.strategyLogic ?? nativeLogic,
+          keys: Array.isArray(e.keysecondary) ? e.keysecondary : [],
+        },
+        scan_depth: meta?.scanDepth ?? (nativeScanDepth !== null ? nativeScanDepth : 'same_as_global'),
+      },
+      position: posObj,
+      content: String(e.content || ''),
+      probability: meta?.probability !== undefined ? meta.probability : (nativeProb !== null ? nativeProb : 100),
+      recursion: meta?.recursion ? { ...meta.recursion } : nativeRecursion,
+      effect: meta?.effect ? { ...meta.effect } : nativeEffect,
+    };
+  });
 }
 
 function normalizeBookObject(raw) {
@@ -862,11 +946,11 @@ async function saveWorldbookData(bookName, dataObj, isCreateNew = false) {
       }
       await mod.saveWorldInfo(name, payload, true);
       if (typeof mod.updateWorldInfoList === 'function') {
-        try { await mod.updateWorldInfoList(); } catch {}
+        try { await mod.updateWorldInfoList(); } catch (err) { storageWarning('saveWorldbookData', err); }
       }
       return true;
     }
-  } catch {}
+  } catch (err) { storageWarning('saveWorldbookData', err); }
 
   // 2) 酒馆助手脚本模式（TT 安卓 / 标准酒馆最稳定，直接同步刷新世界书列表）
   const helperEntries = toHelperEntries(payload.entries);
@@ -889,11 +973,25 @@ async function saveWorldbookData(bookName, dataObj, isCreateNew = false) {
     return true;
   }
 
-  // 3) 标准酒馆 REST 接口兜底
+  // 3) 标准酒馆 REST 接口兜底（序列化写盘前剥离内部 _helperMeta）
+  const cleanRestPayload = payload && typeof payload === 'object'
+    ? {
+        ...payload,
+        entries: payload.entries && typeof payload.entries === 'object'
+          ? Object.fromEntries(
+              Object.entries(payload.entries).map(([k, v]) => {
+                if (!v || typeof v !== 'object') return [k, v];
+                const { _helperMeta, ...restEntry } = v;
+                return [k, restEntry];
+              }),
+            )
+          : {},
+      }
+    : payload;
   const res = await (getTopWin().fetch || fetch)('/api/worldinfo/edit', {
     method: 'POST',
     headers: getRequestHeaders(),
-    body: JSON.stringify({ name, data: payload }),
+    body: JSON.stringify({ name, data: cleanRestPayload }),
   });
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
@@ -915,12 +1013,12 @@ function buildStandardEntry(uid, op, stdRules = {}) {
   const defaultConst = stdRules.defaultLight === 'blue';
   const constant = forceGreen ? false : (op.constant !== undefined ? Boolean(op.constant) : defaultConst);
   const selective = forceGreen ? true : (op.selective !== undefined ? Boolean(op.selective) : !constant);
-  const position = Number.isFinite(Number(op.position))
-    ? Number(op.position)
-    : (Number.isFinite(Number(stdRules.defaultPosition)) ? Number(stdRules.defaultPosition) : 1);
-  const order = Number.isFinite(Number(op.order))
-    ? Number(op.order)
-    : (isUserEntry ? 1999 : (Number.isFinite(Number(stdRules.defaultOrder)) ? Number(stdRules.defaultOrder) : 100));
+  const opPos = parseStrictFiniteNumber(op.position);
+  const defPos = parseStrictFiniteNumber(stdRules.defaultPosition);
+  const position = opPos !== null ? opPos : (defPos !== null ? defPos : 1);
+  const opOrd = parseStrictFiniteNumber(op.order);
+  const defOrd = parseStrictFiniteNumber(stdRules.defaultOrder);
+  const order = opOrd !== null ? opOrd : (isUserEntry ? 1999 : (defOrd !== null ? defOrd : 100));
 
   return {
     uid,
@@ -973,7 +1071,7 @@ function buildInitialTaopiWorldbookData() {
     ...buildStandardEntry(0, {
       comment: '元信息_同人套皮资料库',
       key: ['__trtp_meta_do_not_enable__'],
-      content: '本世界书由「同人套皮」扩展自动创建，此条目默认禁用。',
+      content: '本世界书由「幕后工坊」扩展自动创建，此条目默认禁用。',
     }, { enforceGreenLight: false }),
     disable: true,
   };
@@ -1043,7 +1141,7 @@ async function ensureWorldbookExists(bookName, isTaopi = false) {
   return { name: clean, created: true, isTaopi: useTaopiTemplate };
 }
 
-async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary = '') {
+async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary = '', jointTx = null) {
   if (!Array.isArray(selectedOps) || selectedOps.length === 0) {
     throw new Error('没有可应用的改动');
   }
@@ -1107,10 +1205,10 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
             content: typeof op.content === 'string' ? op.content : old.content,
             ...(op.constant !== undefined ? { constant: Boolean(op.constant) } : {}),
             ...(op.selective !== undefined ? { selective: Boolean(op.selective) } : (op.constant !== undefined ? { selective: !Boolean(op.constant) } : {})),
-            ...(Number.isFinite(Number(op.order)) ? { order: Number(op.order) } : {}),
-            ...(Number.isFinite(Number(op.position)) ? { position: Number(op.position) } : {}),
+            ...(parseStrictFiniteNumber(op.order) !== null ? { order: parseStrictFiniteNumber(op.order) } : {}),
+            ...(parseStrictFiniteNumber(op.position) !== null ? { position: parseStrictFiniteNumber(op.position) } : {}),
             ...(op.disable !== undefined ? { disable: Boolean(op.disable) } : {}),
-            ...(Number.isFinite(Number(op.displayIndex)) ? { displayIndex: Number(op.displayIndex) } : {}),
+            ...(parseStrictFiniteNumber(op.displayIndex) !== null ? { displayIndex: parseStrictFiniteNumber(op.displayIndex) } : {}),
           };
           stats.updated++;
         }
@@ -1126,7 +1224,7 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
               hit++;
             } else {
               const findPreview = String(p?.find || '').replace(/\s+/g, ' ').trim().slice(0, 28);
-              stats.patchMisses.push(`${bName}#${targetUid}: 未找到片段「${findPreview || '(空)'}」`);
+              stats.patchMisses.push(`${bName}#${targetUid}: ${resP.missReason || `未找到片段「${findPreview || '(空)'}」`}`);
             }
           }
           if (hit > 0) {
@@ -1191,8 +1289,13 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
   }
   await saveRollbackSnapshot(snapshot);
 
+  const tx = jointTx || { status: 'writing', startedAt: Date.now(), charName: getCurrentCharInfo()?.name || '' };
+  tx.snapshotId = snapshot.id;
+  tx.attemptedBooks = [];
   const touched = [];
   for (const [bName, st] of bookStates.entries()) {
+    tx.attemptedBooks.push(bName);
+    setPendingTx(tx);
     await saveWorldbookData(bName, st.data, !st.existed);
     if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
     touched.push(bName);
@@ -1202,6 +1305,7 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
     await autoEnableWorldbookInHost(newBook);
   }
 
+  if (!jointTx) clearPendingTx();
   return { snapId, snapshot, stats };
 }
 
@@ -1228,7 +1332,8 @@ async function rollbackSnapshot(snapshot) {
   if (snapshot.deltas && typeof snapshot.deltas === 'object') {
     for (const [bName, delta] of Object.entries(snapshot.deltas)) {
       if (!delta) continue;
-      const curData = await loadWorldbookData(bName);
+      const curData = await loadWorldbookData(bName, true);
+      const oldEntries = JSON.stringify(curData.entries || {});
       curData.entries = curData.entries && typeof curData.entries === 'object' ? curData.entries : {};
       for (const uid of (delta.createdUids || [])) {
         delete curData.entries[String(uid)];
@@ -1236,6 +1341,7 @@ async function rollbackSnapshot(snapshot) {
       for (const [uid, origEntry] of Object.entries(delta.modified || {})) {
         curData.entries[String(uid)] = JSON.parse(JSON.stringify(origEntry));
       }
+      if (JSON.stringify(curData.entries) === oldEntries) continue;
       await saveWorldbookData(bName, curData, false);
       if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
       restored.push(bName);
@@ -1421,13 +1527,24 @@ function normalizeForLooseMatch(str) {
   return { norm, mapIdx };
 }
 
-function findUniqueLooseSpan(normText, needle) {
-  const { norm: hNorm, mapIdx } = normalizeForLooseMatch(normText);
+function findUniqueLooseSpan(normText, needle, cachedNorm = null) {
+  const { norm: hNorm, mapIdx } = cachedNorm || normalizeForLooseMatch(normText);
   const { norm: nNorm } = normalizeForLooseMatch(needle);
   if (!nNorm || nNorm.length < 4) return null;
   const first = hNorm.indexOf(nNorm);
   if (first < 0) return null;
-  if (hNorm.indexOf(nNorm, first + 1) >= 0) return null; // 不唯一，拒绝误替换
+  const second = hNorm.indexOf(nNorm, first + 1);
+  if (second >= 0) {
+    let count = 2;
+    let pos = second + nNorm.length;
+    while (pos < hNorm.length) {
+      const next = hNorm.indexOf(nNorm, pos);
+      if (next < 0) break;
+      count++;
+      pos = next + nNorm.length;
+    }
+    return { ambiguous: true, count };
+  }
   const start = mapIdx[first];
   const lastNormIdx = first + nNorm.length - 1;
   const end = (mapIdx[lastNormIdx] ?? start) + 1;
@@ -1472,17 +1589,27 @@ function applySingleWorldbookPatch(origText, p) {
     repStr = repStr.replace(trailSepRe, '');
   }
 
-  // 第 1 级：严格字面匹配
-  if (text.includes(findStr)) {
+  // 第 1 级：严格字面唯一匹配
+  const firstIdx1 = text.indexOf(findStr);
+  if (firstIdx1 !== -1) {
+    if (text.lastIndexOf(findStr) !== firstIdx1) {
+      return { hit: false, text, missReason: `片段「${findStr.trim().slice(0, 36)}」在原文中出现多处，已拒绝静默替换首处` };
+    }
     return { hit: true, text: text.replace(findStr, () => repStr) };
   }
 
-  // 第 2 级：统一 \r\n -> \n 后精确匹配
+  // 第 2 级：统一 \r\n -> \n 后精确唯一匹配
   const normText = text.replace(/\r\n/g, '\n');
   const normFind = findStr.replace(/\r\n/g, '\n');
   const normRep = repStr.replace(/\r\n/g, '\n');
-  if (normFind && normText.includes(normFind)) {
-    return { hit: true, text: normText.replace(normFind, () => normRep) };
+  if (normFind) {
+    const firstIdx2 = normText.indexOf(normFind);
+    if (firstIdx2 !== -1) {
+      if (normText.lastIndexOf(normFind) !== firstIdx2) {
+        return { hit: false, text, missReason: `片段「${normFind.trim().slice(0, 36)}」在原文中出现多处，已拒绝静默替换首处` };
+      }
+      return { hit: true, text: normText.replace(normFind, () => normRep) };
+    }
   }
 
   // 第 3 级：忽略行尾多余空格与连续空白差异的唯一正则匹配
@@ -1491,18 +1618,32 @@ function applySingleWorldbookPatch(origText, p) {
     try {
       const escaped = trimmedFind
         .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-        .replace(/[ \t]*\n[ \t]*/g, '[ \t]*\r?\n[ \t]*')
-        .replace(/[ \t]{2,}/g, '[ \t]+');
+        .replace(/[ \t]*\n[ \t]*/g, '\n')
+        .replace(/[ \t]{2,}/g, '[ \\t]+')
+        .replace(/\n/g, '[ \\t]*\\r?\\n[ \\t]*');
       const matches = normText.match(new RegExp(escaped, 'g'));
       if (matches && matches.length === 1) {
         return { hit: true, text: normText.replace(new RegExp(escaped), () => normRep) };
       }
+      if (matches && matches.length > 1) {
+        return { hit: false, text, missReason: `片段「${trimmedFind.slice(0, 36)}」在原文中出现多处（${matches.length} 处），已拒绝静默替换首处` };
+      }
     } catch {}
   }
 
+  // 对 normText 做单次惰性归一化缓存，供后续各容错层级复用，避免大条目全级 Miss 时重复扫描
+  let cachedLooseNorm = null;
+  const getLooseNorm = () => {
+    if (!cachedLooseNorm) cachedLooseNorm = normalizeForLooseMatch(normText);
+    return cachedLooseNorm;
+  };
+
   // 第 4 级：全角/半角标点与空白归一化唯一匹配
-  const looseSpan = findUniqueLooseSpan(normText, trimmedFind);
+  const looseSpan = findUniqueLooseSpan(normText, trimmedFind, getLooseNorm());
   if (looseSpan) {
+    if (looseSpan.ambiguous) {
+      return { hit: false, text, missReason: `片段「${trimmedFind.slice(0, 36)}」在原文中出现多处（${looseSpan.count} 处），已拒绝静默替换首处` };
+    }
     return { hit: true, text: `${normText.slice(0, looseSpan.start)}${normRep}${normText.slice(looseSpan.end)}` };
   }
 
@@ -1543,26 +1684,26 @@ function applySingleWorldbookPatch(origText, p) {
         };
 
         // 7a) 前锚整行唯一命中 -> 插在该行末尾
-        const spBefore = findUniqueLooseSpan(normText, beforeAnchor);
-        if (spBefore) return { hit: true, text: insertAfterSpanLine(spBefore) };
+        const spBefore = findUniqueLooseSpan(normText, beforeAnchor, getLooseNorm());
+        if (spBefore && !spBefore.ambiguous) return { hit: true, text: insertAfterSpanLine(spBefore) };
 
         // 7b) 后锚整行唯一命中 -> 插在该行之前
-        const spAfter = findUniqueLooseSpan(normText, afterAnchor);
-        if (spAfter) return { hit: true, text: insertBeforeSpanLine(spAfter) };
+        const spAfter = findUniqueLooseSpan(normText, afterAnchor, getLooseNorm());
+        if (spAfter && !spAfter.ambiguous) return { hit: true, text: insertBeforeSpanLine(spAfter) };
 
         // 7c) 后锚字段标题前缀（如 "与{{user}}的关系:"）唯一命中 -> 插在该行之前
         const keyMatch = afterAnchor.match(/^([^:：\n]{3,24}[:：])/);
         if (keyMatch && keyMatch[1]) {
-          const spKey = findUniqueLooseSpan(normText, keyMatch[1]);
-          if (spKey) return { hit: true, text: insertBeforeSpanLine(spKey) };
+          const spKey = findUniqueLooseSpan(normText, keyMatch[1], getLooseNorm());
+          if (spKey && !spKey.ambiguous) return { hit: true, text: insertBeforeSpanLine(spKey) };
         }
 
         // 7d) 前锚部分片段（首/尾 16 字）唯一命中 -> 插在该行末尾
         if (beforeAnchor.length >= 16) {
-          const spPart1 = findUniqueLooseSpan(normText, beforeAnchor.slice(0, 16));
-          if (spPart1) return { hit: true, text: insertAfterSpanLine(spPart1) };
-          const spPart2 = findUniqueLooseSpan(normText, beforeAnchor.slice(-16));
-          if (spPart2) return { hit: true, text: insertAfterSpanLine(spPart2) };
+          const spPart1 = findUniqueLooseSpan(normText, beforeAnchor.slice(0, 16), getLooseNorm());
+          if (spPart1 && !spPart1.ambiguous) return { hit: true, text: insertAfterSpanLine(spPart1) };
+          const spPart2 = findUniqueLooseSpan(normText, beforeAnchor.slice(-16), getLooseNorm());
+          if (spPart2 && !spPart2.ambiguous) return { hit: true, text: insertAfterSpanLine(spPart2) };
         }
       }
     }
@@ -1571,9 +1712,9 @@ function applySingleWorldbookPatch(origText, p) {
   // 第 5 级：多行 find 首尾行唯一锚定（容忍中间某行 1~2 字抄写漂移）
   const findLines = trimmedFind.split('\n').map((l) => l.trim()).filter((l) => l.length >= 4);
   if (findLines.length >= 2) {
-    const firstSpan = findUniqueLooseSpan(normText, findLines[0]);
-    const lastSpan = findUniqueLooseSpan(normText, findLines[findLines.length - 1]);
-    if (firstSpan && lastSpan && lastSpan.end > firstSpan.start) {
+    const firstSpan = findUniqueLooseSpan(normText, findLines[0], getLooseNorm());
+    const lastSpan = findUniqueLooseSpan(normText, findLines[findLines.length - 1], getLooseNorm());
+    if (firstSpan && !firstSpan.ambiguous && lastSpan && !lastSpan.ambiguous && lastSpan.end > firstSpan.start) {
       const spanLen = lastSpan.end - firstSpan.start;
       if (spanLen >= trimmedFind.length * 0.45 && spanLen <= trimmedFind.length * 2.2) {
         return { hit: true, text: `${normText.slice(0, firstSpan.start)}${normRep}${normText.slice(lastSpan.end)}` };
@@ -1594,8 +1735,8 @@ function applySingleWorldbookPatch(origText, p) {
       candidates.push(trimmedFind.slice(0, 24));
     }
     for (const anchor of candidates) {
-      const sp = findUniqueLooseSpan(normText, anchor);
-      if (sp) {
+      const sp = findUniqueLooseSpan(normText, anchor, getLooseNorm());
+      if (sp && !sp.ambiguous) {
         // 若锚点靠近条目末尾（距末尾 260 字内），直接无损追加到条目末尾，防止插在半句话中间
         const tailDist = normText.length - sp.end;
         if (tailDist <= 260) {

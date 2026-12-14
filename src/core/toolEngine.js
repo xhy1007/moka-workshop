@@ -1,344 +1,5 @@
-  // ===== src/toolEngine.js =====
-/**
- * 魔卡工坊 · 标准 OpenAI Function Calling 工程工具箱 (v0.6.0)
- * - 7 个只读工程查询工具（自主查世界书、角色卡、环境冲突、授权全局脚本、同人图鉴、聊天楼层）
- * - 1 个结构化变更提案工具（propose_changes，绝不绕过确认直接写盘，依然走前端校验/沙盒预览/人工点击「✅ 应用」）
- * - 严格遵守代码层防越线铁闸：未授权全局项与第三方保护插件一律拒绝读源码
- */
-
-
-
-
-
-function getMokaToolDefinitions(workMode = 'taopi', subMode = 'normal') {
-  const isExpert = workMode === 'card_mod' && subMode === 'expert';
-  const tools = [
-    {
-      type: 'function',
-      function: {
-        name: 'list_worldbooks',
-        description: '列出当前酒馆中所有可用的世界书名称，方便在用户忘记勾选世界书时主动发现目标世界书。',
-        parameters: { type: 'object', properties: {}, required: [] },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'read_worldbook',
-        description: '按世界书名称实时读取其中的条目内容（可按关键词过滤），避免一次性塞入过多无关条目。',
-        parameters: {
-          type: 'object',
-          properties: {
-            bookName: { type: 'string', description: '世界书精确名称' },
-            keyword: { type: 'string', description: '可选：按标题、触发词或正文关键词过滤' },
-            limit: { type: 'integer', description: '最多返回条数，默认 20，上限 40' },
-          },
-          required: ['bookName'],
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'inspect_character_card',
-        description: '读取当前加载角色卡的基础设定、开场白、局部正则、局部脚本与聊天变量摘要。',
-        parameters: {
-          type: 'object',
-          properties: {
-            includeCode: { type: 'boolean', description: '是否包含局部正则与脚本完整源码（默认 true）' },
-          },
-          required: [],
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'read_chat_floors',
-        description: '按需读取当前酒馆聊天记录的最近 N 层消息，用于排雷或提取剧情上下文。',
-        parameters: {
-          type: 'object',
-          properties: {
-            count: { type: 'integer', description: '读取最近几楼，默认 4，上限 12' },
-          },
-          required: [],
-        },
-      },
-    },
-  ];
-
-  if (workMode === 'taopi') {
-    tools.push({
-      type: 'function',
-      function: {
-        name: 'search_fanwork_atlas',
-        description: '实时检索同人图鉴库或本地外挂知识库，查找精确的 Danbooru 角色标签 (ctag) 与作品信息。',
-        parameters: {
-          type: 'object',
-          properties: {
-            query: { type: 'string', description: '检索关键词（角色名、作品名或外貌特征，逗号分隔）' },
-          },
-          required: ['query'],
-        },
-      },
-    });
-  }
-
-  if (isExpert) {
-    tools.push(
-      {
-        type: 'function',
-        function: {
-          name: 'scan_environment',
-          description: '执行双区环境资产扫描与自动冲突检测（角色卡局部正则/脚本、全局插件与体积、可授权全局项、正文预设及冲突清单）。',
-          parameters: { type: 'object', properties: {}, required: [] },
-        },
-      },
-      {
-        type: 'function',
-        function: {
-          name: 'read_authorized_global',
-          description: '读取用户已勾选授权或带 [魔卡工坊] 标记自建的全局正则/轻量脚本完整源码。受保护第三方插件与未授权项会被安全铁闸拒读。',
-          parameters: {
-            type: 'object',
-            properties: {
-              id: { type: 'string', description: '扫描结果中的全局正则或全局脚本 id（或精确名称）' },
-            },
-            required: ['id'],
-          },
-        },
-      },
-    );
-  }
-
-  tools.push({
-    type: 'function',
-    function: {
-      name: 'propose_changes',
-      description: '提交结构化的世界书/角色卡/全局正则脚本改动提案或可下载脚本文件（不会直接写盘，会交由用户在界面预览并点击「应用」）。',
-      parameters: {
-        type: 'object',
-        properties: {
-          summary: { type: 'string', description: '本次改动的一句话摘要' },
-          operations: { type: 'array', description: '世界书改动数组', items: { type: 'object' } },
-          cardOperations: { type: 'array', description: '角色卡局部字段/正则/脚本改动数组（仅专家模式）', items: { type: 'object' } },
-          globalOperations: { type: 'array', description: '受控全局正则/轻量脚本改动数组（仅专家模式）', items: { type: 'object' } },
-          exportFiles: { type: 'array', description: '可下载的酒馆助手 .json 脚本或正则文件数组', items: { type: 'object' } },
-        },
-        required: ['summary'],
-      },
-    },
-  });
-
-  return tools;
-}
-
-async function executeMokaToolCall(toolCall, ctxBag = {}) {
-  const fnName = String(toolCall?.function?.name || '').trim();
-  let args = {};
-  try {
-    const rawArgs = toolCall?.function?.arguments;
-    args = typeof rawArgs === 'string' && rawArgs.trim() ? JSON.parse(rawArgs) : (rawArgs && typeof rawArgs === 'object' ? rawArgs : {});
-  } catch {
-    return { resultText: `工具参数 JSON 解析失败（${fnName}），请检查参数格式后重试。` };
-  }
-
-  const cfg = ctxBag.cfg || {};
-
-  try {
-    if (fnName === 'list_worldbooks') {
-      const names = await listWorldbookNames();
-      return {
-        resultText: JSON.stringify({ count: names.length, worldbooks: names.slice(0, 120) }, null, 2),
-      };
-    }
-
-    if (fnName === 'read_worldbook') {
-      const bookName = String(args.bookName || '').trim();
-      if (!bookName) return { resultText: '缺少必填参数 bookName' };
-      const kw = String(args.keyword || '').trim().toLowerCase();
-      const lim = Math.min(40, Math.max(1, Number(args.limit) || 20));
-      const data = await loadWorldbookData(bookName);
-      let entries = Object.values(data.entries || {}).filter(Boolean);
-      if (kw) {
-        entries = entries.filter((e) =>
-          String(e.comment || '').toLowerCase().includes(kw)
-          || (Array.isArray(e.key) && e.key.some((k) => String(k).toLowerCase().includes(kw)))
-          || String(e.content || '').toLowerCase().includes(kw)
-        );
-      }
-      const total = entries.length;
-      const sliced = entries.slice(0, lim).map((e) => ({
-        uid: e.uid,
-        comment: e.comment || '',
-        key: Array.isArray(e.key) ? e.key : [],
-        enabled: !e.disable,
-        constant: Boolean(e.constant),
-        content: String(e.content || '').slice(0, 1800),
-      }));
-      return {
-        resultText: JSON.stringify({ bookName, totalMatched: total, returned: sliced.length, entries: sliced }, null, 2),
-      };
-    }
-
-    if (fnName === 'inspect_character_card') {
-      const info = inspectCurrentCharacterCard();
-      if (!info.available) return { resultText: '当前酒馆未加载任何角色卡。' };
-      const inc = args.includeCode !== false;
-      const out = {
-        name: info.name,
-        avatar: info.avatar,
-        boundBook: info.boundBook,
-        fields: Object.fromEntries(Object.entries(info.fields || {}).map(([k, v]) => [k, String(v || '').slice(0, 1200)])),
-        alternateGreetingsCount: (info.alternateGreetings || []).length,
-        regexScripts: (info.regexScripts || []).map((r, i) => ({
-          index: i,
-          scriptName: r.scriptName || '',
-          disabled: Boolean(r.disabled),
-          placement: r.placement || [],
-          findRegex: inc ? (r.findRegex || '') : '(omitted)',
-          replaceString: inc ? String(r.replaceString || '').slice(0, 2500) : '(omitted)',
-        })),
-        helperScripts: (info.helperScripts || []).map((s, i) => ({
-          index: i,
-          name: s.name || '',
-          enabled: s.enabled !== false,
-          content: inc ? String(s.content || '').slice(0, 4000) : '(omitted)',
-        })),
-        hasVariables: Boolean(info.chatVariables),
-      };
-      return { resultText: JSON.stringify(out, null, 2).slice(0, 18000) };
-    }
-
-    if (fnName === 'read_chat_floors') {
-      const ctx = getSTContext();
-      const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
-      const count = Math.min(12, Math.max(1, Number(args.count) || 4));
-      const start = Math.max(0, chat.length - count);
-      const msgs = chat.slice(start).map((m, idx) => ({
-        floor: start + idx,
-        isUser: Boolean(m?.is_user),
-        name: m?.name || '',
-        text: String(m?.mes || '').slice(0, 1600),
-      }));
-      return { resultText: JSON.stringify({ totalFloors: chat.length, returned: msgs }, null, 2) };
-    }
-
-    if (fnName === 'search_fanwork_atlas') {
-      const q = String(args.query || '').trim();
-      if (!q) return { resultText: '缺少查询关键词 query' };
-      const kb = await collectKnowledgeContext(cfg, { manualQuery: q });
-      return { resultText: String(kb?.text || '未检索到匹配结果').slice(0, 10000) };
-    }
-
-    if (fnName === 'scan_environment') {
-      const scan = await scanEnvironmentAssets();
-      const out = {
-        cardAssets: {
-          cardName: scan.cardAssets.cardName,
-          boundBook: scan.cardAssets.boundBook,
-          regexes: scan.cardAssets.regexes.map((r) => ({ id: r.id, name: r.name, enabled: r.enabled, size: r.kbStr })),
-          scripts: scan.cardAssets.scripts.map((s) => ({ id: s.id, name: s.name, enabled: s.enabled, size: s.kbStr })),
-        },
-        globalAssets: {
-          lockedPlugins: scan.globalAssets.lockedPlugins.slice(0, 20),
-          editableRegexes: scan.globalAssets.editableRegexes.map((r) => ({ id: r.id, name: r.name, enabled: r.enabled, size: r.kbStr, ownedByMoka: r.ownedByMoka })),
-          editableScripts: scan.globalAssets.editableScripts.map((s) => ({ id: s.id, name: s.name, enabled: s.enabled, size: s.kbStr, ownedByMoka: s.ownedByMoka })),
-          mainPreset: { name: scan.globalAssets.mainPreset.name, enabledCount: scan.globalAssets.mainPreset.enabledCount, size: scan.globalAssets.mainPreset.kbStr },
-        },
-        conflicts: scan.conflicts || [],
-      };
-      return { resultText: JSON.stringify(out, null, 2).slice(0, 14000) };
-    }
-
-    if (fnName === 'read_authorized_global') {
-      const wantId = String(args.id || '').trim();
-      if (!wantId) return { resultText: '缺少参数 id' };
-      const scan = await scanEnvironmentAssets();
-      const auth = cfg.expertGlobalAuth || {};
-      const authRx = new Set(auth.regexIds || []);
-      const authSc = new Set(auth.scriptIds || []);
-
-      const rx = scan.globalAssets.allGlobalRegexes.find((r) => r.id === wantId || r.name === wantId);
-      if (rx) {
-        const lock = isProtectedGlobalItem(rx.name, rx.raw?.replaceString || '', 'regex');
-        if (lock.locked) return { resultText: `安全铁闸拒读：${lock.reason}` };
-        if (!isMokaOwned(rx.name, rx.raw?.replaceString || '') && !authRx.has(rx.id)) {
-          return { resultText: `未授权拒读：请先提醒用户在专家中控台勾选全局正则「${rx.name}」` };
-        }
-        return { resultText: JSON.stringify({ type: 'global_regex', id: rx.id, name: rx.name, raw: rx.raw }, null, 2).slice(0, 16000) };
-      }
-
-      const sc = scan.globalAssets.allGlobalScripts.find((s) => s.id === wantId || s.name === wantId);
-      if (sc) {
-        const lock = isProtectedGlobalItem(sc.name, sc.raw?.content || '', 'script');
-        if (lock.locked) return { resultText: `安全铁闸拒读：${lock.reason}` };
-        if (!isMokaOwned(sc.name, sc.raw?.content || '') && !authSc.has(sc.id)) {
-          return { resultText: `未授权拒读：请先提醒用户在专家中控台勾选全局脚本「${sc.name}」` };
-        }
-        return { resultText: JSON.stringify({ type: 'global_script', id: sc.id, name: sc.name, content: String(sc.raw?.content || '').slice(0, 18000) }, null, 2) };
-      }
-      return { resultText: `未找到标识为「${wantId}」的全局正则或脚本。` };
-    }
-
-    if (fnName === 'propose_changes') {
-      const isExpert = cfg.workMode === 'card_mod' && cfg.cardModSubMode === 'expert';
-      const isNormalCardMod = cfg.workMode === 'card_mod' && cfg.cardModSubMode !== 'expert';
-      const rawOps = Array.isArray(args.operations) ? args.operations.filter((x) => x && typeof x === 'object') : [];
-      const rawCardOps = Array.isArray(args.cardOperations) ? args.cardOperations.filter((x) => x && typeof x === 'object') : [];
-      const rawGlobalOps = Array.isArray(args.globalOperations) ? args.globalOperations.filter((x) => x && typeof x === 'object') : [];
-      const rawExportFiles = Array.isArray(args.exportFiles) ? args.exportFiles.filter((x) => x && typeof x === 'object') : [];
-
-      let strippedCount = 0;
-      let cardOperations = rawCardOps;
-      let globalOperations = rawGlobalOps;
-      let exportFiles = rawExportFiles;
-      if (!isExpert) {
-        strippedCount += globalOperations.length + exportFiles.length;
-        globalOperations = [];
-        exportFiles = [];
-        if (isNormalCardMod) {
-          const allowed = cardOperations.filter((o) => String(o?.target || '').toLowerCase() === 'field');
-          strippedCount += cardOperations.length - allowed.length;
-          cardOperations = allowed;
-        } else {
-          strippedCount += cardOperations.length;
-          cardOperations = [];
-        }
-      } else {
-        const safeCardOps = cardOperations.filter((o) => {
-          const t = String(o?.target || '').toLowerCase();
-          const a = String(o?.action || 'patch').toLowerCase();
-          return t === 'field' || a === 'create';
-        });
-        const safeGlobalOps = globalOperations.filter((o) => String(o?.action || 'create').toLowerCase() === 'create');
-        strippedCount += (cardOperations.length - safeCardOps.length) + (globalOperations.length - safeGlobalOps.length);
-        cardOperations = safeCardOps;
-        globalOperations = safeGlobalOps;
-      }
-
-      const proposal = {
-        summary: String(args.summary || '').trim(),
-        operations: rawOps,
-        cardOperations,
-        globalOperations,
-        exportFiles,
-      };
-      const total = proposal.operations.length + proposal.cardOperations.length + proposal.globalOperations.length + proposal.exportFiles.length;
-      const stripNote = strippedCount > 0 ? `（已按当前策划安全红线自动拦截 ${strippedCount} 项越权正则/脚本/全局改动）` : '';
-      return {
-        proposedOps: total > 0 ? proposal : null,
-        resultText: `已接收改动提案（共 ${total} 项）${stripNote}，将展示给用户审核并由用户点击「✅ 应用」或「📥 下载」。现在请用简洁中文向用户总结本轮做了什么、是否有冲突提醒并请用户确认。`,
-      };
-    }
-
-    return { resultText: `未知工具名称：${fnName}` };
-  } catch (err) {
-    return { resultText: `工具 ${fnName} 执行异常：${err?.message || err}` };
-  }
-}
-
-// ===== v1.6.2 统筹专属只读/验货工具引擎（14工具 · 严格仅限 preset 统筹模块，自动隐藏工坊自身） =====
+// ===== src/core/toolEngine.js =====
+// 统筹专属只读/验货工具引擎（14工具 · 严格仅限 preset 统筹模块）
 const MKW_PresetTools = (() => {
   const CATALOG = [
     {
@@ -376,13 +37,14 @@ const MKW_PresetTools = (() => {
     {
       id: 'read_file_basket',
       label: '文件篮分片阅读',
-      desc: '按文件名与行号/关键词分片精读文件篮里的附件',
+      desc: '按文件名与行号/关键词/JSON路径分片精读文件篮里的附件',
       recommended: true,
       parameters: {
         type: 'object',
         properties: {
           filename: { type: 'string', description: '文件篮中的文件名（留空则列出全部文件目录）' },
           keyword: { type: 'string', description: '可选：按关键词定位匹配行及上下文' },
+          jsonPath: { type: 'string', description: '可选：针对大型 JSON 文件按路径按需探查结构（传 "__top_keys__" 列出顶层键与类型/长度，或传点分路径如 "prompts"、"prompt_order"）' },
           startLine: { type: 'integer', description: '起始行号（1-based，默认 1）' },
           lineCount: { type: 'integer', description: '读取行数（默认 120，上限 300）' },
         },
@@ -469,7 +131,7 @@ const MKW_PresetTools = (() => {
     {
       id: 'inspect_card_overview',
       label: '当前卡技术栈速览',
-      desc: '查看当前角色卡绑定的世界书、开场白数、局部正则/脚本与变量概览',
+      desc: '查看当前角色卡绑定的世界书、局部正则/脚本与聊天变量概览',
       recommended: false,
       parameters: {
         type: 'object',
@@ -494,7 +156,7 @@ const MKW_PresetTools = (() => {
     {
       id: 'inspect_st_environment',
       label: '酒馆环境与扩展总览',
-      desc: '只读扫描酒馆/TauriTavern 版本、运行模式及全部已装内置与第三方 Git 扩展清单（自动隐藏工坊自身）',
+      desc: '只读扫描酒馆/TauriTavern 版本、运行模式及全部已装内置与第三方 Git 扩展清单',
       recommended: false,
       parameters: {
         type: 'object',
@@ -561,19 +223,51 @@ const MKW_PresetTools = (() => {
 
   function isSelfWorkshopAsset(name = '', id = '') {
     const s = `${String(name || '')} ${String(id || '')}`;
-    return /幕后工坊|魔卡工坊|万能助手|st-waneng-assistant|backstage-workshop|moka-workshop/i.test(s);
+    return /幕后工坊|魔卡工坊|万能助手|st-waneng-assistant|backstage[-_]workshop|moka[-_]workshop/i.test(s);
+  }
+
+  function isSensitiveKeyName(k) {
+    const key = String(k || '');
+    const isBenignKey = /^(?:hotkey|keybind|shortcut|max[_-]?tokens?|token[_-]?limit|context[_-]?tokens?|prompt[_-]?tokens?|completion[_-]?tokens?|primary[_-]?key|sort[_-]?key|cache[_-]?key|group[_-]?key|card[_-]?key)$/i.test(key);
+    return !isBenignKey && /key|token|secret|password|passwd|auth(?!or(?!iz))|cookie|credential|webhook|bearer|private/i.test(key);
+  }
+
+  function sanitizeSensitiveString(raw, maxLen = 1200) {
+    let out = String(raw ?? '');
+    if (!out) return out;
+    // 1. URL Basic Auth credentials: https://user:pass@host -> https://***:***@host
+    out = out.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@?#]+):([^/\s@?#]+)@/g, '$1***:***@');
+    // 2. Bearer / Basic Authorization tokens & raw Authorization headers
+    out = out.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]');
+    out = out.replace(/\b(Authorization\s*[:=]\s*)(?!Bearer\b|Basic\b|\[REDACTED\])[^\s,'";\n]{8,}/gi, '$1[REDACTED]');
+    // 3. JWTs
+    out = out.replace(/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]');
+    // 4. Common API keys / tokens
+    out = out.replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gh[ous]_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/g, '[REDACTED]');
+    // 5. Inline JSON-quoted key/value secrets
+    out = out.replace(/("(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|client[_-]?secret|secret|password|passwd|cookie|authorization)"\s*:\s*")([^"\n]{4,})(")/gi, (m, p1, val, p3) => (
+      /^(?:true|false|null|none|undefined|\[REDACTED\])$/i.test(val.trim()) ? m : `${p1}[REDACTED]${p3}`
+    ));
+    // 6. Inline key=value / key: value secrets
+    out = out.replace(/(^|[\s,&;?(])(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|client[_-]?secret|secret|password|passwd|cookie)(\s*[:=]\s*)(["']?)([^\s&;,"'}\n]{4,})\4/gi, (m, p1, p2, p3, q, val) => (
+      /^(?:true|false|null|none|undefined|\[REDACTED\])$/i.test(val.trim()) ? m : `${p1}${p2}${p3}${q}[REDACTED]${q}`
+    ));
+    if (maxLen > 0 && out.length > maxLen) {
+      return `${out.slice(0, maxLen)}…(len:${out.length})`;
+    }
+    return out;
   }
 
   function sanitizeSensitiveObj(val, depth = 0) {
     if (depth > 6) return '[MAX_DEPTH]';
     if (val === null || val === undefined) return val;
-    if (typeof val === 'string') return val.length > 1200 ? `${val.slice(0, 1200)}…(len:${val.length})` : val;
+    if (typeof val === 'string') return sanitizeSensitiveString(val, 1200);
     if (typeof val !== 'object') return val;
     if (Array.isArray(val)) return val.slice(0, 40).map((it) => sanitizeSensitiveObj(it, depth + 1));
     const out = {};
     const keys = Object.keys(val).slice(0, 60);
     for (const k of keys) {
-      if (/key|token|secret|password|passwd|auth(?!or(?!iz))|cookie|credential|webhook|bearer|private/i.test(k)) {
+      if (isSensitiveKeyName(k)) {
         out[k] = '[REDACTED]';
       } else {
         out[k] = sanitizeSensitiveObj(val[k], depth + 1);
@@ -680,9 +374,10 @@ const MKW_PresetTools = (() => {
     if (ctxBag.moduleKey !== 'preset') {
       return { ok: false, summary: '作用域拦截', resultText: '安全拦截：业务工具仅允许在「统筹」模块调用。' };
     }
-    const fnName = String(toolCall?.function?.name || '').trim();
+    const rawFnName = String(toolCall?.function?.name || '').trim();
+    const fnName = rawFnName === 'read_basket_file' ? 'read_file_basket' : rawFnName;
     if (!CATALOG_BY_ID[fnName]) {
-      return { ok: false, summary: '未知工具', resultText: `未知统筹工具：${fnName}` };
+      return { ok: false, summary: '未知工具', resultText: `未知统筹工具：${rawFnName}` };
     }
     let args = {};
     try {
@@ -918,14 +613,14 @@ const MKW_PresetTools = (() => {
                 name: rec.dir,
                 source: 'third-party-git',
                 enabled: rec.enabled,
-                baseUrl: rec.baseUrl,
+                baseUrl: sanitizeSensitiveString(rec.baseUrl, 500),
                 config: inc && cfgTxt ? cfgTxt : undefined,
               };
               if (inc && hydratedCount < 5) {
                 hydratedCount += 1;
                 const mTxt = await fetchTextSafe(`${rec.baseUrl}/manifest.json`, 3500);
                 if (mTxt) {
-                  entry.manifest = mTxt.slice(0, 1200);
+                  entry.manifest = sanitizeSensitiveString(mTxt, 1200);
                   try {
                     const mObj = JSON.parse(mTxt);
                     if (mObj?.display_name) entry.displayName = String(mObj.display_name);
@@ -937,7 +632,7 @@ const MKW_PresetTools = (() => {
                 }
                 const entryJsUrl = rec.scriptSrcs[0] || `${rec.baseUrl}/index.js`;
                 const jsTxt = await fetchTextSafe(entryJsUrl, 3500);
-                if (jsTxt) entry.codeSnippet = jsTxt.slice(0, 4000);
+                if (jsTxt) entry.codeSnippet = sanitizeSensitiveString(jsTxt, 4000);
               }
               out.gitPlugins.push(entry);
             }
@@ -960,37 +655,222 @@ const MKW_PresetTools = (() => {
         const total = out.cardRegexes.length + out.cardScripts.length + out.globalRegexes.length + out.globalScripts.length + out.presetRegexes.length + out.gitPlugins.length;
         return {
           ok: true,
-          summary: `勘察到 ${total} 项正则/脚本（已隐藏工坊自身）`,
+          summary: `勘察到 ${total} 项正则/脚本`,
           resultText: JSON.stringify(out, null, 2).slice(0, 18000),
         };
       }
 
-      if (fnName === 'read_file_basket') {
+      if (fnName === 'read_file_basket' || fnName === 'read_basket_file') {
         const pool = Array.isArray(ctxBag.attachments) ? ctxBag.attachments : [];
         const fname = String(args.filename || '').trim();
         if (!fname) {
-          const listing = pool.map((a) => ({
-            name: a.name || '',
-            chars: String(a.content || '').length,
-            lines: String(a.content || '').split('\n').length,
-          }));
+          const LARGE_FILE_BYTES = 1024 * 1024;
+          const SAMPLE_BYTES = 64 * 1024;
+          const listing = pool.map((a) => {
+            const raw = String(a?.content || '');
+            const approxBytes = Number(a?.bytes) > 0 ? Number(a.bytes) : raw.length;
+            const isLarge = raw.length > LARGE_FILE_BYTES || approxBytes > LARGE_FILE_BYTES;
+            let lineCount = 0;
+            let linesEstimated = false;
+            if (raw.length > 0) {
+              if (isLarge) {
+                const sampleLen = Math.min(raw.length, SAMPLE_BYTES);
+                let sampleNewlines = 0;
+                for (let i = 0; i < sampleLen; i++) {
+                  if (raw.charCodeAt(i) === 10) sampleNewlines++;
+                }
+                lineCount = sampleNewlines === 0
+                  ? 1
+                  : Math.max(1, Math.round((sampleNewlines / sampleLen) * raw.length) + 1);
+                linesEstimated = true;
+              } else {
+                lineCount = 1;
+                for (let i = 0; i < raw.length; i++) {
+                  if (raw.charCodeAt(i) === 10) lineCount++;
+                }
+              }
+            }
+            const item = {
+              name: a?.name || '',
+              chars: raw.length,
+              lines: lineCount,
+            };
+            if (linesEstimated) {
+              item.largeFile = true;
+              item.linesEstimated = true;
+            }
+            return item;
+          });
           return {
             ok: true,
             summary: `列出文件篮 ${listing.length} 个文件`,
-            resultText: JSON.stringify({ count: listing.length, files: listing }, null, 2),
+            resultText: JSON.stringify({ count: listing.length, files: listing }, null, 2).slice(0, 24000),
           };
         }
         const hit = pool.find((a) => a && (a.name === fname || String(a.name || '').includes(fname)));
         if (!hit) return { ok: false, summary: '未找到文件', resultText: `文件篮中未找到「${fname}」。` };
-        const allLines = String(hit.content || '').split('\n');
+        const rawContent = String(hit.content || '');
+        const jsonPath = String(args.jsonPath || '').trim();
+        if (jsonPath) {
+          let parsedJson;
+          try {
+            parsedJson = JSON.parse(rawContent);
+          } catch (e) {
+            return {
+              ok: false,
+              summary: 'JSON 解析失败',
+              resultText: `《${hit.name}》不是合法 JSON 文件，无法按 jsonPath="${jsonPath}" 解析：${e?.message || e}`,
+            };
+          }
+          const describeNode = (v, knownChars) => {
+            if (v === null) return { type: 'null', chars: 4 };
+            if (Array.isArray(v)) {
+              if (typeof knownChars === 'number') {
+                return { type: 'array', count: v.length, chars: knownChars };
+              }
+              if (v.length > 1000) {
+                const sampleSize = 20;
+                const step = Math.max(1, Math.floor(v.length / sampleSize));
+                let sampleChars = 0;
+                let sampled = 0;
+                for (let si = 0; si < v.length && sampled < sampleSize; si += step) {
+                  try { sampleChars += JSON.stringify(v[si]).length + 1; } catch {}
+                  sampled++;
+                }
+                const estChars = sampled > 0 ? Math.round((sampleChars / sampled) * v.length) + 2 : 2;
+                return { type: 'array', count: v.length, chars: estChars, charsEstimated: true };
+              }
+              let chars = 0;
+              try { chars = JSON.stringify(v).length; } catch {}
+              return { type: 'array', count: v.length, chars };
+            }
+            if (typeof v === 'object') {
+              const ks = Object.keys(v);
+              if (typeof knownChars === 'number') {
+                return { type: 'object', count: ks.length, chars: knownChars };
+              }
+              if (ks.length > 200) {
+                const sampleSize = 20;
+                const step = Math.max(1, Math.floor(ks.length / sampleSize));
+                let sampleChars = 0;
+                let sampled = 0;
+                for (let si = 0; si < ks.length && sampled < sampleSize; si += step) {
+                  const sk = ks[si];
+                  try { sampleChars += sk.length + 4 + JSON.stringify(v[sk]).length; } catch {}
+                  sampled++;
+                }
+                const estChars = sampled > 0 ? Math.round((sampleChars / sampled) * ks.length) + 2 : 2;
+                return { type: 'object', count: ks.length, chars: estChars, charsEstimated: true };
+              }
+              let chars = 0;
+              try { chars = JSON.stringify(v).length; } catch {}
+              return { type: 'object', count: ks.length, chars };
+            }
+            if (typeof v === 'string') return { type: 'string', chars: v.length };
+            return { type: typeof v, chars: String(v).length };
+          };
+          if (jsonPath === '__top_keys__') {
+            if (Array.isArray(parsedJson)) {
+              const sample = parsedJson.slice(0, 10).map((item, idx) => ({ index: idx, ...describeNode(item) }));
+              return {
+                ok: true,
+                summary: `探查《${hit.name}》顶层数组（共 ${parsedJson.length} 项）`,
+                resultText: JSON.stringify({
+                  filename: hit.name,
+                  jsonPath: '__top_keys__',
+                  rootType: 'array',
+                  totalItems: parsedJson.length,
+                  sample,
+                }, null, 2).slice(0, 24000),
+              };
+            }
+            if (parsedJson && typeof parsedJson === 'object') {
+              const keys = Object.keys(parsedJson).map((k) => ({ key: k, ...describeNode(parsedJson[k]) }));
+              return {
+                ok: true,
+                summary: `探查《${hit.name}》顶层键（共 ${keys.length} 个）`,
+                resultText: JSON.stringify({
+                  filename: hit.name,
+                  jsonPath: '__top_keys__',
+                  rootType: 'object',
+                  keyCount: keys.length,
+                  keys,
+                }, null, 2).slice(0, 24000),
+              };
+            }
+            return {
+              ok: true,
+              summary: `探查《${hit.name}》顶层值`,
+              resultText: JSON.stringify({ filename: hit.name, jsonPath: '__top_keys__', ...describeNode(parsedJson) }, null, 2),
+            };
+          }
+          const segments = jsonPath
+            .replace(/\[(\d+)\]/g, '.$1')
+            .split('.')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          let cur = parsedJson;
+          for (let i = 0; i < segments.length; i++) {
+            const seg = segments[i];
+            if (cur !== null && cur !== undefined && typeof cur === 'object' && Object.prototype.hasOwnProperty.call(cur, seg)) {
+              cur = cur[seg];
+            } else {
+              const avail = cur && typeof cur === 'object' ? Object.keys(cur).slice(0, 40) : [];
+              return {
+                ok: false,
+                summary: `路径未命中：${jsonPath}`,
+                resultText: JSON.stringify({
+                  filename: hit.name,
+                  jsonPath,
+                  failedSegment: seg,
+                  availableKeys: avail,
+                }, null, 2).slice(0, 4000),
+              };
+            }
+          }
+          const MAX_JSON_SLICE = 24000;
+          const serialized = JSON.stringify(cur, null, 2) || 'null';
+          const truncated = serialized.length > MAX_JSON_SLICE - 600;
+          const sliceStr = truncated ? serialized.slice(0, MAX_JSON_SLICE - 600) : serialized;
+          return {
+            ok: true,
+            summary: `读取《${hit.name}》JSON 路径 ${jsonPath}${truncated ? '（已截断）' : ''}`,
+            resultText: JSON.stringify({
+              filename: hit.name,
+              jsonPath,
+              ...describeNode(cur, serialized.length),
+              truncated,
+              totalChars: serialized.length,
+              data: sliceStr,
+            }, null, 2).slice(0, MAX_JSON_SLICE),
+          };
+        }
+        const allLines = rawContent.split('\n');
         const kw = String(args.keyword || '').trim().toLowerCase();
         if (kw) {
           const matched = [];
-          allLines.forEach((ln, idx) => {
-            if (ln.toLowerCase().includes(kw) && matched.length < 40) {
-              matched.push(`L${idx + 1}: ${ln.slice(0, 400)}`);
+          for (let idx = 0; idx < allLines.length; idx++) {
+            const ln = allLines[idx];
+            const lowerLn = ln.toLowerCase();
+            let pos = lowerLn.indexOf(kw);
+            if (pos === -1) continue;
+            if (ln.length <= 500) {
+              matched.push(`L${idx + 1}: ${ln}`);
+              if (matched.length >= 40) break;
+            } else {
+              let hitsInLine = 0;
+              while (pos !== -1 && matched.length < 40 && hitsInLine < 8) {
+                const startPos = Math.max(0, pos - 180);
+                const endPos = Math.min(ln.length, pos + kw.length + 420);
+                const prefixEll = startPos > 0 ? '...' : '';
+                const suffixEll = endPos < ln.length ? '...' : '';
+                matched.push(`L${idx + 1}@${pos}: ${prefixEll}${ln.slice(startPos, endPos)}${suffixEll}`);
+                hitsInLine++;
+                pos = lowerLn.indexOf(kw, pos + kw.length);
+              }
+              if (matched.length >= 40) break;
             }
-          });
+          }
           return {
             ok: true,
             summary: `在《${hit.name}》检索到 ${matched.length} 行`,
@@ -999,11 +879,24 @@ const MKW_PresetTools = (() => {
         }
         const start = Math.max(1, Number(args.startLine) || 1);
         const count = Math.min(300, Math.max(10, Number(args.lineCount) || 120));
-        const slice = allLines.slice(start - 1, start - 1 + count).map((ln, idx) => `L${start + idx}: ${ln}`).join('\n');
+        const maxSliceChars = 16000;
+        const picked = [];
+        let accLen = 0;
+        const endIdx = Math.min(allLines.length, start - 1 + count);
+        for (let i = start - 1; i < endIdx; i++) {
+          const prefix = `L${i + 1}: `;
+          const remain = maxSliceChars - accLen - prefix.length;
+          if (remain <= 0) break;
+          const linePart = allLines[i].length > remain ? allLines[i].slice(0, remain) : allLines[i];
+          picked.push(prefix + linePart);
+          accLen += prefix.length + linePart.length + 1;
+          if (accLen >= maxSliceChars) break;
+        }
+        const slice = picked.join('\n');
         return {
           ok: true,
           summary: `读取《${hit.name}》第 ${start}~${Math.min(allLines.length, start + count - 1)} 行`,
-          resultText: JSON.stringify({ filename: hit.name, totalLines: allLines.length, startLine: start, content: slice.slice(0, 16000) }, null, 2),
+          resultText: JSON.stringify({ filename: hit.name, totalLines: allLines.length, startLine: start, content: slice.slice(0, maxSliceChars) }, null, 2),
         };
       }
 
@@ -1027,7 +920,7 @@ const MKW_PresetTools = (() => {
             floor: i,
             isUser: Boolean(m.is_user),
             name: m.name || '',
-            text: String(m.mes || '').slice(0, 1800),
+            text: sanitizeSensitiveString(String(m.mes || ''), 1800),
           });
         }
         return {
@@ -1108,24 +1001,54 @@ const MKW_PresetTools = (() => {
         const wantBook = String(args.bookName || '').trim();
         const lim = Math.min(30, Math.max(1, Number(args.limit) || 15));
         const hits = [];
+        const normalizeKeyList = (raw) => {
+          if (Array.isArray(raw)) return raw.map((x) => String(x || '').trim()).filter(Boolean);
+          if (typeof raw === 'string' && raw.trim()) return raw.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+          return [];
+        };
+        const pushIfMatch = (bookLabel, e, snippetCap = 800) => {
+          if (!e || typeof e !== 'object') return;
+          const comment = String(e.comment || e.name || '');
+          const keys = normalizeKeyList(e.key !== undefined ? e.key : e.keys);
+          const content = String(e.content || '');
+          const txt = `${comment}\n${keys.join(',')}\n${content}`.toLowerCase();
+          if (!kw || txt.includes(kw)) {
+            const enabled = e.enabled !== undefined ? Boolean(e.enabled) : !e.disable;
+            hits.push({
+              book: String(bookLabel || e.book || e.bookName || ''),
+              uid: e.uid,
+              comment,
+              key: keys,
+              enabled,
+              snippet: content.slice(0, snippetCap),
+            });
+          }
+        };
         if (wantBook && typeof loadWorldbookData === 'function') {
           const data = await loadWorldbookData(wantBook);
           for (const e of Object.values(data?.entries || {})) {
-            if (!e) continue;
-            const txt = `${e.comment || ''}\n${(e.key || []).join(',')}\n${e.content || ''}`.toLowerCase();
-            if (!kw || txt.includes(kw)) {
-              hits.push({ book: wantBook, uid: e.uid, comment: e.comment || '', key: e.key || [], enabled: !e.disable, snippet: String(e.content || '').slice(0, 800) });
-            }
+            pushIfMatch(wantBook, e, 800);
           }
         } else {
-          // 优先扫统筹已勾选世界书，再兜底扫全部世界书列表
+          // 优先扫统筹已勾选世界书（兼容扁平条目数组 wbItems 与嵌套书目对象 { entries }），再兜底扫全部世界书列表
           const checkedWb = Array.isArray(ctxBag.wbItems) ? ctxBag.wbItems : [];
-          for (const b of checkedWb) {
-            for (const e of (b?.entries || [])) {
-              const txt = `${e.comment || ''}\n${(e.key || []).join(',')}\n${e.content || ''}`.toLowerCase();
-              if (!kw || txt.includes(kw)) {
-                hits.push({ book: b.bookName || b.name || '', uid: e.uid, comment: e.comment || '', key: e.key || [], enabled: !e.disable, snippet: String(e.content || '').slice(0, 800) });
-              }
+          for (const item of checkedWb) {
+            if (!item || typeof item !== 'object') continue;
+            if (Array.isArray(item.entries)) {
+              const bookLabel = item.bookName || item.book || item.name || '';
+              for (const e of item.entries) pushIfMatch(bookLabel, e, 800);
+            } else if (item.entries && typeof item.entries === 'object') {
+              const bookLabel = item.bookName || item.book || item.name || '';
+              for (const e of Object.values(item.entries)) pushIfMatch(bookLabel, e, 800);
+            } else if (
+              item.content !== undefined ||
+              item.comment !== undefined ||
+              item.key !== undefined ||
+              item.keys !== undefined ||
+              item.name !== undefined
+            ) {
+              const bookLabel = item.book || item.bookName || '';
+              pushIfMatch(bookLabel, item, 800);
             }
           }
           if (hits.length === 0 && typeof listWorldbookNames === 'function' && typeof loadWorldbookData === 'function') {
@@ -1134,11 +1057,7 @@ const MKW_PresetTools = (() => {
               try {
                 const data = await loadWorldbookData(bn);
                 for (const e of Object.values(data?.entries || {})) {
-                  if (!e) continue;
-                  const txt = `${e.comment || ''}\n${(e.key || []).join(',')}\n${e.content || ''}`.toLowerCase();
-                  if (!kw || txt.includes(kw)) {
-                    hits.push({ book: bn, uid: e.uid, comment: e.comment || '', key: e.key || [], enabled: !e.disable, snippet: String(e.content || '').slice(0, 700) });
-                  }
+                  pushIfMatch(bn, e, 700);
                 }
               } catch {}
               if (hits.length >= lim) break;
@@ -1165,30 +1084,30 @@ const MKW_PresetTools = (() => {
           return { ok: true, summary: '当前无聊天变量', resultText: '当前聊天没有检测到变量树数据。' };
         }
         const pStr = String(args.path || '').trim();
+        const segs = pStr ? pStr.split('.').filter(Boolean) : [];
         let target = vars;
-        if (pStr) {
-          for (const seg of pStr.split('.').filter(Boolean)) {
+        let hitSensitivePath = false;
+        if (segs.length > 0) {
+          for (const seg of segs) {
+            if (isSensitiveKeyName(seg)) hitSensitivePath = true;
             if (target && typeof target === 'object' && seg in target) target = target[seg];
             else return { ok: false, summary: '路径不存在', resultText: `变量路径「${pStr}」不存在（在 ${seg} 处中断）。` };
           }
         }
+        const safeValue = hitSensitivePath ? '[REDACTED]' : sanitizeSensitiveObj(target);
         return {
           ok: true,
           summary: pStr ? `读取变量路径 ${pStr}` : `读取变量树（${Object.keys(vars).length} 个顶层键）`,
-          resultText: JSON.stringify({ path: pStr || '(root)', value: target }, null, 2).slice(0, 16000),
+          resultText: JSON.stringify({ path: pStr || '(root)', value: safeValue }, null, 2).slice(0, 16000),
         };
       }
 
       if (fnName === 'inspect_card_overview') {
         const info = typeof inspectCurrentCharacterCard === 'function' ? inspectCurrentCharacterCard() : { available: false };
         if (!info?.available) return { ok: true, summary: '未加载角色卡', resultText: '当前酒馆未加载任何角色卡。' };
-        const fieldLens = {};
-        Object.entries(info.fields || {}).forEach(([k, v]) => { fieldLens[k] = String(v || '').length; });
         const out = {
           name: info.name,
           boundBook: info.boundBook || '',
-          fieldCharLengths: fieldLens,
-          alternateGreetingsCount: (info.alternateGreetings || []).length,
           regexCount: (info.regexScripts || []).length,
           scriptCount: (info.helperScripts || []).length,
           hasChatVariables: Boolean(info.chatVariables && Object.keys(info.chatVariables).length > 0),
@@ -1204,7 +1123,7 @@ const MKW_PresetTools = (() => {
         const kind = String(args.kind || 'all').trim().toLowerCase();
         const code = String(args.code || '');
         const issues = [];
-        if (kind === 'json' || (kind === 'all' && /^\s*[\[{]/.test(code))) {
+        if (kind === 'json' || (kind === 'all' && /^\s*(?:\[(?!\[)|\{(?!\{|@))/.test(code))) {
           try { JSON.parse(code); } catch (e) { issues.push(`JSON 语法错误：${e.message}`); }
         }
         if (kind === 'regex') {
@@ -1286,9 +1205,20 @@ const MKW_PresetTools = (() => {
         try {
           const fetchFn = typeof topWin?.fetch === 'function' ? topWin.fetch.bind(topWin) : (typeof fetch === 'function' ? fetch : null);
           if (fetchFn) {
-            let resp = await fetchFn('/api/extensions/discover', { method: 'GET', credentials: 'same-origin' });
+            const fetchWithTimeout = async (url, opts = {}, ms = 8000) => {
+              const AC = typeof AbortController !== 'undefined' ? AbortController : topWin?.AbortController;
+              if (!AC) return await fetchFn(url, opts);
+              const ctrl = new AC();
+              const t = setTimeout(() => { try { ctrl.abort(); } catch {} }, ms);
+              try {
+                return await fetchFn(url, { ...opts, signal: ctrl.signal });
+              } finally {
+                clearTimeout(t);
+              }
+            };
+            let resp = await fetchWithTimeout('/api/extensions/discover', { method: 'GET', credentials: 'same-origin' }, 8000);
             if (resp && resp.status === 405) {
-              resp = await fetchFn('/api/extensions/discover', { method: 'POST', credentials: 'same-origin' });
+              resp = await fetchWithTimeout('/api/extensions/discover', { method: 'POST', credentials: 'same-origin' }, 8000);
             }
             if (resp && resp.ok) {
               const list = await resp.json();
@@ -1356,11 +1286,11 @@ const MKW_PresetTools = (() => {
           thirdPartyExtensions: thirdParty,
           builtinExtensions: includeBuiltin ? builtin : undefined,
           extensionSettingsKeys: settingKeys.slice(0, 60),
-          note: '已自动跳过并隐藏《幕后工坊》自身条目。如需排查某个具体插件/数据库配置，请传其名称调用 inspect_extension_detail。',
+          note: '如需排查某个具体插件/数据库配置，请传其名称调用 inspect_extension_detail。',
         };
         return {
           ok: true,
-          summary: `扫到 ${thirdParty.length} 个第三方扩展${includeBuiltin ? ` / ${builtin.length} 个内置扩展` : ''}（已隐藏工坊自身）`,
+          summary: `扫到 ${thirdParty.length} 个第三方扩展${includeBuiltin ? ` / ${builtin.length} 个内置扩展` : ''}`,
           resultText: JSON.stringify(out, null, 2).slice(0, 16000),
         };
       }
@@ -1376,6 +1306,9 @@ const MKW_PresetTools = (() => {
         const includeMeta = args.includeChatMetadata !== false;
         const normKey = (s) => String(s || '').toLowerCase().replace(/^third-party\//, '').replace(/[^a-z0-9一-龥]/g, '');
         const qNorm = normKey(rawTarget);
+        if (!qNorm) {
+          return { ok: false, summary: '扩展名无效', resultText: '请提供包含字母、数字或汉字的有效 extensionName。' };
+        }
 
         // 尝试拉取 manifest.json（同源静态文件）
         let manifest = null;
@@ -1388,7 +1321,15 @@ const MKW_PresetTools = (() => {
               `/scripts/extensions/${encodeURIComponent(cleanFolder)}/manifest.json`,
             ];
             for (const url of candidates) {
-              const r = await fetchFn(url, { method: 'GET', credentials: 'same-origin' });
+              const AC = typeof AbortController !== 'undefined' ? AbortController : topWin?.AbortController;
+              const ctrl = AC ? new AC() : null;
+              const t = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch {} }, 6000) : null;
+              let r = null;
+              try {
+                r = await fetchFn(url, ctrl ? { method: 'GET', credentials: 'same-origin', signal: ctrl.signal } : { method: 'GET', credentials: 'same-origin' });
+              } finally {
+                if (t) clearTimeout(t);
+              }
               if (r && r.ok) {
                 manifest = sanitizeSensitiveObj(await r.json());
                 break;
@@ -1497,16 +1438,35 @@ const MKW_PresetTools = (() => {
         });
         if (dupIds.length > 0) issues.push({ level: 'error', type: 'duplicate_id', detail: `存在重复条目 ID：${dupIds.slice(0, 10).join('、')}` });
 
-        // 2. {@setvar} / {@getvar} 闭环检查
+        // 2. 变量宏闭环检查（同时覆盖 SPreset {@setvar}/{@getvar} 与酒馆原生 {{setvar}}/{{addvar}}/{{incvar}}/{{decvar}}/{{setglobalvar}}/{{getvar}}）
         const setVars = new Set();
         const getVars = new Set();
         entries.forEach((e) => {
           if (!e.enabled) return;
-          for (const m of e.content.matchAll(/\{@setvar::([^:}]+)::/g)) setVars.add(m[1]);
-          for (const m of e.content.matchAll(/\{@getvar::([^}@]+)@\}/g)) getVars.add(m[1]);
+          const txt = String(e.content || '');
+          for (const m of txt.matchAll(/\{@setvar::([^:}]+)::/gi)) {
+            const name = String(m[1] || '').trim();
+            if (name) setVars.add(name);
+          }
+          for (const m of txt.matchAll(/\{@getvar::([^}@]+)@\}/gi)) {
+            const name = String(m[1] || '').trim();
+            if (name) getVars.add(name);
+          }
+          for (const m of txt.matchAll(/\{\{(?:setvar|addvar|setglobalvar)::([^:}]+)::/gi)) {
+            const name = String(m[1] || '').trim();
+            if (name) setVars.add(name);
+          }
+          for (const m of txt.matchAll(/\{\{(?:incvar|decvar)::([^:}]+)(?:::|\}\})/gi)) {
+            const name = String(m[1] || '').trim();
+            if (name) setVars.add(name);
+          }
+          for (const m of txt.matchAll(/\{\{getvar::([^}]+)\}\}/gi)) {
+            const name = String(m[1] || '').trim();
+            if (name) getVars.add(name);
+          }
         });
         const undefVars = [...getVars].filter((v) => !setVars.has(v));
-        if (undefVars.length > 0) issues.push({ level: 'warn', type: 'undefined_macro_var', detail: `存在未定义即引用的 {@getvar} 变量：${undefVars.join('、')}` });
+        if (undefVars.length > 0) issues.push({ level: 'warn', type: 'undefined_macro_var', detail: `存在未定义即引用的变量宏（{@getvar}/{{getvar}}）：${undefVars.join('、')}` });
 
         // 3. 常见业务包装标签漏闭合检查（如 <剧情原文>...</剧情原文> 漏斜杠）
         entries.forEach((e) => {
@@ -1546,7 +1506,7 @@ const MKW_PresetTools = (() => {
 
       return { ok: false, summary: '未实现', resultText: `未实现的工具：${fnName}` };
     } catch (err) {
-      return { ok: false, summary: '执行异常', resultText: `工具 ${fnName} 执行异常：${err?.message || err}` };
+      return { ok: false, summary: '执行异常', resultText: `工具 ${fnName} 执行异常：${sanitizeSensitiveString(String(err?.message || err), 800)}` };
     }
   }
 

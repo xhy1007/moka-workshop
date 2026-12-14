@@ -1,0 +1,22 @@
+# 《幕后工坊》v1.6.0 升级任务清单
+
+- [/] 1. 审计现有源码（personas.js、backstageLedger.js、toolEngine.js、storage.js、llmClient.js、presetAi.js、presetStudioUi.js、diag_assistant/index.js、workbench/ui.js）
+- [ ] 2. 版本号统一升级 `1.5.8` → `1.6.0`（constants.js、scripts/build.mjs、index.js、tests/run-tests.mjs 等）
+- [ ] 3. 待办 A1：10 人人设精修（personas.js）— 保留完整 10 人互识大名单，压瘦负向禁令墙，补齐每人 3 句原声口语范例、工位/作息细节（联动 `[当前时间]`）及同事亲疏层次；新增质检半载人设渲染（`liteMode: true`，~480 字）
+- [ ] 4. 待办 A2：跨卡黑板扩容互通 + 工具人切换埋点（backstageLedger.js、workbench/ui.js、presetAi.js、diag_assistant/index.js）
+  - `LEDGER_KEY` 上限 25 → 30 条，单条摘要放宽至 180 字；按时间倒序注入最近 15 条（不再因当前卡满 5 条屏蔽外卡）；统筹修改主预设记入流水
+  - `ROOM_SNAP_KEY` 每房间 3 → 5 条（玩家 150 字 / 助手 220 字），向策划、质检同步开放最近 6 条跨卡/跨室足迹（附“只接茬不混写设定”防串台红线）
+  - 统一中英文部门键，清空某卡对话时只清该卡房间快照、不动跨卡流水
+  - 运维切换冷静工具人/幕后群像记录黑板，工具人代班干活照常记账（`actor: '冷静工具人'`），切回群像首轮自然接茬
+  - 不加一键擦黑板按钮
+- [ ] 5. 待办 A3：质检专属「⚡ 极速工位」开关（diag_assistant/index.js、storage.js、personas.js、backstageLedger.js）
+  - 放在质检顶栏人设下拉框旁（状态持久化），开启后用半载人设 + 半载黑板（5 条流水 + 2 条跨卡足迹），后台自动巡检仍维持极简头
+- [ ] 6. 待办 A4：自动记忆精简放宽（storage.js / memory compression in workbench/ui.js & diag_assistant/index.js & presetAi.js）
+  - 质检默认 `keepRounds` 3 → 8 轮；`local` 放宽至单条 220 字 / 总上限 6,000 字且按整行淘汰；`ai` 放宽至 1,200–2,500 字并保留相处梗、称呼习惯与情感约定
+- [ ] 7. 待办 B：统筹专属工具调用系统（toolEngine.js、llmClient.js、presetAi.js、presetStudioUi.js、storage.js）
+  - 严格作用域隔离：仅 `preset`（统筹）模块可用多轮业务工具；策划、质检、自动记忆、套皮严禁接入业务工具
+  - 统筹页面「注入工具」开关（默认关闭 + 红字风险提醒 + 2 次确认开启），接口不支持工具调用自动降级单轮
+  - 全部 10 个只读/验货工具完整实现 + 玩家自选（默认勾选推荐 6 件套：`search_presets`、`inspect_regex_scripts`、`read_file_basket`、`sample_chat_floors`、`test_regex_live`、`dry_run_preset_patch`；可选其余 4 个：`search_worldbook_entries`、`inspect_chat_variables`、`inspect_card_overview`、`validate_syntax_and_macros`）
+  - 最大调用轮数可配（含「不限制」），气泡实时展示当前调用工具状态且随时可点停止中止
+- [ ] 8. 新增 v1.6.0 专项回归测试用例（tests/run-tests.mjs），执行 `node scripts/build.mjs`、`node tests/run-tests.mjs`、ESLint 0 报错
+- [ ] 9. 打包 `幕后工坊1.6.0.json` 与 `backstage-workshop-1.6.0-project.zip` 到 output 目录，更新记忆，并通过 `google:show_file` 交付

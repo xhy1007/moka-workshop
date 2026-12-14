@@ -127,8 +127,12 @@ function extractChatFloors(ctxCfg) {
   const picked = [];
 
   if (ctxCfg.floorMode === 'range') {
-    const start = Math.max(0, Number(ctxCfg.rangeStart) || 0);
-    const end = Math.min(chat.length - 1, Math.max(start, Number(ctxCfg.rangeEnd) || start));
+    const hasStart = ctxCfg.rangeStart !== '' && ctxCfg.rangeStart !== null && ctxCfg.rangeStart !== undefined && Number.isFinite(Number(ctxCfg.rangeStart));
+    const hasEnd = ctxCfg.rangeEnd !== '' && ctxCfg.rangeEnd !== null && ctxCfg.rangeEnd !== undefined && Number.isFinite(Number(ctxCfg.rangeEnd));
+    const a = hasStart ? Number(ctxCfg.rangeStart) : 0;
+    const b = hasEnd ? Number(ctxCfg.rangeEnd) : a;
+    const start = Math.max(0, Math.min(a, b));
+    const end = Math.min(chat.length - 1, Math.max(0, Math.max(a, b)));
     for (let i = start; i <= end; i++) {
       if (skipZero && i === 0) continue;
       const m = chat[i];

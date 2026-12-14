@@ -38,30 +38,45 @@ const MKW_ExtensionBridge = (function () {
     return { key, kind: 'object', fields };
   }
 
-  function safeDeepClone(val, seen = new WeakMap()) {
+  function _manualClone(val, seen) {
     if (val === null || val === undefined || typeof val !== 'object') return val;
-    if (typeof structuredClone === 'function') {
-      try { return structuredClone(val); } catch {}
-    }
-    try { return JSON.parse(JSON.stringify(val)); } catch {}
     if (seen.has(val)) return seen.get(val);
+    const tag = Object.prototype.toString.call(val);
+    if (tag === '[object Date]' || tag === '[object RegExp]') {
+      const clone = tag === '[object Date]' ? new Date(val.getTime()) : new RegExp(val.source, val.flags);
+      if (tag === '[object RegExp]') clone.lastIndex = val.lastIndex;
+      seen.set(val, clone);
+      return clone;
+    }
     if (Array.isArray(val)) {
       const arr = [];
       seen.set(val, arr);
       for (let i = 0; i < val.length; i++) {
         const item = val[i];
-        arr[i] = typeof item === 'function' ? undefined : safeDeepClone(item, seen);
+        arr[i] = (typeof item === 'function' || typeof item === 'symbol')
+          ? undefined
+          : _manualClone(item, seen);
       }
       return arr;
     }
     const out = {};
     seen.set(val, out);
     for (const k of Object.keys(val)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (!Object.prototype.hasOwnProperty.call(val, k)) continue;
       const v = val[k];
       if (typeof v === 'function' || typeof v === 'symbol') continue;
-      out[k] = safeDeepClone(v, seen);
+      out[k] = _manualClone(v, seen);
     }
     return out;
+  }
+
+  function safeDeepClone(val) {
+    if (val === null || val === undefined || typeof val !== 'object') return val;
+    if (nativeStructuredClone) {
+      try { return nativeStructuredClone(val); } catch { /* 含函数时逐项克隆可保存的值 */ }
+    }
+    return _manualClone(val, new WeakMap());
   }
 
   function saveSnapshot(key, label = '插件配置改动前快照') {

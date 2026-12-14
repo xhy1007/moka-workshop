@@ -1,6 +1,6 @@
   // ===== src/albumService.js =====
 /**
- * 魔卡工坊 · 独立角色卡图库存储与图像引擎 (v0.4.3)
+ * 幕后工坊 · 独立角色卡图库存储与图像引擎
  * - 独立 IndexedDB（ST_Moka_Album_DB_v1），与配置/快照/元文件物理隔离
  * - 原图 Blob 单独存 photo_blobs 表，列表仅加载 ~30KB 缩略图，避免手机 WebView OOM
  * - 分级严格为 SFW / NSFW 两档（控制遮罩），标签完全由用户手动选择，不再自动生成英文标签
@@ -16,6 +16,7 @@ const DEFAULT_ALBUM_RATINGS = [
 ];
 
 const IMG_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif|jfif)$/i;
+const ALBUM_COVER_THUMB_PREFIX = 'cover:';
 
 const NON_CHAR_ENTRY_RE = /(系统|规则|设定|变量|状态|世界观|背景|目录|说明|元信息|模板|提示|序幕|事件|地点|势力|组织|物品|技能|日志|面板|样式|正则|脚本|指令|前言|摘要|总结|回忆|大纲|剧情|开场|格式|写作|文风|视角|禁忌|注意|世界书|索引|总览|概览|介绍|更新|版权|作者|声明|初始化|触发|指南|教程|备注|附注|杂项|通用|全局|主线|支线|地图|时间线|年表|阵营|种族|职业|装备|道具|货币|商店|任务|成就|好感|属性|数值|HUD|CSS|HTML|JS|JSON|UI|GUI|ACU|MVU|Prompt|System|Rule|Setting|World|Lore|Status|Var|Macro)/i;
 
@@ -45,52 +46,80 @@ const _albumMemCache = {
 function invalidateAlbumCache() {
   _albumMemCache.albumsLoaded = false;
   _albumMemCache.photosLoaded = false;
+  if (typeof _albumListSeq === 'number') _albumListSeq += 1;
+  if (typeof _albumPhotosSeq === 'number') _albumPhotosSeq += 1;
 }
 
 function closeSharedAlbumDB() {
-  try { _sharedAlbumDb?.close(); } catch {}
+  if (_sharedAlbumDb) {
+    _sharedAlbumDb.onclose = _sharedAlbumDb.onversionchange = null;
+    try { _sharedAlbumDb.close(); } catch (err) { storageWarning('关闭图库', err); }
+  }
   _sharedAlbumDb = null;
   _sharedAlbumDbPromise = null;
   invalidateAlbumCache();
 }
 
 function openAlbumDB() {
+  if (disposed) return Promise.reject(new Error('工坊已卸载'));
   if (_sharedAlbumDb) return Promise.resolve(_sharedAlbumDb);
   if (_sharedAlbumDbPromise) return _sharedAlbumDbPromise;
-  const topWin = getTopWin();
-  _sharedAlbumDbPromise = new Promise((resolve, reject) => {
-    const idb = topWin.indexedDB || window.indexedDB;
-    if (!idb) { _sharedAlbumDbPromise = null; return reject(new Error('当前环境不支持 IndexedDB')); }
-    const req = idb.open(ALBUM_DB_NAME, ALBUM_DB_VER);
-    req.onupgradeneeded = (ev) => {
-      const db = ev.target.result;
-      if (!db.objectStoreNames.contains('albums')) {
-        db.createObjectStore('albums', { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains('ratings')) {
-        db.createObjectStore('ratings', { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains('photos')) {
-        db.createObjectStore('photos', { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains('photo_blobs')) {
-        db.createObjectStore('photo_blobs', { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains('photo_thumbs')) {
-        db.createObjectStore('photo_thumbs', { keyPath: 'id' });
-      }
+  let failedSync = false;
+  let p;
+  p = new Promise((resolve, reject) => {
+    const fail = (err) => {
+      failedSync = true;
+      if (_sharedAlbumDbPromise === p) _sharedAlbumDbPromise = null;
+      reject(err);
     };
-    req.onsuccess = () => {
-      _sharedAlbumDb = req.result;
-      try {
-        _sharedAlbumDb.onclose = () => { _sharedAlbumDb = null; _sharedAlbumDbPromise = null; };
-        _sharedAlbumDb.onversionchange = () => { closeSharedAlbumDB(); };
-      } catch {}
-      resolve(_sharedAlbumDb);
-    };
-    req.onerror = () => { _sharedAlbumDbPromise = null; reject(req.error || new Error('打开图库数据库失败')); };
+    try {
+      const topWin = getTopWin();
+      const idb = topWin?.indexedDB || window.indexedDB;
+      if (!idb) return fail(new Error('当前环境不支持 IndexedDB'));
+      const req = idb.open(ALBUM_DB_NAME, ALBUM_DB_VER);
+      req.onupgradeneeded = (ev) => {
+        const db = ev.target.result;
+        if (!db.objectStoreNames.contains('albums')) {
+          db.createObjectStore('albums', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('ratings')) {
+          db.createObjectStore('ratings', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('photos')) {
+          db.createObjectStore('photos', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('photo_blobs')) {
+          db.createObjectStore('photo_blobs', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('photo_thumbs')) {
+          db.createObjectStore('photo_thumbs', { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => {
+        if (disposed || _sharedAlbumDbPromise !== p) {
+          req.result.close();
+          return fail(new Error('图库连接已取消'));
+        }
+        _sharedAlbumDb = req.result;
+        try {
+          _sharedAlbumDb.onclose = () => { _sharedAlbumDb = null; _sharedAlbumDbPromise = null; };
+          _sharedAlbumDb.onversionchange = () => { closeSharedAlbumDB(); };
+        } catch (err) { storageWarning('openAlbumDB', err); }
+        resolve(_sharedAlbumDb);
+      };
+      req.onerror = () => fail(req.error || new Error('打开图库数据库失败'));
+      req.onblocked = () => fail(new Error('图库数据库被其他标签页占用，请稍后重试'));
+    } catch (err) {
+      fail(err || new Error('打开图库数据库失败'));
+    }
   });
-  return _sharedAlbumDbPromise;
+  if (!failedSync) {
+    _sharedAlbumDbPromise = p;
+    p.catch(() => {
+      if (_sharedAlbumDbPromise === p) _sharedAlbumDbPromise = null;
+    });
+  }
+  return p;
 }
 
 function idbReq(req) {
@@ -135,45 +164,57 @@ async function albumListRatings() {
 
 let _albumListInFlight = null;
 let _albumPhotosInFlight = null;
+let _albumListSeq = 0;
+let _albumPhotosSeq = 0;
 
 async function albumListAll(force = false) {
   if (!force && _albumMemCache.albumsLoaded) return _albumMemCache.albums.slice();
   if (!force && _albumListInFlight) return (await _albumListInFlight).slice();
-  _albumListInFlight = (async () => {
+  const mySeq = ++_albumListSeq;
+  const p = (async () => {
     const db = await openAlbumDB();
     const tx = db.transaction('albums', 'readonly');
     const all = (await idbReq(tx.objectStore('albums').getAll())) || [];
-    _albumMemCache.albums = all.filter((a) => a && a.id);
-    _albumMemCache.albumsLoaded = true;
-    return _albumMemCache.albums;
+    const list = all.filter((a) => a && a.id);
+    if (mySeq === _albumListSeq) {
+      _albumMemCache.albums = list;
+      _albumMemCache.albumsLoaded = true;
+    }
+    return mySeq === _albumListSeq ? _albumMemCache.albums : list;
   })();
+  _albumListInFlight = p;
   try {
-    return (await _albumListInFlight).slice();
+    return (await p).slice();
   } finally {
-    _albumListInFlight = null;
+    if (_albumListInFlight === p) _albumListInFlight = null;
   }
 }
 
 async function albumListAllPhotos(force = false) {
   if (!force && _albumMemCache.photosLoaded) return _albumMemCache.photos.slice();
   if (!force && _albumPhotosInFlight) return (await _albumPhotosInFlight).slice();
-  _albumPhotosInFlight = (async () => {
+  const mySeq = ++_albumPhotosSeq;
+  const p = (async () => {
     const db = await openAlbumDB();
     const tx = db.transaction('photos', 'readonly');
     const all = (await idbReq(tx.objectStore('photos').getAll())) || [];
-    _albumMemCache.photos = all
+    const list = all
       .filter((p) => p && p.id)
       .map((p) => ({
         ...p,
         ratingId: p.ratingId === 'nsfw' ? 'nsfw' : 'sfw',
       }));
-    _albumMemCache.photosLoaded = true;
-    return _albumMemCache.photos;
+    if (mySeq === _albumPhotosSeq) {
+      _albumMemCache.photos = list;
+      _albumMemCache.photosLoaded = true;
+    }
+    return mySeq === _albumPhotosSeq ? _albumMemCache.photos : list;
   })();
+  _albumPhotosInFlight = p;
   try {
-    return (await _albumPhotosInFlight).slice();
+    return (await p).slice();
   } finally {
-    _albumPhotosInFlight = null;
+    if (_albumPhotosInFlight === p) _albumPhotosInFlight = null;
   }
 }
 
@@ -220,6 +261,9 @@ async function albumSetCover(albumId, photoId) {
       tx.objectStore('albums').put(rec);
     }
     await waitAlbumTx(tx);
+    if (photoId) {
+      albumEnsureHdCoverThumb(photoId).catch(() => {});
+    }
   } finally {
   }
 }
@@ -236,7 +280,10 @@ async function albumDelete(albumId) {
       if (p && p.albumId === albumId) {
         tx.objectStore('photos').delete(p.id);
         tx.objectStore('photo_blobs').delete(p.id);
-        if (hasThumbs) tx.objectStore('photo_thumbs').delete(p.id);
+        if (hasThumbs) {
+          tx.objectStore('photo_thumbs').delete(p.id);
+          tx.objectStore('photo_thumbs').delete(`${ALBUM_COVER_THUMB_PREFIX}${p.id}`);
+        }
       }
     }
     await waitAlbumTx(tx);
@@ -285,6 +332,49 @@ async function albumGetThumbBlobsBatch(photoIds = []) {
   return map;
 }
 
+async function albumGetCoverThumbBlobsBatch(photoIds = []) {
+  const map = new Map();
+  const ids = Array.from(new Set((Array.isArray(photoIds) ? photoIds : []).filter(Boolean)));
+  if (ids.length === 0) return { map, missingIds: [] };
+  const db = await openAlbumDB();
+  if (!db.objectStoreNames.contains('photo_thumbs')) return { map, missingIds: ids };
+  const tx = db.transaction('photo_thumbs', 'readonly');
+  const store = tx.objectStore('photo_thumbs');
+  await Promise.all(ids.map((id) => (
+    idbReq(store.get(`${ALBUM_COVER_THUMB_PREFIX}${id}`))
+      .then((rec) => { if (rec?.blob) map.set(id, rec.blob); })
+      .catch(() => {})
+  )));
+  const missingIds = ids.filter((id) => !map.has(id));
+  return { map, missingIds };
+}
+
+async function albumEnsureHdCoverThumb(photoId) {
+  if (!photoId) return null;
+  try {
+    const db = await openAlbumDB();
+    const hasThumbs = db.objectStoreNames.contains('photo_thumbs');
+    const coverKey = `${ALBUM_COVER_THUMB_PREFIX}${photoId}`;
+    if (hasThumbs) {
+      const rtx = db.transaction('photo_thumbs', 'readonly');
+      const existing = await idbReq(rtx.objectStore('photo_thumbs').get(coverKey)).catch(() => null);
+      if (existing?.blob) return existing.blob;
+    }
+    const fullBlob = await albumGetPhotoFullBlob(photoId);
+    if (!fullBlob) return null;
+    const coverBlob = await albumMakeCoverBlob(fullBlob);
+    if (!coverBlob) return null;
+    if (hasThumbs) {
+      const wtx = db.transaction('photo_thumbs', 'readwrite');
+      wtx.objectStore('photo_thumbs').put({ id: coverKey, blob: coverBlob });
+      await waitAlbumTx(wtx, false);
+    }
+    return coverBlob;
+  } catch {
+    return null;
+  }
+}
+
 async function albumUpdatePhotos(photoIds, mutatorFn) {
   const idSet = new Set(Array.isArray(photoIds) ? photoIds : [photoIds]);
   if (idSet.size === 0) return;
@@ -315,7 +405,10 @@ async function albumDeletePhotos(photoIds) {
     for (const id of idSet) {
       tx.objectStore('photos').delete(id);
       tx.objectStore('photo_blobs').delete(id);
-      if (hasThumbs) tx.objectStore('photo_thumbs').delete(id);
+      if (hasThumbs) {
+        tx.objectStore('photo_thumbs').delete(id);
+        tx.objectStore('photo_thumbs').delete(`${ALBUM_COVER_THUMB_PREFIX}${id}`);
+      }
     }
     await waitAlbumTx(tx);
   } finally {
@@ -341,15 +434,21 @@ async function albumExtractImagesFromZip(zipFile) {
   }
   if (eocd < 0) return [];
 
+  const ZIP_MAX_ENTRIES = 200;
+  const ZIP_MAX_FILE_BYTES = 20 * 1024 * 1024;
+  const ZIP_MAX_TOTAL_BYTES = 80 * 1024 * 1024;
   const cdCount = view.getUint16(eocd + 10, true);
   let pos = view.getUint32(eocd + 16, true);
   const dec = new TextDecoder('utf-8');
   const results = [];
+  let totalDecompressedBytes = 0;
 
   for (let i = 0; i < cdCount && pos + 46 <= u8.length; i++) {
+    if (results.length >= ZIP_MAX_ENTRIES || totalDecompressedBytes >= ZIP_MAX_TOTAL_BYTES) break;
     if (view.getUint32(pos, true) !== 0x02014b50) break;
     const method = view.getUint16(pos + 10, true);
     const compSize = view.getUint32(pos + 20, true);
+    const uncompSize = view.getUint32(pos + 24, true);
     const nameLen = view.getUint16(pos + 28, true);
     const extraLen = view.getUint16(pos + 30, true);
     const commentLen = view.getUint16(pos + 32, true);
@@ -360,6 +459,7 @@ async function albumExtractImagesFromZip(zipFile) {
     if (!entryName || entryName.endsWith('/') || entryName.includes('__MACOSX/')) continue;
     const baseName = entryName.split('/').pop() || '';
     if (!baseName || baseName.startsWith('._') || !IMG_EXT_RE.test(baseName)) continue;
+    if (uncompSize > ZIP_MAX_FILE_BYTES || totalDecompressedBytes + uncompSize > ZIP_MAX_TOTAL_BYTES) continue;
 
     if (localOffset + 30 > u8.length || view.getUint32(localOffset, true) !== 0x04034b50) continue;
     const lNameLen = view.getUint16(localOffset + 26, true);
@@ -373,17 +473,41 @@ async function albumExtractImagesFromZip(zipFile) {
 
     try {
       if (method === 0) {
-        imgBlob = new Blob([compBytes], { type: mime });
+        if (compBytes.byteLength <= ZIP_MAX_FILE_BYTES && totalDecompressedBytes + compBytes.byteLength <= ZIP_MAX_TOTAL_BYTES) {
+          imgBlob = new Blob([compBytes], { type: mime });
+        }
       } else if (method === 8 && typeof DecompressionStream !== 'undefined') {
-        const ds = new DecompressionStream('deflate-raw');
-        const outBuf = await new Response(new Blob([compBytes]).stream().pipeThrough(ds)).arrayBuffer();
-        imgBlob = new Blob([outBuf], { type: mime });
+        const reader = new Blob([compBytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+        const chunks = [];
+        let fileBytes = 0;
+        let overflowed = false;
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength) {
+              fileBytes += value.byteLength;
+              if (fileBytes > ZIP_MAX_FILE_BYTES || totalDecompressedBytes + fileBytes > ZIP_MAX_TOTAL_BYTES) {
+                overflowed = true;
+                try { await reader.cancel(); } catch {}
+                break;
+              }
+              chunks.push(value);
+            }
+          }
+        } finally {
+          try { reader.releaseLock?.(); } catch {}
+        }
+        if (!overflowed && fileBytes > 0) {
+          imgBlob = new Blob(chunks, { type: mime });
+        }
       }
     } catch {
       imgBlob = null;
     }
 
     if (imgBlob && imgBlob.size > 0) {
+      totalDecompressedBytes += imgBlob.size;
       try {
         results.push(new File([imgBlob], baseName, { type: mime }));
       } catch {
@@ -399,7 +523,7 @@ async function albumExtractImagesFromZip(zipFile) {
 /**
  * 本地图片生成 ~30KB 轻量缩略图，列表渲染零卡顿
  */
-async function albumMakeThumbBlob(file, maxSide = 360) {
+async function albumMakeThumbBlob(file, maxSide = 512, quality = 0.85) {
   try {
     const topWin = getTopWin();
     const topDoc = topWin.document;
@@ -421,15 +545,19 @@ async function albumMakeThumbBlob(file, maxSide = 360) {
       canvas.height = th;
       const ctx = canvas.getContext('2d');
       ctx.drawImage(img, 0, 0, tw, th);
-      const blob = await new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/webp', 0.78));
+      const blob = await new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/webp', quality));
       if (blob) return blob;
-      return await new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.78));
+      return await new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', quality));
     } finally {
       URL.revokeObjectURL(url);
     }
   } catch {
     return null;
   }
+}
+
+async function albumMakeCoverBlob(file) {
+  return albumMakeThumbBlob(file, 760, 0.88);
 }
 
 async function computeAlbumBlobFingerprint(blob) {
@@ -515,7 +643,7 @@ async function albumAddLocalFiles(files, opts = {}, onProgress = null) {
       if (matchedLegacyDup) continue;
     }
 
-    const thumbBlob = await albumMakeThumbBlob(file, 360);
+    const thumbBlob = await albumMakeThumbBlob(file, 512, 0.85);
     const id = `ph_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}_${i}`;
 
     const photoMeta = {
@@ -570,21 +698,27 @@ async function albumAddUrls(rawLinesText, opts = {}) {
     String(rawLinesText || '')
       .split(/[\r\n]+/)
       .map((s) => s.trim())
-      .filter((s) => /^https?:\/\//i.test(s)),
+      .filter((s) => /^https?:\/\//i.test(s) && isSafeAlbumImageUrl(s)),
   ));
   if (urls.length === 0) return 0;
+
+  const existingPhotos = albumId
+    ? (await albumListAllPhotos(true).catch(() => [])).filter((p) => p.albumId === albumId)
+    : [];
+  const existingUrlSet = new Set(
+    existingPhotos
+      .map((p) => String(p.url || p.sourceUrl || '').trim())
+      .filter(Boolean),
+  );
+  const newUrls = urls.filter((u) => !existingUrlSet.has(u));
+  if (newUrls.length === 0) return 0;
 
   const db = await openAlbumDB();
   try {
     const tx = db.transaction('photos', 'readwrite');
     const store = tx.objectStore('photos');
-    urls.forEach((url, i) => {
-      let filePart = 'link_image';
-      try {
-        filePart = decodeURIComponent(url.split('?')[0].split('/').pop() || 'link_image');
-      } catch {
-        filePart = url.split('?')[0].split('/').pop() || 'link_image';
-      }
+    newUrls.forEach((url, i) => {
+      let filePart = albumExtractUrlBasename(url) || 'link_image';
       const id = `ph_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}_${i}`;
       store.put({
         id,
@@ -604,7 +738,8 @@ async function albumAddUrls(rawLinesText, opts = {}) {
       });
     });
     await waitAlbumTx(tx);
-    return urls.length;
+    _albumMemCache.photosLoaded = false;
+    return newUrls.length;
   } finally {
   }
 }
@@ -674,12 +809,54 @@ function extractPositivePromptFromText(raw) {
   return s;
 }
 
-function extractTextMetadataFromBytes(u8) {
+async function inflatePngBytesAsync(rawBytes) {
+  if (!rawBytes || !rawBytes.length) return null;
+  if (typeof DecompressionStream !== 'function') return null;
+  for (const fmt of ['deflate', 'deflate-raw']) {
+    try {
+      const reader = new Blob([rawBytes]).stream().pipeThrough(new DecompressionStream(fmt)).getReader();
+      const parts = [];
+      let total = 0;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength) {
+          parts.push(value);
+          total += value.byteLength;
+          if (total > 2 * 1024 * 1024) {
+            await reader.cancel().catch(() => {});
+            return null;
+          }
+        }
+      }
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const p of parts) { out.set(p, off); off += p.byteLength; }
+      return out;
+    } catch {}
+  }
+  return null;
+}
+
+function parseItxtPayload(body, nullIdx) {
+  // iTXt: keyword\0 compFlag(1) compMethod(1) langTag\0 transKw\0 text
+  if (nullIdx + 3 >= body.length) return { compressed: false, bytes: body.subarray(nullIdx + 1) };
+  const compFlag = body[nullIdx + 1];
+  let p = nullIdx + 3;
+  const z1 = body.indexOf(0, p);
+  if (z1 === -1) return { compressed: false, bytes: body.subarray(nullIdx + 1) };
+  p = z1 + 1;
+  const z2 = body.indexOf(0, p);
+  if (z2 === -1) return { compressed: false, bytes: body.subarray(p) };
+  return { compressed: compFlag === 1, bytes: body.subarray(z2 + 1) };
+}
+
+function extractTextMetadataFromBytes(u8, compressedOut = null) {
   const chunks = [];
   const dec = new TextDecoder('utf-8', { fatal: false });
   const latin = new TextDecoder('latin1');
 
-  // PNG: 89 50 4E 47 0D 0A 1A 0A -> 解析 tEXt / iTXt 块
+  // PNG: 89 50 4E 47 0D 0A 1A 0A -> 解析 tEXt / iTXt / zTXt 块
   if (u8.length > 32 && u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4e && u8[3] === 0x47) {
     const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
     let pos = 8;
@@ -687,14 +864,25 @@ function extractTextMetadataFromBytes(u8) {
       const len = view.getUint32(pos, false);
       const type = String.fromCharCode(u8[pos + 4], u8[pos + 5], u8[pos + 6], u8[pos + 7]);
       if (pos + 12 + len > u8.length) break;
-      if (type === 'tEXt' || type === 'iTXt') {
+      if (type === 'tEXt' || type === 'iTXt' || type === 'zTXt') {
         const body = u8.subarray(pos + 8, pos + 8 + len);
         const nullIdx = body.indexOf(0);
         if (nullIdx > 0) {
           const kw = latin.decode(body.subarray(0, nullIdx)).toLowerCase();
           if (['description', 'comment', 'parameters', 'prompt', 'software'].includes(kw)) {
-            const valBytes = body.subarray(nullIdx + 1);
-            chunks.push(dec.decode(valBytes).replace(/\u0000/g, ''));
+            if (type === 'tEXt') {
+              chunks.push(dec.decode(body.subarray(nullIdx + 1)).replace(/\u0000/g, ''));
+            } else if (type === 'zTXt') {
+              const compBytes = body.subarray(nullIdx + 2);
+              if (Array.isArray(compressedOut) && compBytes.length > 0) compressedOut.push(compBytes);
+            } else {
+              const parsed = parseItxtPayload(body, nullIdx);
+              if (parsed.compressed) {
+                if (Array.isArray(compressedOut) && parsed.bytes.length > 0) compressedOut.push(parsed.bytes);
+              } else {
+                chunks.push(dec.decode(parsed.bytes).replace(/\u0000/g, ''));
+              }
+            }
           }
         }
       }
@@ -726,7 +914,15 @@ async function albumDetectNsfwFromImage(blob, domPromptText = '') {
     if (blob && typeof blob.arrayBuffer === 'function') {
       const ab = await blob.arrayBuffer();
       const u8 = new Uint8Array(ab);
-      const metaList = extractTextMetadataFromBytes(u8);
+      const compressedList = [];
+      const metaList = extractTextMetadataFromBytes(u8, compressedList);
+      const decUtf8 = new TextDecoder('utf-8', { fatal: false });
+      for (const cBytes of compressedList) {
+        const inflated = await inflatePngBytesAsync(cBytes);
+        if (inflated && inflated.length) {
+          metaList.push(decUtf8.decode(inflated).replace(/\u0000/g, ''));
+        }
+      }
       for (const m of metaList) {
         candidates.push(extractPositivePromptFromText(m));
       }
@@ -764,7 +960,7 @@ async function albumBuildZipBlob(fileItems) {
     const item = fileItems[i];
     const ab = await item.blob.arrayBuffer();
     const rawU8 = new Uint8Array(ab);
-    let fname = String(item.name || `image_${i + 1}.png`).replace(/[\\/:*?"<>|]/g, '_');
+    let fname = String(item.name || `image_${i + 1}.png`).replace(/[\u0000-\u001f\\/:*?"<>|&=]/g, '_');
     if (usedNames.has(fname)) {
       const dot = fname.lastIndexOf('.');
       const stem = dot > 0 ? fname.slice(0, dot) : fname;
@@ -868,12 +1064,24 @@ async function getBlobImageSize(blob) {
   });
 }
 
+function isSafeAlbumImageUrl(rawUrl) {
+  const s = String(rawUrl || '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!s) return false;
+  if (/^(?:javascript|vbscript|file|chrome-extension):/i.test(s)) return false;
+  if (/^\/\//.test(s)) return false;
+  if (/^https?:\/\//i.test(s)) return true;
+  if (/^blob:/i.test(s)) return true;
+  if (/^(?:\/|\.\/|\.\.\/)/.test(s)) return true;
+  if (/^data:image\/(?:png|jpe?g|webp|gif|bmp|avif);/i.test(s)) return true;
+  return false;
+}
+
 function extractImagesFromRawMessage(msg) {
   const found = [];
   if (!msg || typeof msg !== 'object') return found;
   const pushImg = (src, prompt = '') => {
     const clean = String(src || '').trim();
-    if (!clean || clean.startsWith('chrome-extension://')) return;
+    if (!isSafeAlbumImageUrl(clean)) return;
     if (/^(?:\/)?(?:img|assets)\//i.test(clean) && !clean.includes('/characters/') && !clean.includes('user')) return;
     found.push({ imgEl: null, src: clean, domPrompt: String(prompt || '').trim() });
   };
@@ -934,6 +1142,26 @@ function extractImagesFromRawMessage(msg) {
   return found;
 }
 
+function albumExtractUrlBasename(rawUrl) {
+  const raw = String(rawUrl || '').trim();
+  if (!raw || /^data:/i.test(raw)) return '';
+  let pathPart = raw.split('#')[0].split('?')[0];
+  try {
+    if (/^https?:\/\//i.test(raw)) {
+      const u = new URL(raw);
+      pathPart = u.pathname || pathPart;
+    }
+  } catch {}
+  let base = pathPart.split('/').filter(Boolean).pop() || '';
+  try { base = decodeURIComponent(base); } catch {}
+  base = base.split('#')[0].split('?')[0].trim();
+  base = base
+    .replace(/[\u0000-\u001f/\\?%*:|"<>#&=]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[\s._]+|[\s._]+$/g, '');
+  return base.slice(-40);
+}
+
 async function albumCollectChatImages({ scope = 'latest', includeHidden = false, ratingMode = 'auto', onProgress = null } = {}) {
   const { cardKey, rawCardName, hasCard } = getAlbumCurrentCardKey();
   if (!hasCard || !rawCardName) {
@@ -948,7 +1176,7 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
     const found = [];
     const imgs = Array.from(mesEl.querySelectorAll('img'));
     for (const im of imgs) {
-      if (im.closest('.avatar, .mes_avatar, .ch_avatar, .mes_buttons, .extraMesButtons, #trtp_modal')) continue;
+      if (im.closest('.avatar, .mes_avatar, .ch_avatar, .mes_buttons, .extraMesButtons, #trtp_wn_modal')) continue;
       if (!includeHidden) {
         if (im.hidden || im.closest('[hidden]')) continue;
         try {
@@ -957,7 +1185,7 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
         } catch {}
       }
       const src = String(im.currentSrc || im.src || '').trim();
-      if (!src || src.startsWith('chrome-extension://')) continue;
+      if (!isSafeAlbumImageUrl(src)) continue;
       const w = im.naturalWidth || im.width || 0;
       const h = im.naturalHeight || im.height || 0;
       if (w > 0 && h > 0 && (w < 120 || h < 120)) continue;
@@ -1143,9 +1371,9 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
 
     const ext = blob.type.includes('jpeg') ? 'jpg' : (blob.type.includes('webp') ? 'webp' : 'png');
     const fname = `chat_${Date.now().toString(36)}_${i + 1}.${ext}`;
-    const origKey = c.src.slice(-40);
-    const sig = `${blob.size}::${origKey}`;
-    if (existingSigSet.has(sig)) {
+    const origKey = albumExtractUrlBasename(c.src);
+    const sig = origKey ? `${blob.size}::${origKey}` : '';
+    if (sig && existingSigSet.has(sig)) {
       skippedDupCount++;
       continue;
     }
@@ -1189,8 +1417,8 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
       cardKey,
       albumId: targetAlb.id,
       ratingId: isNsfw ? 'nsfw' : 'sfw',
-      charName: '',
-      tags: [],
+      characterName: '',
+      presetTags: [],
       sourceType: 'chat',
       sourceUrl: c.src,
       origName: origKey,
@@ -1205,7 +1433,7 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
       if (isNsfw) nsfwCount++;
       else sfwCount++;
       existingSrcSet.add(c.src);
-      existingSigSet.add(sig);
+      if (sig) existingSigSet.add(sig);
       existingHashSet.add(contentHash);
     }
   }

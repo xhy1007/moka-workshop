@@ -1,19 +1,41 @@
   // ===== src/llmClient.js =====
 /**
- * 自定义 API 对话层 (v0.6.0)：
+ * 自定义 API 对话层：
  * 1) 默认模式：自定义 OpenAI 兼容接口（多组切换、拉取模型、SSE 流式输出、原生 Function Calling 工具调用）
  * 2) 可选模式：复用酒馆原生 ConnectionManagerRequestService（Chat Completion 预设，免 CORS）
  */
 
 const MAX_DIAG_LOGS = 20;
 const API_DIAG_LOGS_KEY = 'trtp_wn_api_diag_logs_v1';
+
+function redactApiDiagSnippet(raw, maxLen = 400) {
+  if (!raw) return '';
+  return String(raw)
+    .replace(/(["']?Authorization["']?\s*:\s*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')/gi, '$1"[REDACTED]"')
+    .replace(/Authorization\s*:\s*(?:(?:Bearer|Basic|Token|ApiKey)\s+[^\s"',;\r\n}]+|Digest\s+[^\r\n}]+|[^\s"',;\r\n}]+)/gi, 'Authorization: [REDACTED]')
+    .replace(/(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi, '[REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{6,}/gi, 'sk-[REDACTED]')
+    .replace(/\b(?:AIza[A-Za-z0-9_-]{10,}|(?:gsk|npm)_[A-Za-z0-9_-]{6,})/g, '[REDACTED]')
+    .replace(/\b((?:Set-)?Cookie)["']?\s*[:=]\s*[^\r\n]*/gi, '$1: [REDACTED]')
+    .replace(/(api[_-]?key|x-api-key|access[_-]?token|secret[_-]?key)(["']?\s*[:=]\s*["']?)([^"'\s&,;\r\n]{4,})/gi, '$1$2[REDACTED]')
+    .replace(/([?&](?:key|api[_-]?key|token)=)([^&\s"']+)/gi, '$1[REDACTED]')
+    .slice(0, maxLen);
+}
+
 const apiDiagLogs = (() => {
   try {
     const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
     const raw = topWin?.localStorage?.getItem(API_DIAG_LOGS_KEY) || window?.localStorage?.getItem(API_DIAG_LOGS_KEY);
     if (raw) {
       const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) return arr.slice(0, MAX_DIAG_LOGS);
+      if (Array.isArray(arr)) {
+        return arr.slice(0, MAX_DIAG_LOGS).map((it) => ({
+          ...it,
+          endpoint: it?.endpoint ? redactApiDiagSnippet(it.endpoint, 240) : '',
+          diagnosis: it?.diagnosis ? redactApiDiagSnippet(it.diagnosis, 400) : '',
+          rawSnippet: redactApiDiagSnippet(it?.rawSnippet, 400),
+        }));
+      }
     }
   } catch {}
   return [];
@@ -23,13 +45,15 @@ function persistApiDiagLogs() {
   try {
     const slim = apiDiagLogs.slice(0, MAX_DIAG_LOGS).map((it) => ({
       ...it,
-      rawSnippet: it.rawSnippet ? String(it.rawSnippet).slice(0, 400) : '',
+      endpoint: it?.endpoint ? redactApiDiagSnippet(it.endpoint, 240) : '',
+      diagnosis: it?.diagnosis ? redactApiDiagSnippet(it.diagnosis, 400) : '',
+      rawSnippet: redactApiDiagSnippet(it?.rawSnippet, 400),
     }));
     const str = JSON.stringify(slim);
     const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
-    try { topWin?.localStorage?.setItem(API_DIAG_LOGS_KEY, str); } catch {}
-    try { if (window !== topWin) window?.localStorage?.setItem(API_DIAG_LOGS_KEY, str); } catch {}
-  } catch {}
+    try { topWin?.localStorage?.setItem(API_DIAG_LOGS_KEY, str); } catch (err) { storageWarning('persistApiDiagLogs', err); }
+    try { if (window !== topWin) window?.localStorage?.setItem(API_DIAG_LOGS_KEY, str); } catch (err) { storageWarning('persistApiDiagLogs', err); }
+  } catch (err) { storageWarning('persistApiDiagLogs', err); }
 }
 
 function getApiDiagLogs() {
@@ -39,15 +63,20 @@ function getApiDiagLogs() {
 function clearApiDiagLogs() {
   apiDiagLogs.length = 0;
   persistApiDiagLogs();
-  try { if (typeof MKW_EventBus !== 'undefined') MKW_EventBus.emit('api_log:updated'); } catch {}
+  try { if (typeof MKW_EventBus !== 'undefined') MKW_EventBus.emit('api_log:updated'); } catch (err) { storageWarning('clearApiDiagLogs', err); }
 }
 
 function pushApiDiagLog(entry) {
+  const safeEntry = entry && typeof entry === 'object' ? { ...entry } : {};
+  if (safeEntry.diagnosis) safeEntry.diagnosis = redactApiDiagSnippet(safeEntry.diagnosis, 400);
+  if (safeEntry.rawSnippet) safeEntry.rawSnippet = redactApiDiagSnippet(safeEntry.rawSnippet, 400);
+  if (safeEntry.endpoint) safeEntry.endpoint = redactApiDiagSnippet(safeEntry.endpoint, 240);
   apiDiagLogs.unshift({
     id: `log_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
     time: new Date().toTimeString().slice(0, 8),
-    ...entry,
-    rawSnippet: entry?.rawSnippet ? String(entry.rawSnippet).slice(0, 400) : '',
+    ...safeEntry,
+    endpoint: entry?.endpoint ? redactApiDiagSnippet(entry.endpoint, 240) : '',
+    rawSnippet: redactApiDiagSnippet(entry?.rawSnippet, 400),
   });
   if (apiDiagLogs.length > MAX_DIAG_LOGS) apiDiagLogs.length = MAX_DIAG_LOGS;
   persistApiDiagLogs();
@@ -158,7 +187,7 @@ async function fetchRelayModels(baseUrl, apiKey) {
     headers,
   });
   if (!res.ok) {
-    const txt = await res.text().catch(() => '');
+    const txt = redactApiDiagSnippet(await res.text().catch(() => ''), 120);
     throw new Error(`拉取模型失败 (HTTP ${res.status})${txt ? `：${txt.slice(0, 120)}` : ''}`);
   }
   const data = await res.json();
@@ -179,11 +208,14 @@ async function testApiConnection(cfg) {
 }
 
 async function sendChatCompletion(cfg, messages, overrides = {}) {
+  const safeMessages = overrides && overrides.stripImagesForNonVision
+    ? sanitizeMessagesForNonVisionModel(messages)
+    : messages;
   if (cfg.apiMode === 'profile') {
-    const txt = await sendViaSTProfile(cfg, messages, overrides);
+    const txt = await sendViaSTProfile(cfg, safeMessages, overrides);
     return overrides.returnFull ? { content: txt, toolCalls: [] } : txt;
   }
-  return await sendViaCustomRelay(cfg, messages, overrides);
+  return await sendViaCustomRelay(cfg, safeMessages, overrides);
 }
 
 function serializeRelayMessage(m) {
@@ -211,6 +243,7 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
   const base = normalizeBaseUrl(ep.baseUrl);
   if (!base) throw new Error('请先填写 Base URL');
   if (!ep.model) throw new Error('请先填写模型名称');
+  if (ep.supportsVision === false) messages = sanitizeMessagesForNonVisionModel(messages, '[图片已省略（当前模型不支持识图）]');
 
   const headers = { 'Content-Type': 'application/json' };
   if (ep.apiKey && ep.apiKey.trim()) {
@@ -257,15 +290,17 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
     });
   } catch (err) {
     const isAbort = err && err.name === 'AbortError';
-    const msg = isAbort ? '已取消本次请求' : `网络请求失败（可能是浏览器 CORS 跨域拦截或非 OpenAI 兼容协议，建议切换为「酒馆连接预设」）：${err?.message || err}`;
+    const msg = isAbort ? '已取消本次请求' : `网络请求失败（请检查跨域设置或接口协议）：${redactApiDiagSnippet(err?.message || err)}`;
     if (!isAbort) {
       pushApiDiagLog({ ...baseLog, ok: false, status: 'NET_ERR', durationMs: Date.now() - t0, diagnosis: msg, rawSnippet: String(err?.message || err).slice(0, 500) });
     }
-    throw new Error(msg);
+    const outErr = new Error(msg);
+    if (isAbort) outErr.name = 'AbortError';
+    throw outErr;
   }
 
   if (!res.ok) {
-    const errTxt = await res.text().catch(() => '');
+    const errTxt = redactApiDiagSnippet(await res.text().catch(() => ''), 1200);
     const diag = diagnoseApiIssue({ httpStatus: res.status, errMsg: '', rawSnippet: errTxt });
     pushApiDiagLog({
       ...baseLog,
@@ -336,14 +371,61 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
               if (idx === null) idx = allocNextTcIdx();
             } else if (lastTcIdx !== null && tcMap.has(lastTcIdx)) {
               const lastCur = tcMap.get(lastTcIdx);
+              const lastName = String(lastCur.function.name || '');
+              const lastArgs = String(lastCur.function.arguments || '');
               const incomingName = tc?.function?.name ? String(tc.function.name) : '';
-              const isNewCallWithoutId = Boolean(
-                incomingName
-                && lastCur.function.name
-                && incomingName !== lastCur.function.name
-                && !incomingName.startsWith(lastCur.function.name)
-                && (tc?.type === 'function' || lastCur.function.arguments.length > 0)
+              const incomingArgs = typeof tc?.function?.arguments === 'string' ? tc.function.arguments : '';
+              let lastArgsComplete = false;
+              const trimmedLastArgs = lastArgs.trim();
+              if (trimmedLastArgs) {
+                try {
+                  JSON.parse(trimmedLastArgs);
+                  lastArgsComplete = true;
+                } catch {}
+              }
+              const isLikelyCompleteToolName = (s) => /^[a-z][A-Za-z0-9_-]{2,}$/.test(s) && !s.endsWith('_') && !s.endsWith('-');
+              const isPrefixDistinctTool = (prevN, nextN) => (
+                nextN.length > prevN.length
+                && nextN.startsWith(prevN)
+                && (prevN.includes('_') || prevN.includes('-'))
+                && (nextN[prevN.length] === '_' || nextN[prevN.length] === '-')
+                && isLikelyCompleteToolName(prevN)
+                && isLikelyCompleteToolName(nextN)
               );
+              const isCamelChunkContinuation = (prevN, nextN) => (
+                /^[a-z][a-z0-9]*$/.test(prevN) && /^[A-Z][A-Za-z0-9]*$/.test(nextN)
+              );
+              let isNewCallWithoutId = false;
+              if (incomingName && lastName) {
+                if (lastArgsComplete || tc?.type === 'function') {
+                  if (incomingName !== lastName) {
+                    isNewCallWithoutId = true;
+                  } else if (lastArgsComplete && (tc?.type === 'function' || incomingArgs.length > 0)) {
+                    isNewCallWithoutId = true;
+                  }
+                } else if (lastArgs.length > 0) {
+                  if (incomingName !== lastName && (!incomingName.startsWith(lastName) || isPrefixDistinctTool(lastName, incomingName))) {
+                    isNewCallWithoutId = true;
+                  }
+                } else {
+                  if (
+                    incomingName !== lastName
+                    && !isCamelChunkContinuation(lastName, incomingName)
+                    && (
+                      isPrefixDistinctTool(lastName, incomingName)
+                      || (
+                        !incomingName.startsWith(lastName)
+                        && isLikelyCompleteToolName(lastName)
+                        && isLikelyCompleteToolName(incomingName)
+                        && !incomingName.startsWith('_')
+                        && !incomingName.startsWith('-')
+                      )
+                    )
+                  ) {
+                    isNewCallWithoutId = true;
+                  }
+                }
+              }
               idx = isNewCallWithoutId ? allocNextTcIdx() : lastTcIdx;
             } else {
               idx = allocNextTcIdx();
@@ -379,22 +461,44 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
     const NON_SSE_BODY_CAP = 200 * 1024;
     let nonSseHead = '';
     let sawSseDataLine = false;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      const chunkStr = decoder.decode(value, { stream: true });
-      if (!sawSseDataLine && nonSseHead.length < NON_SSE_BODY_CAP) {
-        nonSseHead += chunkStr.slice(0, NON_SSE_BODY_CAP - nonSseHead.length);
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const chunkStr = decoder.decode(value, { stream: true });
+        if (!sawSseDataLine && nonSseHead.length < NON_SSE_BODY_CAP) {
+          nonSseHead += chunkStr.slice(0, NON_SSE_BODY_CAP - nonSseHead.length);
+        }
+        buffer += chunkStr;
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line || !line.startsWith('data:')) continue;
+          sawSseDataLine = true;
+          consumeDataLine(line.slice(5).trim());
+        }
       }
-      buffer += chunkStr;
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() || '';
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line || !line.startsWith('data:')) continue;
-        sawSseDataLine = true;
-        consumeDataLine(line.slice(5).trim());
+    } catch (err) {
+      const isAbort = Boolean(err && (err.name === 'AbortError' || overrides.signal?.aborted));
+      const redacted = redactApiDiagSnippet(err?.message || err, 500);
+      const msg = isAbort ? '已取消本次请求' : `流式读取中断（网络连接断开或接口异常）：${redacted}`;
+      if (!isAbort) {
+        pushApiDiagLog({
+          ...baseLog,
+          ok: false,
+          status: 'STREAM_ERR',
+          durationMs: Date.now() - t0,
+          diagnosis: msg,
+          rawSnippet: redacted,
+        });
       }
+      const outErr = new Error(msg);
+      if (isAbort) outErr.name = 'AbortError';
+      throw outErr;
+    } finally {
+      try { reader.cancel?.().catch?.(() => {}); } catch {}
+      try { reader.releaseLock?.(); } catch {}
     }
     const tailStr = decoder.decode();
     if (tailStr) {
@@ -458,7 +562,7 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
         replyLen: 0,
         maxTokens,
         durationMs: Date.now() - t0,
-        errMsg: embeddedErr ? `接口返回错误：${embeddedErr}` : '',
+        errMsg: embeddedErr ? `接口返回错误：${redactApiDiagSnippet(embeddedErr)}` : '',
         rawSnippet: rawTail,
       });
       pushApiDiagLog({
@@ -511,7 +615,7 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
       replyLen: 0,
       maxTokens,
       durationMs: Date.now() - t0,
-      errMsg: embeddedErr ? `接口返回错误：${embeddedErr}` : '',
+      errMsg: embeddedErr ? `接口返回错误：${redactApiDiagSnippet(embeddedErr)}` : '',
       rawSnippet: rawText.slice(0, 600),
     });
     pushApiDiagLog({
@@ -581,8 +685,11 @@ async function sendViaSTProfile(cfg, messages, overrides = {}) {
       },
     );
   } catch (err) {
-    pushApiDiagLog({ ...baseLog, ok: false, status: 'ST_ERR', durationMs: Date.now() - t0, diagnosis: String(err?.message || err).slice(0, 180), rawSnippet: String(err?.message || err).slice(0, 400) });
-    throw err;
+    const safeMsg = redactApiDiagSnippet(String(err?.message || err), 400);
+    pushApiDiagLog({ ...baseLog, ok: false, status: 'ST_ERR', durationMs: Date.now() - t0, diagnosis: safeMsg.slice(0, 180), rawSnippet: safeMsg });
+    const safeErr = new Error(safeMsg);
+    if (err?.name === 'AbortError') safeErr.name = 'AbortError';
+    throw safeErr;
   }
 
   let outText = '';
@@ -593,7 +700,7 @@ async function sendViaSTProfile(cfg, messages, overrides = {}) {
     pushApiDiagLog({ ...baseLog, ok: true, status: 'ST_OK', durationMs: Date.now() - t0, finishReason: 'stop', replyLen: outText.length, reasoningLen: 0, diagnosis: '酒馆连接预设请求成功' });
     return outText;
   }
-  pushApiDiagLog({ ...baseLog, ok: false, status: 'ST_BAD_FMT', durationMs: Date.now() - t0, diagnosis: '酒馆连接预设返回格式异常', rawSnippet: JSON.stringify(res || {}).slice(0, 400) });
+  pushApiDiagLog({ ...baseLog, ok: false, status: 'ST_BAD_FMT', durationMs: Date.now() - t0, diagnosis: '酒馆连接预设返回格式异常', rawSnippet: redactApiDiagSnippet(JSON.stringify(res || {}), 400) });
   throw new Error('酒馆连接预设返回格式异常，未能提取回复文本');
 }
 
@@ -741,6 +848,40 @@ function getDisplayStreamTool() {
 const ATT_WARN_TOKENS = 350000;
 const ATT_HARD_MAX_TOKENS = 800000;
 const ATT_HISTORY_BUDGET_TOKENS = 800000;
+const ATT_SINGLE_FILE_MAX_BYTES = 10 * 1024 * 1024;
+const ATT_BASKET_TOTAL_MAX_BYTES = 25 * 1024 * 1024;
+const ATT_PRESEND_GUARD_BYTES = 5 * 1024 * 1024;
+const ATT_PRESEND_GUARD_TOKENS = 1000000;
+const ATT_IMAGE_SLIDING_WINDOW = 4;
+
+function classifyUpstreamPayloadError(errOrMsg) {
+  if (!errOrMsg) return null;
+  const statusNum = Number(errOrMsg?.status);
+  const msg = String(errOrMsg?.message || errOrMsg || '');
+  if (
+    statusNum === 413
+    || /\b413\b|payload too large|request entity too large|body too large|content too large/i.test(msg)
+  ) {
+    return {
+      kind: 'payload_too_large',
+      code: 413,
+      title: '请求体过大，被中转或网关拒收（HTTP 413）',
+      advice: '建议切换到按需目录读取（开启工具）或减少同时勾选的大文件后重试。',
+    };
+  }
+  if (
+    /\bcontext_length_exceeded\b|maximum context length|too many tokens|exceeds? (?:the )?(?:max|maximum)?\s*(?:context|token)|context window|token limit|input is too long/i.test(msg)
+    || ((statusNum === 400 || /\b400\b/.test(msg)) && /context|token|length/i.test(msg))
+  ) {
+    return {
+      kind: 'context_length',
+      code: 400,
+      title: '内容超出当前模型的上下文上限（HTTP 400）',
+      advice: '建议开启工具按需读取、精简文件篮勾选，或仅保留近 10 楼历史重发。',
+    };
+  }
+  return null;
+}
 
 function estimateAttachmentTokens(text) {
   const s = String(text || '');
@@ -822,6 +963,7 @@ function stripAiThinkingAndWrappers(rawText) {
   const cotTags = 'preset_cot|analysis|summary_trace|think|thinking|thought|thought_process|thought_block|reasoning|cot|diag_cot|scratchpad|antThinking|reflection|inner_thought|roll_number|思考|思考过程|思维链|内部推演|内心独白';
   const cotTagSet = new Set(cotTags.toLowerCase().split('|'));
   s = stripCotXmlBlocksLinear(s, cotTagSet);
+  s = s.replace(/\[MKW_ESCALATE_WORK\]\s*/gi, '');
   if (s.includes('<｜end▁of▁thought｜>')) {
     s = s.replace(/<｜begin▁of▁thought｜>[\s\S]*?<｜end▁of▁thought｜>/gi, '');
   }
@@ -884,7 +1026,14 @@ function safeParseJsonLoose(raw) {
       const ch = input[i];
       const next = input[i + 1] || '';
       if (inStr) {
-        if (esc) { out += ch; esc = false; continue; }
+        if (esc) {
+          if (autoClose && ch === 'u' && input.length - i < 5 && /^u[\da-f]{0,3}$/i.test(input.slice(i))) {
+            out = out.slice(0, -1);
+            esc = false;
+            break;
+          }
+          out += ch; esc = false; continue;
+        }
         if (ch === '\\') { out += ch; esc = true; continue; }
         if (ch === '"') { out += ch; inStr = false; continue; }
         if (ch === '\r') { continue; }
@@ -914,6 +1063,14 @@ function safeParseJsonLoose(raw) {
       if (inStr) {
         if (esc) out = out.slice(0, -1);
         out += '"';
+      } else if (stack.length) {
+        out = out.replace(/([:\[,]\s*)(tru?|tru|fa(?:l(?:s)?)?|nu(?:l)?)\s*$/, (_, before, part) =>
+          before + ({ t: 'true', f: 'false', n: 'null' })[part[0]])
+          .replace(/(\d)\.$/, '$1').replace(/(\d)[eE][+-]?$/, '$1');
+      }
+      if (stack.length > 0 && stack[stack.length - 1] === '}') {
+        // 剥离对象末尾悬空 Key（如 {"summary":"ok","na"）或悬空冒号（如 {"summary":"ok","name":）
+        out = out.replace(/([,{])\s*"(?:\\.|[^"\\])*"\s*:?\s*$/, '$1');
       }
       out = out.replace(/,\s*$/, '');
       while (stack.length > 0) out += stack.pop();
@@ -951,70 +1108,132 @@ function extractBalancedJsonObjects(rawText) {
   const txt = String(rawText || '');
   const results = [];
   const len = txt.length;
-  let i = 0;
+  if (!len || txt.indexOf('{') === -1) return results;
 
-  while (i < len) {
-    const start = txt.indexOf('{', i);
-    if (start === -1) break;
-    let inStr = false;
-    let escaped = false;
-    let depth = 0;
-    let end = -1;
-
-    for (let j = start; j < len; j++) {
-      const ch = txt[j];
-      if (inStr) {
-        if (escaped) { escaped = false; continue; }
-        if (ch === '\\') { escaped = true; continue; }
-        if (ch === '"') inStr = false;
-        continue;
-      }
-      if (ch === '"') { inStr = true; continue; }
-      if (ch === '{') depth++;
-      else if (ch === '}') {
-        depth--;
-        if (depth === 0) {
-          end = j + 1;
-          break;
-        }
+  const attachFences = (start, end, isTruncated = false) => {
+    let fenceStart = start;
+    let fenceEnd = end;
+    const before = txt.slice(Math.max(0, start - 40), start);
+    const openFenceM = before.match(/(?:```(?:json|javascript|js|txt|text)?|<mkw_patch>)[ \t]*\r?\n?[ \t]*$/i);
+    if (openFenceM) {
+      fenceStart = start - openFenceM[0].length;
+    }
+    if (!isTruncated) {
+      const after = txt.slice(end, Math.min(len, end + 40));
+      const closeFenceM = after.match(/^[ \t]*\r?\n?[ \t]*(?:```|<\/mkw_patch>)/i);
+      if (closeFenceM) {
+        fenceEnd = end + closeFenceM[0].length;
       }
     }
+    return { fenceStart, fenceEnd };
+  };
 
-    if (end !== -1) {
-      const candidate = txt.slice(start, end);
-      let parsed = safeParseJsonLoose(candidate);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        let fenceStart = start;
-        let fenceEnd = end;
-        const before = txt.slice(Math.max(0, start - 40), start);
-        const openFenceM = before.match(/(?:```(?:json|javascript|js|txt|text)?|<mkw_patch>)[ \t]*\r?\n?[ \t]*$/i);
-        if (openFenceM) {
-          fenceStart = start - openFenceM[0].length;
-        }
-        const after = txt.slice(end, Math.min(len, end + 40));
-        const closeFenceM = after.match(/^[ \t]*\r?\n?[ \t]*(?:```|<\/mkw_patch>)/i);
-        if (closeFenceM) {
-          fenceEnd = end + closeFenceM[0].length;
-        }
-        results.push({ obj: parsed, start, end, fenceStart, fenceEnd });
-        i = fenceEnd;
-        continue;
+  // 单次 O(n) 线性扫描：用栈收集平衡的 {...} 树森林（仅在花括号内追踪字符串与转义）
+  const openStack = [];
+  const maximalSpans = [];
+  let inStr = false;
+  let escaped = false;
+
+  for (let idx = 0; idx < len; idx++) {
+    const ch = txt[idx];
+    if (openStack.length === 0) {
+      if (ch === '{') {
+        openStack.push(idx);
+        inStr = false;
+        escaped = false;
       }
-    } else if (results.length === 0) {
-      // 未闭合截断 JSON 抢救尝试
+      continue;
+    }
+    if (inStr) {
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '{') {
+      openStack.push(idx);
+    } else if (ch === '}') {
+      const start = openStack.pop();
+      const end = idx + 1;
+      const children = [];
+      while (maximalSpans.length > 0 && maximalSpans[maximalSpans.length - 1].start > start) {
+        children.push(maximalSpans.pop());
+      }
+      if (children.length > 1) children.reverse();
+      maximalSpans.push({ start, end, children });
+    }
+  }
+
+  // 解析平衡对象：顶层区间互不重叠（总字符数 <= len，严格 O(n)）；外层失败时有限预算下探子区间
+  let lastFenceEnd = -1;
+  let descendBudgetChars = Math.min(len * 2, 200000);
+  let descendAttempts = 0;
+  const MAX_DESCEND_ATTEMPTS = 16;
+
+  const trySpanNode = (node, isRoot) => {
+    if (!node || node.start < lastFenceEnd) return;
+    const spanLen = node.end - node.start;
+    if (!isRoot) {
+      if (descendAttempts >= MAX_DESCEND_ATTEMPTS || descendBudgetChars < spanLen) return;
+      descendAttempts++;
+      descendBudgetChars -= spanLen;
+    }
+    const candidate = txt.slice(node.start, node.end);
+    const parsed = safeParseJsonLoose(candidate);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const { fenceStart, fenceEnd } = attachFences(node.start, node.end, false);
+      results.push({ obj: parsed, start: node.start, end: node.end, fenceStart, fenceEnd });
+      lastFenceEnd = fenceEnd;
+      return;
+    }
+    if (Array.isArray(node.children) && node.children.length > 0) {
+      for (let c = 0; c < node.children.length; c++) {
+        if (descendAttempts >= MAX_DESCEND_ATTEMPTS || descendBudgetChars <= 0) break;
+        trySpanNode(node.children[c], false);
+      }
+    }
+  };
+
+  for (let s = 0; s < maximalSpans.length; s++) {
+    trySpanNode(maximalSpans[s], true);
+  }
+
+  // 未闭合截断 JSON 抢救尝试（严格常数次上限，杜绝 O(n^2) 重扫）
+  if (results.length === 0 && openStack.length > 0) {
+    const looksLikeJsonStart = (pos) => {
+      const limit = Math.min(len, pos + 17);
+      for (let k = pos + 1; k < limit; k++) {
+        const c = txt[k];
+        if (c === ' ' || c === '\t' || c === '\r' || c === '\n') continue;
+        return c === '"' || c === '/' || c === '}';
+      }
+      return false;
+    };
+    const candStarts = [];
+    const seen = new Set();
+    const pushCand = (pos) => {
+      if (pos >= 0 && pos < len && !seen.has(pos) && looksLikeJsonStart(pos)) {
+        seen.add(pos);
+        candStarts.push(pos);
+      }
+    };
+    // 优先尝试最外层与紧邻代码围栏的未闭合起点，最多尝试 3 次
+    for (let k = 0; k < openStack.length && candStarts.length < 3; k++) {
+      pushCand(openStack[k]);
+    }
+    for (let k = 0; k < candStarts.length; k++) {
+      const start = candStarts[k];
       const tailCand = txt.slice(start);
       const parsedTrunc = safeParseJsonLoose(tailCand);
       if (parsedTrunc && typeof parsedTrunc === 'object' && !Array.isArray(parsedTrunc)) {
-        let fenceStart = start;
-        const before = txt.slice(Math.max(0, start - 40), start);
-        const openFenceM = before.match(/(?:```(?:json|javascript|js|txt|text)?|<mkw_patch>)[ \t]*\r?\n?[ \t]*$/i);
-        if (openFenceM) fenceStart = start - openFenceM[0].length;
+        const { fenceStart } = attachFences(start, len, true);
         results.push({ obj: parsedTrunc, start, end: len, fenceStart, fenceEnd: len, _truncated: true });
         break;
       }
     }
-    i = start + 1;
   }
+
   return results;
 }
 
@@ -1067,11 +1286,11 @@ function jbExtractPayload(toolCall) {
 }
 
 const MKW_MODULE_META = {
-  taopi: { label: '同人套皮', hasMemory: false },
-  card_mod: { label: '策划', hasMemory: true },
   preset: { label: '统筹', hasMemory: true },
+  card_mod: { label: '策划', hasMemory: true },
   diag: { label: '质检', hasMemory: true },
-  memory: { label: '记忆压缩', hasMemory: false },
+  taopi: { label: '选角', hasMemory: false },
+  memory: { label: '后台总结', hasMemory: false },
 };
 
 function getGlobalApiRef(cfg) {
@@ -1208,7 +1427,21 @@ function resolveModuleRoute(cfg, moduleKey) {
   const defMemMode = 'disabled';
   const defRounds = (moduleKey === 'card_mod' || moduleKey === 'preset') ? 25 : 15;
   const memMode = hasMemory && ['ai', 'local', 'disabled'].includes(slot.memMode) ? slot.memMode : (hasMemory ? defMemMode : 'none');
-  const keepRounds = hasMemory && Number.isFinite(Number(slot.keepRounds)) ? Math.max(1, Math.round(Number(slot.keepRounds))) : defRounds;
+  const rawKeepRounds = slot.keepRounds;
+  const parsedKeepRounds = (
+    rawKeepRounds === null ||
+    rawKeepRounds === undefined ||
+    typeof rawKeepRounds === 'boolean' ||
+    typeof rawKeepRounds === 'object' ||
+    Array.isArray(rawKeepRounds) ||
+    (typeof rawKeepRounds !== 'number' && typeof rawKeepRounds !== 'string') ||
+    (typeof rawKeepRounds === 'string' && !rawKeepRounds.trim())
+  )
+    ? NaN
+    : Number(rawKeepRounds);
+  const keepRounds = hasMemory && Number.isFinite(parsedKeepRounds) && parsedKeepRounds >= 1
+    ? Math.min(100, Math.round(parsedKeepRounds))
+    : defRounds;
 
   return {
     moduleKey,
@@ -1430,21 +1663,23 @@ async function sendModuleChatCompletion(cfg, moduleKey, messages, overrides = {}
 }
 
 function cleanupDeletedRouteRefs(cfg, { deletedEpId = '', deletedPresetId = '' } = {}) {
-  if (!cfg || !cfg.moduleRouting || typeof cfg.moduleRouting !== 'object') return 0;
+  if (!cfg || typeof cfg !== 'object') return 0;
   let count = 0;
-  for (const key of ['taopi', 'card_mod', 'preset', 'diag', 'memory']) {
-    const slot = cfg.moduleRouting[key];
-    if (!slot || typeof slot !== 'object') continue;
-    if (deletedEpId && slot.api === `ep:${deletedEpId}`) {
-      slot.api = '';
-      count++;
-    }
-    if (deletedPresetId && slot.preset === `pre:${deletedPresetId}`) {
-      slot.preset = '';
-      count++;
+  if (cfg.moduleRouting && typeof cfg.moduleRouting === 'object') {
+    for (const key of ['taopi', 'card_mod', 'preset', 'diag', 'memory']) {
+      const slot = cfg.moduleRouting[key];
+      if (!slot || typeof slot !== 'object') continue;
+      if (deletedEpId && slot.api === `ep:${deletedEpId}`) {
+        slot.api = '';
+        count++;
+      }
+      if (deletedPresetId && slot.preset === `pre:${deletedPresetId}`) {
+        slot.preset = '';
+        count++;
+      }
     }
   }
-  if (deletedEpId && cfg.casualChatRouting && cfg.casualChatRouting.api === `ep:${deletedEpId}`) {
+  if (deletedEpId && cfg.casualChatRouting && typeof cfg.casualChatRouting === 'object' && cfg.casualChatRouting.api === `ep:${deletedEpId}`) {
     cfg.casualChatRouting.api = '';
     count++;
   }
@@ -1454,12 +1689,20 @@ function cleanupDeletedRouteRefs(cfg, { deletedEpId = '', deletedPresetId = '' }
 
 const MKW_ESCALATE_WORK_TOKEN = '[MKW_ESCALATE_WORK]';
 
+function extractEscalateWorkDirective(rawText) {
+  const src = String(rawText || '');
+  const escalated = /\[MKW_ESCALATE_WORK\]/i.test(src);
+  const cleanText = escalated ? src.replace(/\[MKW_ESCALATE_WORK\]\s*/gi, '').trim() : src;
+  return { escalated, cleanText };
+}
+
 function normalizeCasualChatRouting(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   return {
     enabled: Boolean(src.enabled),
     api: typeof src.api === 'string' ? src.api.trim() : '',
     routerMode: 'local',
+    supportsVision: src.supportsVision !== false,
   };
 }
 
@@ -1524,18 +1767,57 @@ function buildEffectiveCasualCfg(cfg) {
   };
 }
 
+const NON_VISION_IMAGE_PLACEHOLDER = '[历史图片已省略（当前闲聊模型不支持识图）]';
+
+function sanitizeMessagesForNonVisionModel(messages, placeholder = NON_VISION_IMAGE_PLACEHOLDER) {
+  if (!Array.isArray(messages)) return messages;
+  let changed = false;
+  const out = messages.map((m) => {
+    if (!m || !Array.isArray(m.content)) return m;
+    const hasImg = m.content.some((p) => p && (p.type === 'image_url' || p.type === 'image' || p.type === 'input_image' || p.image_url));
+    if (!hasImg) return m;
+    changed = true;
+    const sanitizedParts = m.content.map((p) => {
+      if (p && (p.type === 'image_url' || p.type === 'image' || p.type === 'input_image' || p.image_url)) {
+        return { type: 'text', text: placeholder };
+      }
+      return p;
+    });
+    const allText = sanitizedParts.every((p) => p && p.type === 'text');
+    if (allText) {
+      const merged = sanitizedParts
+        .map((p) => String(p.text || '').trim())
+        .filter(Boolean)
+        .join('\n');
+      return { ...m, content: merged || placeholder };
+    }
+    return { ...m, content: sanitizedParts };
+  });
+  return changed ? out : messages;
+}
+
 async function sendCasualChatCompletion(cfg, messages, overrides = {}) {
+  if (overrides.borrowWorkModelForVision) {
+    const rawSrc = String(overrides.source || '').trim();
+    return await sendModuleChatCompletion(cfg, overrides.fallbackModuleKey || 'preset', messages, {
+      ...overrides,
+      source: rawSrc || '[带图闲聊·借工作模型看图]',
+    });
+  }
   const effCfg = buildEffectiveCasualCfg(cfg);
   if (!effCfg) {
     return await sendModuleChatCompletion(cfg, overrides.fallbackModuleKey || 'preset', messages, overrides);
   }
   const cr = resolveCasualChatRoute(cfg);
+  const stripForNonVision = cr.supportsVision === false;
+  const safeMessages = stripForNonVision ? sanitizeMessagesForNonVisionModel(messages) : messages;
   const rawSrc = String(overrides.source || '').trim();
   const taggedSrc = rawSrc
     ? (rawSrc.includes('闲聊') ? rawSrc : `${rawSrc}·闲聊`)
     : `[日常闲聊 · ${cr.apiLabel}]`;
-  return await sendChatCompletion(effCfg, messages, {
+  return await sendChatCompletion(effCfg, safeMessages, {
     ...overrides,
+    stripImagesForNonVision: stripForNonVision || Boolean(overrides.stripImagesForNonVision),
     source: taggedSrc,
   });
 }
@@ -1573,10 +1855,11 @@ function splitCasualVisualBubbles(text, maxBubbles = 3) {
 function buildCasualSystemPrompt({ dept = 'preset', staticPersonaBlock = '', summary = '' } = {}) {
   const deptName = dept === 'chat' ? '策划' : (dept === 'diag' ? '质检' : '统筹');
   return [
-    `当前是玩家在幕后工坊「${deptName}」对话框里与你的日常闲聊（本轮无需修改预设/世界书/角色卡/变量，严禁输出任何 JSON 补丁、代码块或工程协议模板）。`,
-    '请完全以当前值班同事的现代白话自然聊天、接梗、聊吃喝作息、回答排班或聊工坊同事；自然口语可分 2~3 个短段回复、段间空一行（像微信连发两三条消息一样轻松），如涉及近期同事交接动态按自然口吻一笔带过即可。',
+    `当前是玩家在幕后工坊「${deptName}」对话框里与你的日常闲聊（无需改预设/世界书/角色卡/变量，严禁输出 JSON 补丁、代码块或工程模板）。`,
+    '按下方值班同事性格用自然现代白话像微信好友一样轻松聊天：字数跟老板的话走，对方只发一句短话时直接回 1~2 句短口语（约 15~60 字，默认 1 段，聊兴起最多拆 2 个短段、段间空一行），严禁为了凑段数硬写三段长文；严禁每轮主动报备自己此刻在干嘛、喝什么或播报同事排班，严禁每轮末尾固定抛反问句或催睡觉，接完梗自然收住即可；若对方托你给其他同事带话，按自己性格自然应下即可。',
+    '若本轮消息或附带图片实际上是具体的酒馆/预设/世界书/变量/修 Bug 工程需求（需要动用工程工具或输出 JSON 补丁），请在回复最开头输出 [MKW_ESCALATE_WORK] 并紧跟一句简短的交接提示。',
     staticPersonaBlock,
-    summary ? `<较早一起共事时的大概印象（仅作自然回忆参考，切勿在对话中提“压缩/摘要/备忘录”，回答时间只用模糊口语如“前几天/昨天下午/早上八点多”，绝不精确报几点几分）>
+    summary ? `<较早一起共事时的大概印象（仅作自然回忆参考，勿提“压缩/摘要/备忘录”，时间只用模糊口语）>
 ${summary}
 </较早一起共事时的大概印象>` : '',
   ].filter(Boolean).join('\n\n');
@@ -1596,31 +1879,38 @@ function parseCasualRouterVerdict(rawText) {
   return '';
 }
 
+const SHARED_OFFICE_WORK_REGEX = /方案[一二三四五六七八九十\dA-Za-z]?|第[一二三四五1-5](?:个|套)?方案|(?:先用|就用|采用|采纳|选|按)(?:方案|第[一二三四五1-5]|A|B|C)|怎么改|帮我改|找你改|帮我查|帮我看|帮我审|帮我写|改一下|改一改|改掉|改成|改为|改吧|重改|大改|微调|调整|优化|润色|精修|重构|扩写|缩写|删掉|去掉|加一条|删一条|补一条|替换|合并|拆分|落地|落盘|动手改|开始改|直接改|按这个改|按这个来|拍板|写一个|生成一个|对比一下|核对|排查|分析一下|规则|条款|逻辑|机制|触发条件|权重|阈值|公式|版本|patch/i;
+const WORK_FOLLOWUP_HEAD_REGEX = /^(?:行|好|好的|可以|就按|按刚才|按上面|按这个|先用|就用|采用|采纳|选|继续|展开|改吧|动手|执行|应用|来吧|嗯|ok|yes|同意|照做|就这样|没问题|不错|赞同|可行|搞吧|弄吧|开始吧|第[一二三四五1-5])/i;
+const WORK_FOLLOWUP_BODY_REGEX = /再加|顺便|补上|补充|保留|加上|不要第|去掉第|换一个|换成|改回|再看看|再改|太狠|太弱|太强|太长|太短|不够|有点长|有点短/i;
+const CASUAL_CLOSING_REGEX = /(?:晚安|早安|睡觉|早点睡|休息|吃饭|吃啥|吃什么|午饭|晚饭|早餐|宵夜|下班|摸鱼|辛苦了|拜拜|再见)/i;
+
 async function decideCasualOrWorkRoute({
   cfg,
   moduleKey = 'preset',
   userText = '',
   hasNewImages = false,
+  hasHistoryImages = false,
   hasAttachments = false,
   hasCheckedItems = false,
+  hasPendingHandoff = false,
   lastAssistantMsg = null,
   hardWorkRegex = null,
   signal = null,
 } = {}) {
   const cr = resolveCasualChatRoute(cfg);
   if (!cr.active) {
-    return { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false, route: null };
+    return { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+  }
+  if (hasPendingHandoff) {
+    return { mode: 'work', via: 'local_rule', reason: '携带跨部门交接单', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
   const clean = String(userText || '').trim();
-  if (!clean && !hasNewImages) {
-    return { mode: 'work', via: 'local_rule', reason: '空指令兜底', casualActive: true, route: null };
+  const isEmptyOrImgPlaceholder = !clean || clean === '请查看附带的图片。' || clean === '请分析我上传的附件并给出建议。';
+  if (isEmptyOrImgPlaceholder) {
+    return { mode: 'work', via: 'local_rule', reason: hasNewImages ? '仅传图默认走工作' : '空指令兜底', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
-  // v1.9.10 意图优先：文件篮常驻附件、已勾选条目与工具常开状态绝不劫持纯闲聊；仅本轮新传图 / 命中工作意图 / 承接待办才走工作通道
-  if (hasNewImages) {
-    return { mode: 'work', via: 'local_rule', reason: '本轮附带图片', casualActive: true, route: null };
-  }
-  if (hardWorkRegex && hardWorkRegex.test(clean)) {
-    return { mode: 'work', via: 'local_rule', reason: '命中工作意图', casualActive: true, route: null };
+  if ((hardWorkRegex && hardWorkRegex.test(clean)) || SHARED_OFFICE_WORK_REGEX.test(clean)) {
+    return { mode: 'work', via: 'local_rule', reason: hasNewImages ? '带图命中工作意图' : '命中工作意图', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
   const prevHasPendingWork = Boolean(
     lastAssistantMsg && lastAssistantMsg.role === 'assistant'
@@ -1631,20 +1921,43 @@ async function decideCasualOrWorkRoute({
       || (lastAssistantMsg.diagResult && (lastAssistantMsg.diagResult.messageFix?.needed || lastAssistantMsg.diagResult.variableFix?.needed) && !lastAssistantMsg.msgApplied && !lastAssistantMsg.varApplied)
     )
   );
-  if (prevHasPendingWork && /^(?:行|好|好的|可以|就按|按刚才|按上面|继续|展开|改吧|执行|应用|来吧|嗯|ok|yes|同意|照做|就这样)/i.test(clean)) {
-    return { mode: 'work', via: 'local_rule', reason: '承接上轮待办', casualActive: true, route: null };
+  const lastAiTs = Number(lastAssistantMsg?.ts || lastAssistantMsg?.timestamp || 0);
+  const prevWasRecentWork = Boolean(
+    lastAssistantMsg && lastAssistantMsg.role === 'assistant'
+    && !lastAssistantMsg._isPureChat
+    && lastAssistantMsg.routeKind !== 'casual'
+    && (!lastAiTs || (Date.now() - lastAiTs) <= 30 * 60 * 1000)
+  );
+  if (prevHasPendingWork && (WORK_FOLLOWUP_HEAD_REGEX.test(clean) || WORK_FOLLOWUP_BODY_REGEX.test(clean))) {
+    return { mode: 'work', via: 'local_rule', reason: '承接上轮待办', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
-  return { mode: 'casual', via: 'local_rule', reason: '闲聊分流', casualActive: true, route: cr };
+  if (prevWasRecentWork && !CASUAL_CLOSING_REGEX.test(clean) && (WORK_FOLLOWUP_HEAD_REGEX.test(clean) || WORK_FOLLOWUP_BODY_REGEX.test(clean))) {
+    return { mode: 'work', via: 'local_rule', reason: '承接上轮工作讨论', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+  }
+  const borrowWorkModelForVision = Boolean(hasNewImages && !cr.supportsVision);
+  const stripHistoryImagesForNonVision = Boolean(!hasNewImages && hasHistoryImages && !cr.supportsVision);
+  return {
+    mode: 'casual',
+    via: 'local_rule',
+    reason: hasNewImages
+      ? (borrowWorkModelForVision ? '带图闲聊(借工作模型看图)' : '带图闲聊分流')
+      : (stripHistoryImagesForNonVision ? '闲聊分流(历史图已省略)' : '闲聊分流'),
+    casualActive: true,
+    route: cr,
+    borrowWorkModelForVision,
+    stripHistoryImagesForNonVision,
+  };
 }
 
 
-// ==================== v1.8.6 10人个人长期记忆三层自动压缩引擎 ====================
+// ==================== v1.8.6 全员个人长期记忆三层自动压缩引擎 ====================
 const PERSONA_COMPRESS_LOCKS = Object.create(null);
 
 function resolvePersonaMemoryConfig(cfg) {
   const pm = cfg && typeof cfg.personaMemory === 'object' && cfg.personaMemory ? cfg.personaMemory : {};
   const mode = pm.mode === 'ai' ? 'ai' : 'local';
-  const rawCycle = Number(pm.cycleRounds);
+  const v = typeof pm.cycleRounds === 'string' ? pm.cycleRounds.trim() : pm.cycleRounds;
+  const rawCycle = (v === null || v === undefined || v === '' || typeof v === 'boolean') ? NaN : Number(v);
   const cycleRounds = Number.isFinite(rawCycle) ? Math.max(5, Math.min(200, Math.round(rawCycle))) : 50;
   return { mode, cycleRounds };
 }
@@ -1729,7 +2042,7 @@ function parsePersonaCompressionJson(rawText) {
       const obj = JSON.parse(jsonStr);
       if (obj && typeof obj === 'object') {
         const ep = obj.episode && typeof obj.episode === 'object' ? obj.episode : {};
-        const summary = String(ep.summary || obj.summary || '').trim();
+        const summary = typeof (ep.summary || obj.summary) === 'string' ? (ep.summary || obj.summary).trim() : '';
         const keywords = Array.isArray(ep.keywords) ? ep.keywords : (Array.isArray(obj.keywords) ? obj.keywords : []);
         const patch = obj.profilePatch && typeof obj.profilePatch === 'object' ? obj.profilePatch : {};
         if (summary) {
@@ -1738,12 +2051,7 @@ function parsePersonaCompressionJson(rawText) {
       }
     } catch {}
   }
-  if (cleaned.length >= 20) {
-    return {
-      episode: { summary: cleaned.slice(0, 800), keywords: [] },
-      profilePatch: {},
-    };
-  }
+  // 未得到结构化摘要时保留原始对话，交给下次压缩重试。
   return null;
 }
 
@@ -1819,24 +2127,16 @@ async function compressPersonaMemoryIfNeeded(personaId, personaDisplayName = '',
     ])).slice(0, 8);
     const compMsgs = buildPersonaMemoryCompressionMessages(pName, longMem.coreProfile, batch, periodWorkHighlights);
 
-    const memRoute = resolveModuleRoute(cfg, 'memory');
     const casualRoute = resolveCasualChatRoute(cfg);
     let rawReply = '';
-    if (!memRoute.apiInherited) {
-      rawReply = await sendModuleChatCompletion(cfg, 'memory', compMsgs, {
-        temperature: 0.3,
-        maxTokens: 4096,
-        source: `[个人记忆压缩 · ${pName}]`,
-      });
-    } else if (casualRoute.active) {
+    if (casualRoute.active) {
       rawReply = await sendCasualChatCompletion(cfg, compMsgs, {
         temperature: 0.3,
         maxTokens: 4096,
         source: `[个人记忆压缩 · ${pName}]`,
-        fallbackModuleKey: 'memory',
       });
     } else {
-      rawReply = await sendModuleChatCompletion(cfg, 'memory', compMsgs, {
+      rawReply = await sendChatCompletion(cfg, compMsgs, {
         temperature: 0.3,
         maxTokens: 4096,
         source: `[个人记忆压缩 · ${pName}]`,
@@ -1875,12 +2175,39 @@ async function compressPersonaMemoryIfNeeded(personaId, personaDisplayName = '',
       updatedAt: Date.now(),
     };
 
-    // 先落盘长期记忆，确认成功后再永久删除已封存的这批原话
+    // 先落盘长期记忆，确认成功后再重新读取最新队列，仅剥离已封存的 batch 前缀，保留压缩期间新追加的消息
     const saved = await savePersonaLongMemory(pid, nextLongMem);
     if (!saved) {
       return { compressed: false, mode: 'ai', reason: 'save_failed', personaId: pid };
     }
-    await replacePersonaMemory(pid, remaining);
+    const latestMsgs = await loadPersonaMemory(pid);
+    const msgBody = (m) => String(m?.text ?? m?.content ?? '');
+    const sameMsg = (a, b) => Boolean(a && b && a.role === b.role && Number(a.ts || 0) === Number(b.ts || 0) && msgBody(a) === msgBody(b));
+    let matchedPrefix = 0;
+    while (matchedPrefix < batch.length && matchedPrefix < latestMsgs.length && sameMsg(latestMsgs[matchedPrefix], batch[matchedPrefix])) {
+      matchedPrefix++;
+    }
+    let nextRemaining;
+    if (matchedPrefix === batch.length) {
+      nextRemaining = latestMsgs.slice(batch.length);
+    } else {
+      const pendingCounts = new Map();
+      for (const b of batch) {
+        const k = `${b.role}|${Number(b.ts || 0)}|${msgBody(b)}`;
+        pendingCounts.set(k, (pendingCounts.get(k) || 0) + 1);
+      }
+      nextRemaining = [];
+      for (const m of latestMsgs) {
+        const k = `${m.role}|${Number(m.ts || 0)}|${msgBody(m)}`;
+        const cnt = pendingCounts.get(k) || 0;
+        if (cnt > 0) {
+          pendingCounts.set(k, cnt - 1);
+        } else {
+          nextRemaining.push(m);
+        }
+      }
+    }
+    await replacePersonaMemory(pid, nextRemaining);
     return {
       compressed: true,
       mode: 'ai',
@@ -1888,7 +2215,7 @@ async function compressPersonaMemoryIfNeeded(personaId, personaDisplayName = '',
       personaName: pName,
       archivedRounds: Math.floor(batch.length / 2),
       episodeCount: nextLongMem.episodes.length,
-      remainingRounds: Math.floor(remaining.length / 2),
+      remainingRounds: Math.floor(nextRemaining.length / 2),
       episode: newEpisode,
     };
   } catch (err) {

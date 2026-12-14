@@ -47,9 +47,11 @@ export function assembleBundle(rootDir) {
     .join('\n');
 
   const parts = JS_MODULE_ORDER.map((rel) => fs.readFileSync(path.join(rootDir, rel), 'utf8'));
+  const verMatch = (parts[0] || '').match(/const\s+EXT_VERSION\s*=\s*'([^']+)'/);
+  const extVersion = verMatch ? verMatch[1] : '0.0.0';
 
   return `/**
- * 幕后工坊 1.9.8（原《万能助手》升级版，完全兼容旧版数据与备份）
+ * 幕后工坊 ${extVersion}（完全兼容旧版数据与备份）
  * 兼容：TT酒馆（安卓/iOS/桌面）与 SillyTavern 1.19+
  */
 (() => {

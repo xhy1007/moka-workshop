@@ -1,6 +1,6 @@
 // ===== src/modules/diag_assistant/index.js =====
 // 独立插件：🩺 变量诊断（实时变量编辑器 + 预设条目管理，1.1.1 高质感 UI 重构版）
-const MKW_DiagAssistant = { renderManualPresetInto: null };
+const MKW_DiagAssistant = { renderManualPresetInto: null, dispose: null };
 
 function registerDiagAssistantPlugin() {
   if (typeof MKW_TabRegistry === 'undefined') return;
@@ -24,6 +24,9 @@ function registerDiagAssistantPlugin() {
     title: '质检',
     icon: '🩺',
     mount(container) {
+      if (typeof MKW_DiagAssistant.dispose === 'function') {
+        try { MKW_DiagAssistant.dispose(); } catch {}
+      }
       let subTab = 'auto'; // 'auto' | 'vars'
       let activeManualHost = null;
       let activeManualBody = null;
@@ -32,6 +35,11 @@ function registerDiagAssistantPlugin() {
       let presetFilter = '';
       let lastHostSig = '';
       let boundStEvents = false;
+      let boundEventSource = null;
+      let boundSyncHandler = null;
+      const boundStEventNames = [];
+      const diagBusCleanups = [];
+      let isMountDisposed = false;
 
       function notify(msg) {
         if (typeof showToast === 'function') showToast(msg);
@@ -103,12 +111,19 @@ function registerDiagAssistantPlugin() {
       }
 
       function bindTavernPresetEvents() {
-        if (boundStEvents) return;
+        if (boundStEvents || isMountDisposed) return;
         const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
-        if (!ctx?.eventSource?.on) return;
+        const es = ctx?.eventSource;
+        if (!es || typeof es.on !== 'function') return;
+        const et = ctx?.event_types || {};
+        const eventsToBind = [];
+        if (et.PRESET_CHANGED) eventsToBind.push(et.PRESET_CHANGED);
+        if (et.SETTINGS_UPDATED && et.SETTINGS_UPDATED !== et.PRESET_CHANGED) eventsToBind.push(et.SETTINGS_UPDATED);
+        if (eventsToBind.length === 0) return;
         boundStEvents = true;
-        const onSync = () => {
-          if (typeof MKW_PresetManager === 'undefined') return;
+        boundEventSource = es;
+        boundSyncHandler = () => {
+          if (isMountDisposed || typeof MKW_PresetManager === 'undefined') return;
           // v1.8.15 关闭工坊期间彻底休眠隐藏 DOM 重绘，仅记脏标记，下次打开时一次性同步
           if (!isWorkshopModalOpen()) {
             presetSyncDirty = true;
@@ -122,9 +137,29 @@ function registerDiagAssistantPlugin() {
           }
         };
         try {
-          if (ctx.event_types?.PRESET_CHANGED) ctx.eventSource.on(ctx.event_types.PRESET_CHANGED, onSync);
-          if (ctx.event_types?.SETTINGS_UPDATED) ctx.eventSource.on(ctx.event_types.SETTINGS_UPDATED, onSync);
+          for (const evName of eventsToBind) {
+            es.on(evName, boundSyncHandler);
+            boundStEventNames.push(evName);
+          }
         } catch {}
+      }
+
+      function unbindTavernPresetEvents() {
+        if (boundEventSource && boundSyncHandler && boundStEventNames.length > 0) {
+          for (const evName of boundStEventNames) {
+            try {
+              if (typeof boundEventSource.removeListener === 'function') {
+                boundEventSource.removeListener(evName, boundSyncHandler);
+              } else if (typeof boundEventSource.off === 'function') {
+                boundEventSource.off(evName, boundSyncHandler);
+              }
+            } catch {}
+          }
+        }
+        boundStEventNames.length = 0;
+        boundEventSource = null;
+        boundSyncHandler = null;
+        boundStEvents = false;
       }
 
       if (typeof MKW_AutoDiag !== 'undefined') {
@@ -188,10 +223,20 @@ function registerDiagAssistantPlugin() {
         if (container && container.isConnected !== false) renderShell();
       }
 
-      if (typeof MKW_EventBus !== 'undefined') {
-        MKW_EventBus.on('host:card_changed', () => refreshOnCardChange(true));
-        MKW_EventBus.on('diag:refresh', () => refreshOnCardChange(false));
-        MKW_EventBus.on('vars:dirty', () => {
+      if (typeof MKW_EventBus !== 'undefined' && typeof MKW_EventBus.on === 'function') {
+        const addDiagBus = (evName, fn) => {
+          const unsub = MKW_EventBus.on(evName, fn);
+          diagBusCleanups.push(() => {
+            try {
+              if (typeof unsub === 'function') unsub();
+              else if (typeof MKW_EventBus.off === 'function') MKW_EventBus.off(evName, fn);
+            } catch {}
+          });
+        };
+        addDiagBus('host:card_changed', () => { if (!isMountDisposed) refreshOnCardChange(true); });
+        addDiagBus('diag:refresh', () => { if (!isMountDisposed) refreshOnCardChange(false); });
+        addDiagBus('vars:dirty', () => {
+          if (isMountDisposed) return;
           varEditorDirty = true;
           if (isWorkshopModalOpen() && subTab === 'vars' && typeof MKW_VarEditor !== 'undefined') {
             varEditorDirty = false;
@@ -200,7 +245,8 @@ function registerDiagAssistantPlugin() {
             if (body) MKW_VarEditor.mount(body, notify);
           }
         });
-        MKW_EventBus.on('persona:changed', () => {
+        addDiagBus('persona:changed', () => {
+          if (isMountDisposed) return;
           if (!isWorkshopModalOpen()) { pendingCardRefresh = true; return; }
           if (container && container.isConnected !== false) renderShell();
         });
@@ -318,7 +364,12 @@ function registerDiagAssistantPlugin() {
             renderPicker();
           };
         });
-        rootEl.querySelector('#mkw_anchor_q')?.addEventListener('input', renderPicker);
+        let anchorSearchTimer = null;
+        rootEl.querySelector('#mkw_anchor_q')?.addEventListener('input', () => {
+          if (anchorSearchTimer) clearTimeout(anchorSearchTimer);
+          anchorSearchTimer = setTimeout(() => { anchorSearchTimer = null; renderPicker(); }, 150);
+        });
+        diagBusCleanups.push(() => { if (anchorSearchTimer) { clearTimeout(anchorSearchTimer); anchorSearchTimer = null; } });
         renderPicker();
 
         return () => ({ mode, anchorId });
@@ -704,10 +755,17 @@ function registerDiagAssistantPlugin() {
           MKW_PresetManager.loadPresetDraft(selectedPreset);
           renderPresetManagerView(body, false);
         });
+        let pmSearchTimer = null;
         body.querySelector('#mkw_pm_search')?.addEventListener('input', (e) => {
-          presetFilter = e.target.value;
-          renderPresetManagerView(body, false);
+          const val = e.target.value;
+          if (pmSearchTimer) clearTimeout(pmSearchTimer);
+          pmSearchTimer = setTimeout(() => {
+            pmSearchTimer = null;
+            presetFilter = val;
+            renderPresetManagerView(body, false);
+          }, 150);
         });
+        diagBusCleanups.push(() => { if (pmSearchTimer) { clearTimeout(pmSearchTimer); pmSearchTimer = null; } });
         body.querySelector('#mkw_pm_basket')?.addEventListener('click', () => openPresetModal('basket', null));
         body.querySelector('#mkw_pm_add')?.addEventListener('click', () => openPresetModal('add', null));
         body.querySelector('#mkw_pm_discard')?.addEventListener('click', () => {
@@ -721,8 +779,8 @@ function registerDiagAssistantPlugin() {
           renderPresetManagerView(body, true);
           notify(`已应用 ${res.appliedCount} 处改动并保存预设「${res.presetName}」`);
         });
-        body.querySelector('#mkw_pm_rollback')?.addEventListener('click', () => {
-          const res = MKW_PresetManager.rollbackLast();
+        body.querySelector('#mkw_pm_rollback')?.addEventListener('click', async () => {
+          const res = await MKW_PresetManager.rollbackLast();
           notify(res.ok ? `已还原预设「${res.presetName}」` : (res.reason || '暂无快照'));
           renderPresetManagerView(body, true);
         });
@@ -817,7 +875,30 @@ function registerDiagAssistantPlugin() {
         renderPresetManagerView(activeManualBody, false);
       };
 
+      MKW_DiagAssistant.dispose = () => {
+        isMountDisposed = true;
+        unbindTavernPresetEvents();
+        while (diagBusCleanups.length > 0) {
+          const fn = diagBusCleanups.pop();
+          try { fn(); } catch {}
+        }
+        activeManualHost = null;
+        activeManualBody = null;
+        MKW_DiagAssistant.renderManualPresetInto = null;
+        if (typeof MKW_AutoDiagUi !== 'undefined' && typeof MKW_AutoDiagUi.dispose === 'function') {
+          try { MKW_AutoDiagUi.dispose(); } catch {}
+        }
+        if (typeof MKW_AutoDiag !== 'undefined' && typeof MKW_AutoDiag.setOnUpdate === 'function') {
+          try { MKW_AutoDiag.setOnUpdate(null); } catch {}
+        }
+      };
+
       renderShell();
+    },
+    unmount() {
+      if (typeof MKW_DiagAssistant.dispose === 'function') {
+        try { MKW_DiagAssistant.dispose(); } catch {}
+      }
     }
   });
 }

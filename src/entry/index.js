@@ -16,8 +16,9 @@ let sealIdleId = null;
 let firstWatchTimer = null;
 let obsTimeoutTimer = null;
 let lastWatchedAvatar = '';
-let disposed = false;
 const hostCleanupFns = [];
+const lifecycleVisDocs = [];
+const lifecyclePageHideWins = [];
 
 function registerHostListener(es, eventName, fn) {
   if (!es || typeof es.on !== 'function' || !eventName) return false;
@@ -64,9 +65,18 @@ function setEntryPref(key, enabled) {
   if (!next.wand && !next.orb) {
     return { ok: false, reason: '至少保留 1 个入口，防止关闭后无法呼出幕后工坊' };
   }
-  if (!cfg.ui || typeof cfg.ui !== 'object') cfg.ui = {};
-  cfg.ui.entries = next;
-  try { saveConfig(cfg); } catch {}
+  try {
+    if (typeof updateConfig === 'function') {
+      cfg = updateConfig((draft) => {
+        if (!draft.ui || typeof draft.ui !== 'object') draft.ui = {};
+        draft.ui.entries = next;
+      }, { fieldGroup: 'ui' });
+    } else {
+      if (!cfg.ui || typeof cfg.ui !== 'object') cfg.ui = {};
+      cfg.ui.entries = next;
+      saveConfig(cfg);
+    }
+  } catch (err) { storageWarning('setEntryPref', err); }
   syncWorkshopEntries();
   return { ok: true, entries: next };
 }
@@ -79,12 +89,22 @@ function getOrbPosPref() {
 }
 
 function saveOrbPosPref(side, topPct) {
-  if (!cfg.ui || typeof cfg.ui !== 'object') cfg.ui = {};
-  cfg.ui.orbPos = {
+  const nextOrbPos = {
     side: side === 'left' ? 'left' : 'right',
     topPct: Math.max(10, Math.min(86, Math.round(Number(topPct) || 68))),
   };
-  try { saveConfig(cfg); } catch {}
+  try {
+    if (typeof updateConfig === 'function') {
+      cfg = updateConfig((draft) => {
+        if (!draft.ui || typeof draft.ui !== 'object') draft.ui = {};
+        draft.ui.orbPos = nextOrbPos;
+      }, { fieldGroup: 'ui' });
+    } else {
+      if (!cfg.ui || typeof cfg.ui !== 'object') cfg.ui = {};
+      cfg.ui.orbPos = nextOrbPos;
+      saveConfig(cfg);
+    }
+  } catch (err) { storageWarning('saveOrbPosPref', err); }
 }
 
 function scheduleCardSwitchSeal(emitSwitchEvent = true) {
@@ -140,9 +160,79 @@ function checkWatchedAvatarChange() {
   } catch {}
 }
 
+function onWorkshopVisibilityChange(ev) {
+  if (disposed) return;
+  let doc = null;
+  try {
+    doc = (ev && ev.currentTarget && typeof ev.currentTarget.visibilityState === 'string')
+      ? ev.currentTarget
+      : (getTopWin()?.document || document);
+  } catch {
+    doc = typeof document !== 'undefined' ? document : null;
+  }
+  if (!doc) return;
+  try {
+    if (doc.visibilityState === 'hidden') {
+      if (typeof flushPendingStSettingsSync === 'function') flushPendingStSettingsSync();
+    } else if (doc.visibilityState === 'visible') {
+      if (typeof syncAllCloudStateFromHost === 'function') {
+        const res = syncAllCloudStateFromHost();
+        if (res?.tombstoneApplied) {
+          if (typeof loadConfig === 'function') cfg = loadConfig();
+          if (typeof MKW_EventBus !== 'undefined') {
+            MKW_EventBus.emit('config:synced', cfg);
+            MKW_EventBus.emit('cloudState:synced', res);
+          }
+        } else if (res?.updated) {
+          if (typeof loadConfig === 'function') cfg = loadConfig();
+          if (typeof MKW_EventBus !== 'undefined') {
+            MKW_EventBus.emit('config:synced', res.cfg || cfg);
+            MKW_EventBus.emit('cloudState:synced', res);
+          }
+        }
+      } else if (typeof syncConfigFromHost === 'function') {
+        const res = syncConfigFromHost();
+        if (res?.updated) {
+          if (res.cfg && typeof cfg !== 'undefined') cfg = res.cfg;
+          else if (typeof loadConfig === 'function') cfg = loadConfig();
+          if (typeof MKW_EventBus !== 'undefined') {
+            MKW_EventBus.emit('config:synced', res.cfg || cfg);
+            MKW_EventBus.emit('cloudState:synced', res);
+          }
+        }
+      }
+    }
+  } catch (err) { storageWarning('onWorkshopVisibilityChange', err); }
+}
+
+function onWorkshopPageHide() {
+  try {
+    if (typeof flushPendingStSettingsSync === 'function') flushPendingStSettingsSync();
+  } catch (err) { storageWarning('onWorkshopPageHide', err); }
+  disposeWorkshop();
+}
+
+function bindWorkshopVisibilityListeners() {
+  if (disposed || lifecycleVisDocs.length > 0) return;
+  try {
+    const topDoc = getTopWin()?.document;
+    if (topDoc && typeof topDoc.addEventListener === 'function') {
+      topDoc.addEventListener('visibilitychange', onWorkshopVisibilityChange);
+      lifecycleVisDocs.push(topDoc);
+    }
+  } catch {}
+  try {
+    if (typeof document !== 'undefined' && document && !lifecycleVisDocs.includes(document) && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onWorkshopVisibilityChange);
+      lifecycleVisDocs.push(document);
+    }
+  } catch {}
+}
+
 function disposeWorkshop() {
   if (disposed) return;
   disposed = true;
+  try { if (typeof flushPendingStSettingsSync === 'function') flushPendingStSettingsSync(); } catch {}
   if (bootTimer) { clearInterval(bootTimer); bootTimer = null; }
   try { albRevokeThumbs(true); albRevokeFull(); } catch {}
   if (cardWatchTimer) { clearInterval(cardWatchTimer); cardWatchTimer = null; }
@@ -154,7 +244,21 @@ function disposeWorkshop() {
   if (firstWatchTimer) { clearTimeout(firstWatchTimer); firstWatchTimer = null; }
   if (obsTimeoutTimer) { clearTimeout(obsTimeoutTimer); obsTimeoutTimer = null; }
   if (typeof orbResizeCleanup === 'function') { try { orbResizeCleanup(); } catch {} orbResizeCleanup = null; }
-  try { window.removeEventListener('pagehide', disposeWorkshop); } catch {}
+  while (lifecycleVisDocs.length > 0) {
+    const d = lifecycleVisDocs.pop();
+    try { d.removeEventListener('visibilitychange', onWorkshopVisibilityChange); } catch {}
+  }
+  while (lifecyclePageHideWins.length > 0) {
+    const w = lifecyclePageHideWins.pop();
+    try { w.removeEventListener('pagehide', onWorkshopPageHide); } catch {}
+  }
+  try { window.removeEventListener('pagehide', onWorkshopPageHide); } catch {}
+  try {
+    const tw = getTopWin();
+    if (tw && tw !== window) tw.removeEventListener('pagehide', onWorkshopPageHide);
+    if (tw?.document) tw.document.removeEventListener('visibilitychange', onWorkshopVisibilityChange);
+  } catch {}
+  try { document.removeEventListener('visibilitychange', onWorkshopVisibilityChange); } catch {}
   try { document.removeEventListener('DOMContentLoaded', boot); } catch {}
   if (bootObs) { try { bootObs.disconnect(); } catch {} bootObs = null; }
   while (hostCleanupFns.length > 0) {
@@ -163,6 +267,7 @@ function disposeWorkshop() {
   }
   try { if (typeof unbindConfigStorageListener === 'function') unbindConfigStorageListener(); } catch {}
   try { if (typeof cancelIdlePersonaHydration === 'function') cancelIdlePersonaHydration(); } catch {}
+  try { if (typeof MKW_Updater !== 'undefined') MKW_Updater.dispose?.(); } catch {}
   try { if (typeof MKW_Personas !== 'undefined') MKW_Personas.dispose?.(); } catch {}
   try { if (typeof disposeWorkbenchListeners === 'function') disposeWorkbenchListeners(); } catch {}
   try { if (typeof MKW_DraftStore !== 'undefined') MKW_DraftStore.flush?.(); } catch {}
@@ -233,6 +338,7 @@ function mountFloatingOrb() {
   orb.className = 'trtp-float-orb';
   orb.setAttribute('role', 'button');
   orb.setAttribute('tabindex', '0');
+  orb.setAttribute('aria-label', '打开幕后工坊');
   orb.setAttribute('title', `${EXT_NAME}（单点呼出，拖动可换侧或调高度）`);
   orb.innerHTML = `<span class="trtp-float-orb-ico"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3L14.2 9.8L21 12L14.2 14.2L12 21L9.8 14.2L3 12L9.8 9.8Z"/></svg><span class="trtp-float-orb-dot"></span></span>`;
 
@@ -263,20 +369,38 @@ function mountFloatingOrb() {
     const vh = Math.max(240, topWin.innerHeight || 640);
     const vw = Math.max(240, topWin.innerWidth || 390);
     const { minTop, maxTop } = getOrbVerticalBounds(vh);
+    let safeLeft = 0;
+    let safeRight = 0;
+    try {
+      if (typeof getSafeAreaInsetsPx === 'function') {
+        const insets = getSafeAreaInsetsPx();
+        safeLeft = Math.max(0, Number(insets?.safeLeft) || 0);
+        safeRight = Math.max(0, Number(insets?.safeRight) || 0);
+      }
+    } catch {}
     const topPx = Math.max(minTop, Math.min(maxTop, Math.round((pos.topPct / 100) * vh)));
     orb.style.top = `${topPx}px`;
     orb.classList.remove('dock-left', 'dock-right');
     if (pos.side === 'left') {
       orb.classList.add('dock-left');
-      orb.style.left = '0px';
+      orb.style.left = `${safeLeft}px`;
     } else {
       orb.classList.add('dock-right');
-      orb.style.left = `${Math.max(0, vw - 22)}px`;
+      orb.style.left = `${Math.max(safeLeft, vw - safeRight - 22)}px`;
     }
   };
 
+  orb.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleModal();
+    }
+  });
+
   orb.addEventListener('pointerdown', (e) => {
     if (e.button !== undefined && e.button !== 0) return;
+    if (!Number.isFinite(e?.clientX) || !Number.isFinite(e?.clientY)) return;
     e.stopPropagation();
     if (orbAutoDockTimer) { clearTimeout(orbAutoDockTimer); orbAutoDockTimer = null; }
     try { orb.setPointerCapture(e.pointerId); } catch {}
@@ -361,6 +485,8 @@ function bindHelperScriptButton() {
     const eon = typeof eventOn === 'function' ? eventOn : getTopWin()?.eventOn;
     if (typeof gbe === 'function' && typeof eon === 'function') {
       const candidateNames = new Set([
+        '幕后工坊',
+        EXT_NAME,
         '🪄 幕后工坊',
         `🪄 ${EXT_NAME}`,
       ]);
@@ -408,7 +534,9 @@ function bindHostCardSwitchWatcher() {
   }
   if (!cardWatchTimer) {
     // 仅做轻量 avatar/name 兜底检查（0 深拷贝、0 变量读取），间隔 5 秒
-    cardWatchTimer = setInterval(checkWatchedAvatarChange, 5000);
+    cardWatchTimer = setInterval(() => {
+      if (!getTopWin().document.hidden) checkWatchedAvatarChange();
+    }, 5000);
   }
   if (firstWatchTimer) clearTimeout(firstWatchTimer);
   firstWatchTimer = setTimeout(() => { firstWatchTimer = null; checkWatchedAvatarChange(); }, 1200);
@@ -427,10 +555,10 @@ function scheduleSilentUpdateCheck() {
     updateCheckTimer = null;
     if (disposed) return;
     MKW_Updater.checkForUpdate({ force: false, timeoutMs: 4500 })
-      .then((res) => {
+      .then(() => {
         if (disposed) return;
         try {
-          if (typeof syncVersionBadgeUI === 'function') syncVersionBadgeUI(res);
+          if (typeof syncVersionBadgeUI === 'function') syncVersionBadgeUI();
         } catch {}
       })
       .catch(() => {});
@@ -443,7 +571,16 @@ function finishBoot() {
   try { if (typeof loadConfigFromIDB === 'function') loadConfigFromIDB().catch(() => {}); } catch {}
   try { if (typeof registerDiagAssistantPlugin === 'function') registerDiagAssistantPlugin(); } catch (e) { console.warn(e); }
   try { if (typeof MKW_AutoDiag !== 'undefined') MKW_AutoDiag.bindAutoListener?.(); } catch (e) { console.warn(e); }
+  try {
+    if (typeof syncAllCloudStateFromHost === 'function') {
+      const res = syncAllCloudStateFromHost();
+      if (res?.updated || res?.tombstoneApplied) {
+        if (typeof loadConfig === 'function') cfg = loadConfig();
+      }
+    }
+  } catch {}
   if (disposed) return;
+  bindWorkshopVisibilityListeners();
   bindHelperScriptButton();
   bindHostCardSwitchWatcher();
   scheduleSilentUpdateCheck();
@@ -502,7 +639,12 @@ try {
     host.__trtpWanengDispose();
   }
   host.__trtpWanengDispose = disposeWorkshop;
-  window.addEventListener('pagehide', disposeWorkshop, { once: true });
+  window.addEventListener('pagehide', onWorkshopPageHide, { once: true });
+  lifecyclePageHideWins.push(window);
+  if (host && host !== window && typeof host.addEventListener === 'function') {
+    host.addEventListener('pagehide', onWorkshopPageHide, { once: true });
+    lifecyclePageHideWins.push(host);
+  }
 } catch {}
 
 if (typeof jQuery === 'function') {

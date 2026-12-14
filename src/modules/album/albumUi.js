@@ -1,6 +1,6 @@
   // ===== src/albumUi.js =====
 /**
- * 魔卡工坊 · 角色卡独立图库 UI 控制器 (v0.4.4)
+ * 幕后工坊 · 角色卡独立图库 UI 控制器
  * - 严格懒加载：仅当用户切到「🖼️ 图库」标签页时才读取图库 IndexedDB
  * - 两级真实图库结构：
  *   1) 全部图库视图：下方以图库封面卡片展示（底部显示图库名；支持默认封面与用户自选封面，封面同样遵循 NSFW 遮罩判定）
@@ -45,6 +45,18 @@ const albState = {
   _cfg: null,
 };
 
+const getLiveCfg = (fallbackCfg) => {
+  if (typeof loadConfig === 'function') {
+    const fresh = loadConfig();
+    if (fresh && typeof fresh === 'object') {
+      albState._cfg = fresh;
+      return fresh;
+    }
+  }
+  if (albState._cfg && typeof albState._cfg === 'object') return albState._cfg;
+  return (fallbackCfg && typeof fallbackCfg === 'object') ? fallbackCfg : {};
+};
+
 function albEsc(s) {
   return String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -56,6 +68,34 @@ function albEsc(s) {
 const ALB_THUMB_LRU_MAX = 60;
 const albThumbUrlCache = new Map();
 let _albLazyThumbSeq = 0;
+let _albLbRenderSeq = 0;
+const _albManagedTimers = new Set();
+function albSetManagedTimeout(fn, ms) {
+  let id = null;
+  id = setTimeout(() => {
+    _albManagedTimers.delete(id);
+    fn();
+  }, ms);
+  _albManagedTimers.add(id);
+  return id;
+}
+function albClearManagedTimeout(id) {
+  if (id !== null && id !== undefined) {
+    clearTimeout(id);
+    _albManagedTimers.delete(id);
+  }
+}
+function disposeAlbumUi() {
+  _albLazyThumbSeq += 1;
+  _albManagedTimers.forEach((id) => { try { clearTimeout(id); } catch {} });
+  _albManagedTimers.clear();
+  albState.eventsBound = false;
+  try { albRevokeFull(); } catch {}
+}
+
+const ALB_COVER_LRU_MAX = 30;
+const albCoverUrlCache = new Map();
+let _albLazyCoverSeq = 0;
 
 function albSetCachedThumbUrl(photoId, blob) {
   if (!photoId || !blob) return '';
@@ -96,8 +136,15 @@ function hydrateVisibleAlbumThumbs(container, photoIds) {
   const mySeq = ++_albLazyThumbSeq;
   albumGetThumbBlobsBatch(photoIds).then((blobMap) => {
     if (mySeq !== _albLazyThumbSeq) return;
+    const imgMap = new Map();
+    const lazyImgs = container.querySelectorAll('img[data-lazy-thumb-id]');
+    for (let i = 0; i < lazyImgs.length; i++) {
+      const node = lazyImgs[i];
+      const key = node.getAttribute('data-lazy-thumb-id');
+      if (key && !imgMap.has(key)) imgMap.set(key, node);
+    }
     for (const pid of photoIds) {
-      const img = container.querySelector(`img[data-lazy-thumb-id="${pid}"]`);
+      const img = imgMap.get(String(pid));
       if (!img || img.getAttribute('src')) continue;
       const blob = blobMap?.get(pid);
       if (blob) {
@@ -108,7 +155,119 @@ function hydrateVisibleAlbumThumbs(container, photoIds) {
         if (fb) img.src = fb;
       }
     }
-  }).catch(() => {});
+  }).catch((err) => storageWarning('hydrateVisibleAlbumThumbs', err));
+}
+
+function albSetCachedCoverUrl(photoId, blob) {
+  if (!photoId || !blob) return '';
+  const hit = albCoverUrlCache.get(photoId);
+  if (hit) {
+    albCoverUrlCache.delete(photoId);
+    albCoverUrlCache.set(photoId, hit);
+    return hit;
+  }
+  const u = URL.createObjectURL(blob);
+  albCoverUrlCache.set(photoId, u);
+  while (albCoverUrlCache.size > ALB_COVER_LRU_MAX) {
+    const oldestKey = albCoverUrlCache.keys().next().value;
+    const oldestUrl = albCoverUrlCache.get(oldestKey);
+    albCoverUrlCache.delete(oldestKey);
+    if (oldestUrl) {
+      try { URL.revokeObjectURL(oldestUrl); } catch {}
+    }
+  }
+  return u;
+}
+
+function albGetCachedCoverUrl(photo) {
+  if (!photo || !photo.id) return '';
+  const hit = albCoverUrlCache.get(photo.id);
+  if (hit) {
+    albCoverUrlCache.delete(photo.id);
+    albCoverUrlCache.set(photo.id, hit);
+    return hit;
+  }
+  return '';
+}
+
+function hydrateVisibleAlbumCovers(grid, coverPhotoIds) {
+  if (!grid || !Array.isArray(coverPhotoIds) || coverPhotoIds.length === 0) return;
+  const uniqueIds = Array.from(new Set(coverPhotoIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+  const mySeq = ++_albLazyCoverSeq;
+
+  const findCoverImgs = (pid) => Array.from(grid.querySelectorAll('img[data-lazy-cover-id]'))
+    .filter((el) => el.getAttribute('data-lazy-cover-id') === pid);
+
+  (async () => {
+    try {
+      let hdMap = new Map();
+      let missingIds = uniqueIds;
+      if (typeof albumGetCoverThumbBlobsBatch === 'function') {
+        const res = await albumGetCoverThumbBlobsBatch(uniqueIds);
+        if (mySeq !== _albLazyCoverSeq || !grid.isConnected) return;
+        hdMap = res?.map instanceof Map ? res.map : new Map();
+        missingIds = Array.isArray(res?.missingIds) ? res.missingIds : uniqueIds.filter((id) => !hdMap.has(id));
+      }
+
+      for (const [pid, blob] of hdMap.entries()) {
+        const url = albSetCachedCoverUrl(pid, blob);
+        if (!url) continue;
+        for (const img of findCoverImgs(pid)) {
+          img.src = url;
+        }
+      }
+
+      if (missingIds.length === 0) return;
+
+      // Instant fallback placeholder from regular photo_thumbs for cards without a src yet
+      if (typeof albumGetThumbBlobsBatch === 'function') {
+        const needPlaceholderIds = missingIds.filter((pid) => findCoverImgs(pid).some((img) => !img.getAttribute('src')));
+        if (needPlaceholderIds.length > 0) {
+          const thumbMap = await albumGetThumbBlobsBatch(needPlaceholderIds).catch(() => new Map());
+          if (mySeq !== _albLazyCoverSeq || !grid.isConnected) return;
+          for (const pid of needPlaceholderIds) {
+            const tb = thumbMap?.get(pid);
+            for (const img of findCoverImgs(pid)) {
+              if (img.getAttribute('src')) continue;
+              if (tb) {
+                const tUrl = albSetCachedThumbUrl(pid, tb);
+                if (tUrl) img.src = tUrl;
+              } else {
+                const fb = img.getAttribute('data-fallback-src');
+                if (fb) img.src = fb;
+              }
+            }
+          }
+        }
+      }
+
+      // Background lazy upgrade to 760px HD cover (1 at a time to keep UI smooth)
+      if (typeof albumEnsureHdCoverThumb !== 'function') return;
+      for (const pid of missingIds) {
+        if (mySeq !== _albLazyCoverSeq || !grid.isConnected) return;
+        await new Promise((r) => setTimeout(r, 16));
+        if (mySeq !== _albLazyCoverSeq || !grid.isConnected) return;
+        const hdBlob = await albumEnsureHdCoverThumb(pid).catch(() => null);
+        if (mySeq !== _albLazyCoverSeq || !grid.isConnected) return;
+        if (hdBlob) {
+          const hdUrl = albSetCachedCoverUrl(pid, hdBlob);
+          if (hdUrl) {
+            for (const img of findCoverImgs(pid)) {
+              img.src = hdUrl;
+            }
+          }
+        } else {
+          for (const img of findCoverImgs(pid)) {
+            if (!img.getAttribute('src')) {
+              const fb = img.getAttribute('data-fallback-src');
+              if (fb) img.src = fb;
+            }
+          }
+        }
+      }
+    } catch (err) { storageWarning('hydrateVisibleAlbumCovers', err); }
+  })();
 }
 
 function albRevokeThumbs(clearCache = false) {
@@ -121,6 +280,10 @@ function albRevokeThumbs(clearCache = false) {
       try { URL.revokeObjectURL(u); } catch {}
     }
     albThumbUrlCache.clear();
+    for (const u of albCoverUrlCache.values()) {
+      try { URL.revokeObjectURL(u); } catch {}
+    }
+    albCoverUrlCache.clear();
   }
 }
 
@@ -132,8 +295,9 @@ function albRevokeFull() {
 }
 
 function collectAllKnownTags(cfg) {
+  const liveCfg = getLiveCfg(cfg);
   const tagSet = new Set();
-  const customTags = Array.isArray(cfg.album?.customTags) ? cfg.album.customTags : [];
+  const customTags = Array.isArray(liveCfg.album?.customTags) ? liveCfg.album.customTags : [];
   for (const ct of customTags) {
     const clean = String(ct || '').replace(/^[#\s]+/, '').trim();
     if (clean) tagSet.add(clean);
@@ -162,6 +326,7 @@ function collectAllKnownChars(extraChar = '') {
 function getAlbumPaneHtml() {
   return `
     <div id="tr_alb_root" style="display:flex;flex-direction:column;gap:9px;">
+      <div id="tr_alb_storage_error" class="tr-card" role="alert" style="display:none">无法读取图库，请检查浏览器存储权限。<button type="button" class="tr-btn sec">重试</button></div>
       <!-- 顶部卡片：两级导航（全部图库封面视图 / 单本图库内视图） -->
       <div class="tr-card tr-alb-sticky-card" style="gap:7px;">
         <!-- Level 1：全部图库页头（标题与统计分行，不再挤成单字） -->
@@ -338,7 +503,7 @@ function getAlbumPaneHtml() {
     </div>
 
     <!-- 长按 / 大图更多操作底部弹窗 -->
-    <div id="tr_alb_sheet_mask" class="tr-sub-mask" style="z-index:2147483646 !important;">
+    <div id="tr_alb_sheet_mask" class="tr-sub-mask" style="z-index:2147483644 !important;">
       <div class="tr-sub-sheet" style="max-width:420px;">
         <div class="tr-row">
           <strong id="tr_alb_sheet_title" style="font-size:13px;">图片操作</strong>
@@ -358,7 +523,7 @@ function getAlbumPaneHtml() {
     </div>
 
     <!-- 通用触摸选择/输入子弹窗 -->
-    <div id="tr_alb_picker_mask" class="tr-sub-mask" style="z-index:2147483647 !important;">
+    <div id="tr_alb_picker_mask" class="tr-sub-mask" style="z-index:2147483645 !important;">
       <div class="tr-sub-sheet" style="max-width:440px;">
         <div class="tr-row">
           <strong id="tr_alb_pk_title" style="font-size:13px;">请选择</strong>
@@ -419,18 +584,23 @@ function confirmDeleteAlbum(modal, cfg, albumObj, showToast, copyFn) {
   pk.foot.querySelector('#tr_alb_pk_cancel').addEventListener('click', pk.close);
   pk.foot.querySelector('#tr_alb_pk_ok').addEventListener('click', async () => {
     pk.close();
-    await albumDelete(albumObj.id);
-    if (albState.activeAlbumId === albumObj.id) albState.activeAlbumId = '';
-    showToast(`🗑 已删除图库《${albumObj.name}》`);
-    renderAlbumTab(modal, cfg, showToast, copyFn);
+    try {
+      await albumDelete(albumObj.id);
+      if (albState.activeAlbumId === albumObj.id) albState.activeAlbumId = '';
+      showToast(`🗑 已删除图库《${albumObj.name}》`);
+      renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
+    } catch (err) {
+      showToast(`删除图库失败：${err?.message || err}`, true);
+    }
   });
 }
 
 function openAddTagDialog(modal, cfg, showToast, copyFn) {
   const cleanTag = (s) => String(s || '').replace(/^[#\s]+/, '').trim();
   const getAllTagCounts = () => {
+    const liveCfg = getLiveCfg(cfg);
     const map = new Map();
-    const customTags = Array.isArray(cfg.album?.customTags) ? cfg.album.customTags : [];
+    const customTags = Array.isArray(liveCfg.album?.customTags) ? liveCfg.album.customTags : [];
     for (const ct of customTags) {
       const c = cleanTag(ct);
       if (c) map.set(c, 0);
@@ -476,25 +646,42 @@ function openAddTagDialog(modal, cfg, showToast, copyFn) {
         const target = btn.getAttribute('data-del-tag');
         if (!target) return;
         btn.disabled = true;
-        if (cfg.album && Array.isArray(cfg.album.customTags)) {
-          cfg.album.customTags = cfg.album.customTags.filter((x) => cleanTag(x) !== target);
-          saveConfig(cfg);
+        if (typeof updateConfig === 'function') {
+          cfg = updateConfig((draft) => {
+            if (draft.album && Array.isArray(draft.album.customTags)) {
+              draft.album.customTags = draft.album.customTags.filter((x) => cleanTag(x) !== target);
+            }
+          }, { fieldGroup: 'album' });
+          if (albState) albState._cfg = cfg;
+        } else {
+          const liveCfg = getLiveCfg(cfg);
+          if (liveCfg.album && Array.isArray(liveCfg.album.customTags)) {
+            liveCfg.album.customTags = liveCfg.album.customTags.filter((x) => cleanTag(x) !== target);
+            cfg = liveCfg;
+            if (albState) albState._cfg = cfg;
+            saveConfig(cfg);
+          }
         }
         albState.activeTags.delete(target);
         const affectedIds = (albState.allPhotos || [])
           .filter((p) => Array.isArray(p.tags) && p.tags.some((t) => cleanTag(t) === target))
           .map((p) => p.id);
-        if (affectedIds.length > 0 && typeof albumUpdatePhotos === 'function') {
-          await albumUpdatePhotos(affectedIds, (p) => {
-            p.tags = (p.tags || []).filter((t) => cleanTag(t) !== target);
-          });
-          for (const p of (albState.allPhotos || [])) {
-            if (Array.isArray(p.tags)) p.tags = p.tags.filter((t) => cleanTag(t) !== target);
+        try {
+          if (affectedIds.length > 0 && typeof albumUpdatePhotos === 'function') {
+            await albumUpdatePhotos(affectedIds, (p) => {
+              p.tags = (p.tags || []).filter((t) => cleanTag(t) !== target);
+            });
+            for (const p of (albState.allPhotos || [])) {
+              if (Array.isArray(p.tags)) p.tags = p.tags.filter((t) => cleanTag(t) !== target);
+            }
           }
+          renderExistingTags();
+          renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
+          showToast(`🗑️ 已删除标签：#${target}`);
+        } catch (err) {
+          btn.disabled = false;
+          showToast(`删除标签失败：${err?.message || err}`, true);
         }
-        renderExistingTags();
-        renderAlbumUI(modal, cfg, showToast, copyFn);
-        showToast(`🗑️ 已删除标签：#${target}`);
       });
     });
   };
@@ -507,25 +694,86 @@ function openAddTagDialog(modal, cfg, showToast, copyFn) {
     const raw = String(inp?.value || '').trim();
     const added = raw.split(/[,，\s]+/).map(cleanTag).filter(Boolean);
     if (added.length === 0) return showToast('请输入至少一个标签名', true);
-    if (!cfg.album) cfg.album = { blurNsfw: true, customTags: [] };
-    if (!Array.isArray(cfg.album.customTags)) cfg.album.customTags = [];
-    cfg.album.customTags = Array.from(new Set([...cfg.album.customTags, ...added]));
-    saveConfig(cfg);
+    if (typeof updateConfig === 'function') {
+      cfg = updateConfig((draft) => {
+        if (!draft.album || typeof draft.album !== 'object') draft.album = { blurNsfw: true, customTags: [] };
+        if (!Array.isArray(draft.album.customTags)) draft.album.customTags = [];
+        draft.album.customTags = Array.from(new Set([...draft.album.customTags, ...added]));
+      }, { fieldGroup: 'album' });
+      if (albState) albState._cfg = cfg;
+    } else {
+      const liveCfg = getLiveCfg(cfg);
+      if (!liveCfg.album) liveCfg.album = { blurNsfw: true, customTags: [] };
+      if (!Array.isArray(liveCfg.album.customTags)) liveCfg.album.customTags = [];
+      liveCfg.album.customTags = Array.from(new Set([...liveCfg.album.customTags, ...added]));
+      cfg = liveCfg;
+      if (albState) albState._cfg = cfg;
+      saveConfig(cfg);
+    }
     if (inp) inp.value = '';
     renderExistingTags();
-    renderAlbumUI(modal, cfg, showToast, copyFn);
+    renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
     showToast(`✅ 已添加标签：${added.join('、')}`);
   });
+}
+
+function albSanitizeDownloadFilename(rawName, fallbackExt = 'png', fallbackBase = 'moka_image') {
+  const cleanFallbackExt = String(fallbackExt || 'png').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'png';
+  const cleanFallbackBase = String(fallbackBase || 'moka_image')
+    .replace(/[\u0000-\u001f/\\?%*:|"<>#&=]+/g, '_')
+    .replace(/^[\s._]+|[\s._]+$/g, '') || 'moka_image';
+
+  let s = String(rawName ?? '').trim();
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      s = (u.pathname || '').split('/').filter(Boolean).pop() || '';
+      try { s = decodeURIComponent(s); } catch {}
+    } catch {
+      s = s.split('#')[0].split('?')[0].split('/').filter(Boolean).pop() || '';
+    }
+  } else {
+    s = s.split('#')[0].split('?')[0].trim();
+  }
+  s = s.split('#')[0].split('?')[0].trim();
+  s = s.replace(/[\u0000-\u001f/\\?%*:|"<>#&=]+/g, '_');
+
+  let ext = '';
+  const extMatch = s.match(/\.([a-z0-9]{2,5})$/i);
+  if (extMatch) {
+    const candidateExt = extMatch[1].toLowerCase();
+    if (/^(png|jpe?g|webp|gif|avif|bmp|svg|ico|zip)$/i.test(candidateExt)) {
+      ext = candidateExt;
+      s = s.slice(0, -extMatch[0].length);
+    }
+  }
+
+  let stem = s.replace(/_+/g, '_').replace(/^[\s._]+|[\s._]+$/g, '');
+  if (stem.length > 120) stem = stem.slice(0, 120).replace(/[\s._]+$/g, '');
+  if (!stem) stem = cleanFallbackBase;
+
+  return `${stem}.${ext || cleanFallbackExt}`;
+}
+
+function albInferExtFromBlob(blob) {
+  const mime = String(blob?.type || '').toLowerCase();
+  if (mime.includes('jpeg') || mime.includes('jpg')) return 'jpg';
+  if (mime.includes('webp')) return 'webp';
+  if (mime.includes('gif')) return 'gif';
+  if (mime.includes('avif')) return 'avif';
+  return 'png';
 }
 
 async function savePhotoToDevice(photo, showToast) {
   const topWin = getTopWin();
   const topDoc = topWin.document;
-  const dlName = photo.fileName || `moka_${photo.id}.png`;
+  const fallbackBase = `moka_${String(photo?.id || 'image').replace(/[^a-z0-9_-]/gi, '_')}`;
+  const rawName = photo?.fileName || photo?.origName || '';
 
   if (photo.sourceType === 'local' || photo.sourceType === 'chat') {
     const blob = await albumGetPhotoFullBlob(photo.id);
     if (blob) {
+      const dlName = albSanitizeDownloadFilename(rawName, albInferExtFromBlob(blob), fallbackBase);
       const url = URL.createObjectURL(blob);
       const a = topDoc.createElement('a');
       a.href = url;
@@ -546,6 +794,7 @@ async function savePhotoToDevice(photo, showToast) {
     const res = await fetch(photo.url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();
+    const dlName = albSanitizeDownloadFilename(rawName || photo.url, albInferExtFromBlob(blob), fallbackBase);
     const url = URL.createObjectURL(blob);
     const a = topDoc.createElement('a');
     a.href = url;
@@ -556,8 +805,13 @@ async function savePhotoToDevice(photo, showToast) {
     setTimeout(() => URL.revokeObjectURL(url), 1500);
     showToast(`💾 已保存外链图片：${dlName}`);
   } catch {
-    try { topWin.open(photo.url, '_blank'); } catch {}
-    showToast('外链站点限制跨域下载，已为你打开原图链接，请直接长按保存');
+    const safeExtUrl = String(photo?.url || '').trim();
+    if (/^https?:\/\//i.test(safeExtUrl)) {
+      try { topWin.open(safeExtUrl, '_blank', 'noopener,noreferrer'); } catch (err) { storageWarning('savePhotoToDevice', err); }
+      showToast('外链站点限制跨域下载，已为你打开原图链接，请直接长按保存');
+    } else {
+      showToast('⚠️ 图片链接协议不安全，已拦截外部打开', true);
+    }
   }
 }
 
@@ -631,64 +885,12 @@ function applyAlbumFilters() {
   return list;
 }
 
-function renderUploadCharPicker(modal) {
-  const detailsEl = modal.querySelector('#tr_alb_up_char_picker');
-  const sumEl = modal.querySelector('#tr_alb_up_char_summary');
-  const listEl = modal.querySelector('#tr_alb_up_char_list');
-  const warnEl = modal.querySelector('#tr_alb_up_char_warn');
-  if (!sumEl || !listEl) return;
-
-  const chars = collectAllKnownChars(albState.uploadCharName);
-  const cur = albState.uploadCharName;
-
-  sumEl.innerHTML = cur
-    ? `<span style="color:var(--tr-text);font-weight:700;">已选角色：👤 ${albEsc(cur)}</span><span>▾</span>`
-    : `<span>不选角色名（点击展开滑动选择）</span><span>▾</span>`;
-
-  if (warnEl) {
-    if (cur) {
-      warnEl.style.display = 'flex';
-      warnEl.style.alignItems = 'center';
-      warnEl.style.justifyContent = 'space-between';
-      warnEl.style.gap = '6px';
-      warnEl.innerHTML = `<span>⚠️ 已选定「<strong>${albEsc(cur)}</strong>」：本次上传的所有图片都会被冠名此角色，请注意甄别图片！</span><button type="button" class="tr-btn xs sec" id="tr_alb_clear_up_char" style="flex-shrink:0;">取消冠名</button>`;
-      warnEl.querySelector('#tr_alb_clear_up_char')?.addEventListener('click', () => {
-        albState.uploadCharName = '';
-        renderUploadCharPicker(modal);
-      });
-    } else {
-      warnEl.style.display = 'none';
-      warnEl.innerHTML = '';
-    }
-  }
-
-  if (chars.length === 0) {
-    listEl.innerHTML = `<span class="tr-muted" style="font-size:11px;">当前角色卡世界书中未检测到独立角色条目（保持不选即可）。</span>`;
-    return;
-  }
-
-  listEl.innerHTML = [
-    `<button type="button" class="tr-alb-chip ${!cur ? 'active' : ''}" data-up-char="">不选（留空）</button>`,
-    ...chars.map((cn) =>
-      `<button type="button" class="tr-alb-chip ${cur === cn ? 'active' : ''}" data-up-char="${albEsc(cn)}">👤 ${albEsc(cn)}</button>`
-    ),
-  ].join('');
-
-  listEl.querySelectorAll('[data-up-char]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      albState.uploadCharName = btn.getAttribute('data-up-char') || '';
-      if (detailsEl) detailsEl.open = false;
-      renderUploadCharPicker(modal);
-    });
-  });
-}
-
 function renderUploadTagPicker(modal, cfg) {
   const sumEl = modal.querySelector('#tr_alb_up_tag_summary');
   const listEl = modal.querySelector('#tr_alb_up_tag_list');
   if (!sumEl || !listEl) return;
 
-  const allTags = collectAllKnownTags(cfg);
+  const allTags = collectAllKnownTags(getLiveCfg(cfg));
   for (const t of Array.from(albState.uploadSelectedTags)) {
     if (!allTags.includes(t)) albState.uploadSelectedTags.delete(t);
   }
@@ -716,22 +918,23 @@ function renderUploadTagPicker(modal, cfg) {
       const tg = btn.getAttribute('data-up-tag');
       if (albState.uploadSelectedTags.has(tg)) albState.uploadSelectedTags.delete(tg);
       else albState.uploadSelectedTags.add(tg);
-      renderUploadTagPicker(modal, cfg);
+      renderUploadTagPicker(modal, getLiveCfg(cfg));
     });
   });
   const clr = listEl.querySelector('[data-up-tag-clear]');
   if (clr) {
     clr.addEventListener('click', () => {
       albState.uploadSelectedTags.clear();
-      renderUploadTagPicker(modal, cfg);
+      renderUploadTagPicker(modal, getLiveCfg(cfg));
     });
   }
 }
 
 async function renderAlbumTab(modal, cfg, showToast, copyFn) {
   if (cfg && typeof cfg === 'object') albState._cfg = cfg;
+  const liveCfg = getLiveCfg(cfg);
   if (!albState.eventsBound) {
-    bindAlbumEvents(modal, cfg, showToast, copyFn);
+    bindAlbumEvents(modal, liveCfg, showToast, copyFn);
     albState.eventsBound = true;
   }
 
@@ -757,11 +960,27 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
   }
 
   // 性能优化：先并行读取内存/轻缓存中的图库列表并立即渲染，绝不阻塞在世界书角色名扫描上
-  const [ratings, albums, allPhotos] = await Promise.all([
-    albumListRatings(),
-    albumListAll(),
-    albumListAllPhotos(),
-  ]);
+  const errorPanel = modal.querySelector('#tr_alb_storage_error');
+  let ratings, albums, allPhotos;
+  try {
+    [ratings, albums, allPhotos] = await Promise.all([albumListRatings(), albumListAll(), albumListAllPhotos()]);
+  } catch (err) {
+    if (albState.cardKey !== cardKey) return;
+    storageWarning('读取图库', err);
+    if (errorPanel) {
+      errorPanel.style.display = 'flex';
+      const retry = errorPanel.querySelector('button');
+      retry.onclick = async () => {
+        retry.disabled = true;
+        try { await renderAlbumTab(modal, getLiveCfg(liveCfg), showToast, copyFn); }
+        finally { retry.disabled = false; }
+      };
+    }
+    showToast('图库读取失败，请检查浏览器存储权限后重试', true);
+    return;
+  }
+  if (albState.cardKey !== cardKey) return;
+  if (errorPanel) errorPanel.style.display = 'none';
   albState.ratings = ratings;
   albState.albums = albums;
   albState.allPhotos = allPhotos;
@@ -769,7 +988,7 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
     albState.activeAlbumId = '';
   }
 
-  renderAlbumUI(modal, cfg, showToast, copyFn);
+  renderAlbumUI(modal, getLiveCfg(liveCfg), showToast, copyFn);
 
   // 角色名联想延后异步静默补齐，不卡切卡与开图库主线程
   const sugCardKey = cardKey;
@@ -825,7 +1044,8 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
   const grid = modal.querySelector('#tr_alb_shelf_grid');
   const pager = modal.querySelector('#tr_alb_shelf_pager');
   if (!grid) return;
-  const blurNsfw = cfg.album?.blurNsfw !== false;
+  const liveCfg = getLiveCfg(cfg);
+  const blurNsfw = liveCfg.album?.blurNsfw !== false;
 
   if (albState.albums.length === 0) {
     grid.innerHTML = '<div class="tr-muted" style="grid-column:1/-1;text-align:center;padding:28px 10px;">还没有任何图库，点击右上角「＋ 新建图库」创建第一本图库吧！</div>';
@@ -874,17 +1094,18 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
       const shouldBlur = blurNsfw && isNsfw;
       const isLocalBacked = coverPhoto.sourceType === 'local' || coverPhoto.sourceType === 'chat';
       let src = coverPhoto.url || '';
-      const cachedSrc = albGetCachedThumbUrl(coverPhoto);
-      let needLazyThumb = false;
-      if (cachedSrc) {
-        src = cachedSrc;
-      } else if (isLocalBacked && (coverPhoto.hasSplitThumb || !src)) {
+      const cachedHdCover = albGetCachedCoverUrl(coverPhoto);
+      let needLazyCover = false;
+      if (cachedHdCover) {
+        src = cachedHdCover;
+      } else if (isLocalBacked) {
+        const cachedThumb = albGetCachedThumbUrl(coverPhoto);
+        src = cachedThumb || '';
         lazyCoverIds.push(coverPhoto.id);
-        needLazyThumb = true;
-        src = '';
+        needLazyCover = true;
       }
       mediaHtml = `
-        <img class="tr-alb-thumb ${shouldBlur ? 'blurred' : ''}" ${needLazyThumb ? `data-lazy-thumb-id="${albEsc(coverPhoto.id)}"` : ''} ${needLazyThumb && coverPhoto.url ? `data-fallback-src="${albEsc(coverPhoto.url)}"` : ''} src="${albEsc(src)}" loading="lazy" decoding="async" alt="${albEsc(alb.name)}" />
+        <img class="tr-alb-thumb ${shouldBlur ? 'blurred' : ''}" ${needLazyCover ? `data-lazy-cover-id="${albEsc(coverPhoto.id)}"` : ''} ${needLazyCover && coverPhoto.url ? `data-fallback-src="${albEsc(coverPhoto.url)}"` : ''} src="${albEsc(src)}" loading="lazy" decoding="async" alt="${albEsc(alb.name)}" />
         ${shouldBlur ? '<div class="tr-alb-nsfw-veil">🔞</div>' : ''}
         ${(isCur || isNsfw) ? `<div class="tr-alb-tile-top">${leftBadge}${rightBadge}</div>` : ''}`;
     }
@@ -902,7 +1123,7 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
       </div>`;
   }).join('');
 
-  if (lazyCoverIds.length > 0) hydrateVisibleAlbumThumbs(grid, lazyCoverIds);
+  if (lazyCoverIds.length > 0) hydrateVisibleAlbumCovers(grid, lazyCoverIds);
 
   grid.querySelectorAll('[data-open-alb]').forEach((card) => {
     card.addEventListener('click', () => {
@@ -919,7 +1140,7 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
       albState.selectedIds.clear();
       const sInp = modal.querySelector('#tr_alb_search');
       if (sInp) sInp.value = '';
-      renderAlbumUI(modal, cfg, showToast, copyFn);
+      renderAlbumUI(modal, getLiveCfg(liveCfg), showToast, copyFn);
     });
   });
 
@@ -928,7 +1149,7 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
       e.stopPropagation();
       const aid = btn.getAttribute('data-shelf-del');
       const target = albState.albums.find((x) => x.id === aid);
-      if (target) confirmDeleteAlbum(modal, cfg, target, showToast, copyFn);
+      if (target) confirmDeleteAlbum(modal, getLiveCfg(liveCfg), target, showToast, copyFn);
     });
   });
 
@@ -943,19 +1164,20 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
         <button id="tr_alb_sh_next" class="tr-btn xs sec" type="button" ${albState.shelfPage >= totalPages ? 'disabled' : ''}>下一页 ›</button>
       `;
       pager.querySelector('#tr_alb_sh_prev')?.addEventListener('click', () => {
-        if (albState.shelfPage > 1) { albState.shelfPage--; renderAlbumShelf(modal, cfg, showToast, copyFn); }
+        if (albState.shelfPage > 1) { albState.shelfPage--; renderAlbumShelf(modal, getLiveCfg(liveCfg), showToast, copyFn); }
       });
       pager.querySelector('#tr_alb_sh_next')?.addEventListener('click', () => {
-        if (albState.shelfPage < totalPages) { albState.shelfPage++; renderAlbumShelf(modal, cfg, showToast, copyFn); }
+        if (albState.shelfPage < totalPages) { albState.shelfPage++; renderAlbumShelf(modal, getLiveCfg(liveCfg), showToast, copyFn); }
       });
     }
   }
 }
 
 function renderAlbumUI(modal, cfg, showToast, copyFn) {
-  if (cfg?.albumSortBy && !albState._sortSyncedFromCfg) {
+  const liveCfg = getLiveCfg(cfg);
+  if (liveCfg?.albumSortBy && !albState._sortSyncedFromCfg) {
     albState._sortSyncedFromCfg = true;
-    albState.sortBy = cfg.albumSortBy;
+    albState.sortBy = liveCfg.albumSortBy;
     const sEl = modal.querySelector('#tr_alb_sort');
     if (sEl) sEl.value = albState.sortBy;
   }
@@ -963,7 +1185,7 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
   const shelfCard = modal.querySelector('#tr_alb_shelf_card');
   const insideHead = modal.querySelector('#tr_alb_inside_head');
   const insideBody = modal.querySelector('#tr_alb_inside_body');
-  const blurNsfw = cfg.album?.blurNsfw !== false;
+  const blurNsfw = liveCfg.album?.blurNsfw !== false;
 
   const isInside = Boolean(albState.activeAlbumId);
   if (shelfHead) shelfHead.style.display = isInside ? 'none' : 'flex';
@@ -980,7 +1202,7 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
     const totalBytes = albState.allPhotos.reduce((acc, p) => acc + (Number(p.sizeBytes) || 0), 0);
     const mbStr = (totalBytes / 1048576).toFixed(1);
     if (statEl) statEl.textContent = `共 ${albState.albums.length} 本图库 · ${albState.allPhotos.length} 张图 · 本地占用约 ${mbStr} MB`;
-    renderAlbumShelf(modal, cfg, showToast, copyFn);
+    renderAlbumShelf(modal, liveCfg, showToast, copyFn);
     return;
   }
 
@@ -988,7 +1210,7 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
   const curAlbum = albState.albums.find((a) => a.id === albState.activeAlbumId);
   if (!curAlbum) {
     albState.activeAlbumId = '';
-    renderAlbumUI(modal, cfg, showToast, copyFn);
+    renderAlbumUI(modal, liveCfg, showToast, copyFn);
     return;
   }
 
@@ -1025,8 +1247,7 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
     upRateSel.innerHTML = albState.ratings.map((r) => `<option value="${albEsc(r.id)}">${r.isNsfw ? '🔞 ' : '🟢 '}${albEsc(r.name)}</option>`).join('');
     if (prev && albState.ratings.some((r) => r.id === prev)) upRateSel.value = prev;
   }
-  renderUploadCharPicker(modal);
-  renderUploadTagPicker(modal, cfg);
+  renderUploadTagPicker(modal, liveCfg);
 
   // 分级筛选条
   const rateBar = modal.querySelector('#tr_alb_rating_bar');
@@ -1042,45 +1263,20 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
       btn.addEventListener('click', () => {
         albState.activeRatingId = btn.getAttribute('data-rate-id') || '';
         albState.page = 1;
-        renderAlbumUI(modal, cfg, showToast, copyFn);
+        renderAlbumUI(modal, getLiveCfg(liveCfg), showToast, copyFn);
       });
     });
   }
 
-  // 本图库角色名索引条
+  // 本图库角色名索引条（已停用隐藏）
   const charBar = modal.querySelector('#tr_alb_char_bar');
-  if (charBar) { charBar.style.display = 'none'; } if (false && charBar) {
-    const charCounts = new Map();
-    for (const p of albumPhotos) {
-      if (p.characterName) charCounts.set(p.characterName, (charCounts.get(p.characterName) || 0) + 1);
-    }
-    const sortedChars = Array.from(charCounts.entries()).sort((a, b) => b[1] - a[1]);
-    if (sortedChars.length === 0) {
-      charBar.style.display = 'none';
-    } else {
-      charBar.style.display = 'flex';
-      charBar.innerHTML = [
-        `<span class="tr-muted" style="font-size:11px;align-self:center;">角色：</span>`,
-        `<button type="button" class="tr-alb-chip ${!albState.activeCharName ? 'active' : ''}" data-char-name="">全部</button>`,
-        ...sortedChars.slice(0, 20).map(([cn, cnt]) =>
-          `<button type="button" class="tr-alb-chip ${albState.activeCharName === cn ? 'active' : ''}" data-char-name="${albEsc(cn)}">👤 ${albEsc(cn)} (${cnt})</button>`
-        ),
-      ].join('');
-      charBar.querySelectorAll('[data-char-name]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          albState.activeCharName = btn.getAttribute('data-char-name') || '';
-          albState.page = 1;
-          renderAlbumUI(modal, cfg, showToast, copyFn);
-        });
-      });
-    }
-  }
+  if (charBar) charBar.style.display = 'none';
 
   // 标签快捷胶囊
   const tagBar = modal.querySelector('#tr_alb_tag_bar');
   if (tagBar) {
     const tagCounts = new Map();
-    const customTags = Array.isArray(cfg.album?.customTags) ? cfg.album.customTags : [];
+    const customTags = Array.isArray(liveCfg.album?.customTags) ? liveCfg.album.customTags : [];
     for (const ct of customTags) {
       const clean = String(ct || '').replace(/^[#\s]+/, '').trim();
       if (clean) tagCounts.set(clean, 0);
@@ -1092,39 +1288,35 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
       }
     }
     const topTags = Array.from(tagCounts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 24);
-    if (false) {
-      tagBar.style.display = 'none';
-    } else {
-      tagBar.style.display = 'flex';
-      tagBar.innerHTML = [
-        `<span class="tr-muted" style="font-size:11px;align-self:center;">标签：</span>`,
-        ...topTags.map(([tg, cnt]) =>
-          `<button type="button" class="tr-alb-chip ${albState.activeTags.has(tg) ? 'active' : ''}" data-tag-val="${albEsc(tg)}">#${albEsc(tg)} (${cnt})</button>`
-        ),
-        albState.activeTags.size > 0 ? `<button type="button" class="tr-alb-chip" data-tag-clear="1">✕ 取消筛选</button>` : '',
-        `<button type="button" class="tr-alb-chip" data-tag-manage="1">⚙️ 管理/删标签</button>`,
-      ].join('');
-      tagBar.querySelectorAll('[data-tag-val]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const tg = btn.getAttribute('data-tag-val');
-          if (albState.activeTags.has(tg)) albState.activeTags.delete(tg);
-          else albState.activeTags.add(tg);
-          albState.page = 1;
-          renderAlbumUI(modal, cfg, showToast, copyFn);
-        });
+    tagBar.style.display = 'flex';
+    tagBar.innerHTML = [
+      `<span class="tr-muted" style="font-size:11px;align-self:center;">标签：</span>`,
+      ...topTags.map(([tg, cnt]) =>
+        `<button type="button" class="tr-alb-chip ${albState.activeTags.has(tg) ? 'active' : ''}" data-tag-val="${albEsc(tg)}">#${albEsc(tg)} (${cnt})</button>`
+      ),
+      albState.activeTags.size > 0 ? `<button type="button" class="tr-alb-chip" data-tag-clear="1">✕ 取消筛选</button>` : '',
+      `<button type="button" class="tr-alb-chip" data-tag-manage="1">⚙️ 管理/删标签</button>`,
+    ].join('');
+    tagBar.querySelectorAll('[data-tag-val]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tg = btn.getAttribute('data-tag-val');
+        if (albState.activeTags.has(tg)) albState.activeTags.delete(tg);
+        else albState.activeTags.add(tg);
+        albState.page = 1;
+        renderAlbumUI(modal, getLiveCfg(liveCfg), showToast, copyFn);
       });
-      const clr = tagBar.querySelector('[data-tag-clear]');
-      if (clr) {
-        clr.addEventListener('click', () => {
-          albState.activeTags.clear();
-          albState.page = 1;
-          renderAlbumUI(modal, cfg, showToast, copyFn);
-        });
-      }
-      const mgr = tagBar.querySelector('[data-tag-manage]');
-      if (mgr) {
-        mgr.addEventListener('click', () => openAddTagDialog(modal, cfg, showToast, copyFn));
-      }
+    });
+    const clr = tagBar.querySelector('[data-tag-clear]');
+    if (clr) {
+      clr.addEventListener('click', () => {
+        albState.activeTags.clear();
+        albState.page = 1;
+        renderAlbumUI(modal, getLiveCfg(liveCfg), showToast, copyFn);
+      });
+    }
+    const mgr = tagBar.querySelector('[data-tag-manage]');
+    if (mgr) {
+      mgr.addEventListener('click', () => openAddTagDialog(modal, getLiveCfg(liveCfg), showToast, copyFn));
     }
   }
 
@@ -1194,7 +1386,7 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
     let startY = 0;
 
     const clearPress = () => {
-      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+      if (pressTimer) { albClearManagedTimeout(pressTimer); pressTimer = null; }
     };
 
     tile.addEventListener('pointerdown', (ev) => {
@@ -1202,7 +1394,7 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
       startX = ev.clientX;
       startY = ev.clientY;
       clearPress();
-      pressTimer = setTimeout(() => {
+      pressTimer = albSetManagedTimeout(() => {
         longPressed = true;
         openPhotoActionSheet(modal, pid);
       }, 480);
@@ -1225,7 +1417,7 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
       if (albState.multiSelect) {
         if (albState.selectedIds.has(pid)) albState.selectedIds.delete(pid);
         else albState.selectedIds.add(pid);
-        renderAlbumUI(modal, cfg, showToast, copyFn);
+        renderAlbumUI(modal, getLiveCfg(liveCfg), showToast, copyFn);
         return;
       }
       openLightbox(modal, absIdx);
@@ -1236,7 +1428,7 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
   if (jumpBtn) jumpBtn.style.display = (albState.sortBy === 'oldest' && totalPages > 1) ? '' : 'none';
   const resumeBtn = modal.querySelector('#tr_alb_resume_btn');
   if (resumeBtn) {
-    const rec = cfg?.albumLastRead?.[albState.activeAlbumId];
+    const rec = getLiveCfg(liveCfg)?.albumLastRead?.[albState.activeAlbumId];
     const hasRec = Boolean(rec && albState.filteredPhotos.some((p) => p.id === rec.photoId));
     resumeBtn.style.display = hasRec ? '' : 'none';
   }
@@ -1254,16 +1446,16 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
         <button id="tr_alb_pg_last" class="tr-btn xs sec" type="button" ${albState.page >= totalPages ? 'disabled' : ''}>⏭</button>
       `;
       pager.querySelector('#tr_alb_pg_first')?.addEventListener('click', () => {
-        if (albState.page > 1) { albState.page = 1; renderAlbumUI(modal, cfg, showToast, copyFn); }
+        if (albState.page > 1) { albState.page = 1; renderAlbumUI(modal, getLiveCfg(liveCfg), showToast, copyFn); }
       });
       pager.querySelector('#tr_alb_pg_prev')?.addEventListener('click', () => {
-        if (albState.page > 1) { albState.page--; renderAlbumUI(modal, cfg, showToast, copyFn); }
+        if (albState.page > 1) { albState.page--; renderAlbumUI(modal, getLiveCfg(liveCfg), showToast, copyFn); }
       });
       pager.querySelector('#tr_alb_pg_next')?.addEventListener('click', () => {
-        if (albState.page < totalPages) { albState.page++; renderAlbumUI(modal, cfg, showToast, copyFn); }
+        if (albState.page < totalPages) { albState.page++; renderAlbumUI(modal, getLiveCfg(liveCfg), showToast, copyFn); }
       });
       pager.querySelector('#tr_alb_pg_last')?.addEventListener('click', () => {
-        if (albState.page < totalPages) { albState.page = totalPages; renderAlbumUI(modal, cfg, showToast, copyFn); }
+        if (albState.page < totalPages) { albState.page = totalPages; renderAlbumUI(modal, getLiveCfg(liveCfg), showToast, copyFn); }
       });
     }
   }
@@ -1324,18 +1516,28 @@ async function renderLightboxFrame(modal) {
   if (!photo) return;
 
   try {
-    const activeCfg = (albState._cfg && typeof albState._cfg === 'object')
-      ? albState._cfg
-      : (typeof loadConfig === 'function' ? loadConfig() : null);
-    if (albState.activeAlbumId && activeCfg && typeof activeCfg === 'object') {
-      activeCfg.albumLastRead = activeCfg.albumLastRead || {};
+    if (albState.activeAlbumId) {
       const framePage = Math.floor(albState.lightboxIdx / ALBUM_PAGE_SIZE) + 1;
-      activeCfg.albumLastRead[albState.activeAlbumId] = {
+      const lastReadRec = {
         photoId: photo.id,
         page: framePage || albState.page || 1,
         updatedAt: Date.now(),
       };
-      if (typeof saveConfig === 'function') saveConfig(activeCfg);
+      if (typeof updateConfig === 'function') {
+        const updatedCfg = updateConfig((draft) => {
+          if (!draft.albumLastRead || typeof draft.albumLastRead !== 'object') draft.albumLastRead = {};
+          draft.albumLastRead[albState.activeAlbumId] = lastReadRec;
+        }, { fieldGroup: 'album' });
+        if (updatedCfg && typeof updatedCfg === 'object') albState._cfg = updatedCfg;
+      } else {
+        const activeCfg = getLiveCfg();
+        if (activeCfg && typeof activeCfg === 'object') {
+          activeCfg.albumLastRead = activeCfg.albumLastRead || {};
+          activeCfg.albumLastRead[albState.activeAlbumId] = lastReadRec;
+          albState._cfg = activeCfg;
+          if (typeof saveConfig === 'function') saveConfig(activeCfg);
+        }
+      }
     }
   } catch {}
 
@@ -1343,7 +1545,6 @@ async function renderLightboxFrame(modal) {
   const cntEl = albLbEl(modal, 'tr_alb_lb_counter');
   const infoEl = albLbEl(modal, 'tr_alb_lb_info');
   const tagsEl = albLbEl(modal, 'tr_alb_lb_tags');
-  const favBtn = albLbEl(modal, 'tr_alb_lb_fav');
   const promptBtn = albLbEl(modal, 'tr_alb_lb_prompt_btn');
 
   albState.lbScale = 1;
@@ -1353,7 +1554,6 @@ async function renderLightboxFrame(modal) {
   imgEl.style.transformOrigin = 'center center';
   imgEl.style.transform = 'translate3d(0px, 0px, 0px) scale(1)';
   if (cntEl) cntEl.textContent = `${albState.lightboxIdx + 1} / ${total}`;
-  if (favBtn) favBtn.textContent = photo.favorite ? '⭐ 已收藏' : '☆ 收藏';
   const rateName = photo.ratingId === 'nsfw' ? 'NSFW' : 'SFW';
   if (infoEl) {
     infoEl.textContent = `[${rateName}] ${photo.fileName || ''}`;
@@ -1365,9 +1565,13 @@ async function renderLightboxFrame(modal) {
     promptBtn.style.display = photo.prompt ? 'inline-flex' : 'none';
   }
 
+  const myLbSeq = ++_albLbRenderSeq;
   albRevokeFull();
   if (photo.sourceType === 'local' || photo.sourceType === 'chat') {
     const blob = await albumGetPhotoFullBlob(photo.id);
+    const lbMaskNow = albLbEl(modal, 'tr_alb_lb_mask');
+    if (myLbSeq !== _albLbRenderSeq || (lbMaskNow && !lbMaskNow.classList.contains('open'))) return;
+    albRevokeFull();
     if (blob) {
       albFullUrl = URL.createObjectURL(blob);
       imgEl.src = albFullUrl;
@@ -1375,10 +1579,10 @@ async function renderLightboxFrame(modal) {
       albFullUrl = URL.createObjectURL(photo.thumbBlob);
       imgEl.src = albFullUrl;
     } else {
-      imgEl.src = photo.url || '';
+      imgEl.src = (typeof isSafeAlbumImageUrl === 'function' ? isSafeAlbumImageUrl(photo.url) : /^https?:\/\//i.test(String(photo.url || ''))) ? photo.url : '';
     }
   } else {
-    imgEl.src = photo.url || '';
+    imgEl.src = (typeof isSafeAlbumImageUrl === 'function' ? isSafeAlbumImageUrl(photo.url) : /^https?:\/\//i.test(String(photo.url || ''))) ? photo.url : '';
   }
 }
 
@@ -1414,7 +1618,7 @@ function openTouchTagAndCharEditor(modal, cfg, opts) {
 
   const renderBody = (pk) => {
     const chars = collectAllKnownChars(selectedChar);
-    const allTags = Array.from(new Set([...collectAllKnownTags(cfg), ...Array.from(selectedTags)]));
+    const allTags = Array.from(new Set([...collectAllKnownTags(getLiveCfg(cfg)), ...Array.from(selectedTags)]));
 
     const charSection = showChar ? `
       <div class="tr-label">归属角色名（触摸单选，来自世界书角色条目）
@@ -1462,10 +1666,22 @@ function openTouchTagAndCharEditor(modal, cfg, opts) {
         if (inp) { inp.focus(); inp.placeholder = '请先输入标签名再点添加'; }
         return;
       }
-      if (!cfg.album) cfg.album = { blurNsfw: true, customTags: [] };
-      if (!Array.isArray(cfg.album.customTags)) cfg.album.customTags = [];
-      cfg.album.customTags = Array.from(new Set([...cfg.album.customTags, ...added]));
-      saveConfig(cfg);
+      if (typeof updateConfig === 'function') {
+        cfg = updateConfig((draft) => {
+          if (!draft.album || typeof draft.album !== 'object') draft.album = { blurNsfw: true, customTags: [] };
+          if (!Array.isArray(draft.album.customTags)) draft.album.customTags = [];
+          draft.album.customTags = Array.from(new Set([...draft.album.customTags, ...added]));
+        }, { fieldGroup: 'album' });
+        if (albState) albState._cfg = cfg;
+      } else {
+        const liveCfg = getLiveCfg(cfg);
+        if (!liveCfg.album) liveCfg.album = { blurNsfw: true, customTags: [] };
+        if (!Array.isArray(liveCfg.album.customTags)) liveCfg.album.customTags = [];
+        liveCfg.album.customTags = Array.from(new Set([...liveCfg.album.customTags, ...added]));
+        cfg = liveCfg;
+        if (albState) albState._cfg = cfg;
+        saveConfig(cfg);
+      }
       for (const t of added) selectedTags.add(t);
       renderBody(pk);
     };
@@ -1491,10 +1707,22 @@ function openTouchTagAndCharEditor(modal, cfg, opts) {
     const inp = pk.body.querySelector('#tr_alb_ed_newtag');
     const extra = String(inp?.value || '').split(/[,，\s]+/).map((s) => s.replace(/^[#\s]+/, '').trim()).filter(Boolean);
     if (extra.length > 0) {
-      if (!cfg.album) cfg.album = { blurNsfw: true, customTags: [] };
-      if (!Array.isArray(cfg.album.customTags)) cfg.album.customTags = [];
-      cfg.album.customTags = Array.from(new Set([...cfg.album.customTags, ...extra]));
-      saveConfig(cfg);
+      if (typeof updateConfig === 'function') {
+        cfg = updateConfig((draft) => {
+          if (!draft.album || typeof draft.album !== 'object') draft.album = { blurNsfw: true, customTags: [] };
+          if (!Array.isArray(draft.album.customTags)) draft.album.customTags = [];
+          draft.album.customTags = Array.from(new Set([...draft.album.customTags, ...extra]));
+        }, { fieldGroup: 'album' });
+        if (albState) albState._cfg = cfg;
+      } else {
+        const liveCfg = getLiveCfg(cfg);
+        if (!liveCfg.album) liveCfg.album = { blurNsfw: true, customTags: [] };
+        if (!Array.isArray(liveCfg.album.customTags)) liveCfg.album.customTags = [];
+        liveCfg.album.customTags = Array.from(new Set([...liveCfg.album.customTags, ...extra]));
+        cfg = liveCfg;
+        if (albState) albState._cfg = cfg;
+        saveConfig(cfg);
+      }
       for (const t of extra) selectedTags.add(t);
     }
     pk.close();
@@ -1521,13 +1749,13 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     albState.onlyFav = false;
     albState.searchQuery = '';
     albState.page = 1;
-    renderAlbumUI(modal, cfg, showToast, copyFn);
+    renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
   });
 
   // 图库内页头删除当前图库
   modal.querySelector('#tr_alb_inside_del_btn').addEventListener('click', () => {
     const cur = albState.albums.find((a) => a.id === albState.activeAlbumId);
-    if (cur) confirmDeleteAlbum(modal, cfg, cur, showToast, copyFn);
+    if (cur) confirmDeleteAlbum(modal, getLiveCfg(cfg), cur, showToast, copyFn);
   });
 
   // 新建图库（自动预填当前角色卡名；未加载时留空）
@@ -1553,7 +1781,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
         const rec = await albumCreate(albState.cardKey, albState.cardName, name);
         albState.activeAlbumId = rec.id;
         showToast(`✅ 已创建并打开图库《${rec.name}》`);
-        renderAlbumTab(modal, cfg, showToast, copyFn);
+        renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
       } catch (err) {
         showToast(`创建失败：${err?.message || err}`, true);
       }
@@ -1564,10 +1792,21 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
 
   // NSFW 遮罩开关（封面列表页与图库内页双向同步）
   const onBlurToggle = (checked) => {
-    if (!cfg.album) cfg.album = { blurNsfw: true, customTags: [] };
-    cfg.album.blurNsfw = checked;
-    saveConfig(cfg);
-    renderAlbumUI(modal, cfg, showToast, copyFn);
+    if (typeof updateConfig === 'function') {
+      cfg = updateConfig((draft) => {
+        if (!draft.album || typeof draft.album !== 'object') draft.album = { blurNsfw: true, customTags: [] };
+        draft.album.blurNsfw = checked;
+      }, { fieldGroup: 'album' });
+      if (albState) albState._cfg = cfg;
+    } else {
+      const liveCfg = getLiveCfg(cfg);
+      if (!liveCfg.album) liveCfg.album = { blurNsfw: true, customTags: [] };
+      liveCfg.album.blurNsfw = checked;
+      cfg = liveCfg;
+      if (albState) albState._cfg = cfg;
+      saveConfig(cfg);
+    }
+    renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
   };
   modal.querySelector('#tr_alb_shelf_blur').addEventListener('change', (e) => onBlurToggle(e.target.checked));
   modal.querySelector('#tr_alb_blur_nsfw').addEventListener('change', (e) => onBlurToggle(e.target.checked));
@@ -1600,7 +1839,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
         showToast('未识别到可导入的图片文件（支持 PNG/JPG/WEBP/GIF/ZIP）', true);
       } else {
         showToast(`✅ 成功导入 ${cnt} 张图片（${ratingId.toUpperCase()}${characterName ? ` · 👤${characterName}` : ''}）`);
-        renderAlbumTab(modal, cfg, showToast, copyFn);
+        renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
       }
     } catch (err) {
       if (progEl) progEl.textContent = '';
@@ -1615,7 +1854,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
   modal.querySelector('#tr_alb_up_zip').addEventListener('change', handleLocalFileInput);
 
   // 批量导入图片链接
-  modal.querySelector('#tr_alb_up_url_btn').addEventListener('click', async () => {
+  modal.querySelector('#tr_alb_up_url_btn').addEventListener('click', singleClick(async () => {
     const albumId = modal.querySelector('#tr_alb_up_album').value || albState.activeAlbumId;
     if (!albumId) return showToast('请先创建并打开一本图库', true);
     const ta = modal.querySelector('#tr_alb_up_urls');
@@ -1630,18 +1869,36 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
       if (cnt === 0) return showToast('未识别到有效的 http/https 图片链接', true);
       ta.value = '';
       showToast(`✅ 成功导入 ${cnt} 条图片链接（${ratingId.toUpperCase()}）`);
-      renderAlbumTab(modal, cfg, showToast, copyFn);
+      renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
     } catch (err) {
       showToast(`链接导入失败：${err?.message || err}`, true);
     }
-  });
+  }));
 
-  // 图库书架搜索
-  modal.querySelector('#tr_alb_shelf_search').addEventListener('input', (e) => {
-    albState.shelfSearchQuery = e.target.value || '';
-    albState.shelfPage = 1;
-    renderAlbumShelf(modal, cfg, showToast, copyFn);
-  });
+  // 图库书架搜索（150ms 防抖 + IME 保护 + 卸载自动清理）
+  (() => {
+    const shelfInp = modal.querySelector('#tr_alb_shelf_search');
+    if (!shelfInp) return;
+    let shelfTimer = null;
+    let shelfComp = false;
+    const applyShelf = (val) => {
+      albState.shelfSearchQuery = val || '';
+      albState.shelfPage = 1;
+      renderAlbumShelf(modal, getLiveCfg(cfg), showToast, copyFn);
+    };
+    shelfInp.addEventListener('compositionstart', () => { shelfComp = true; });
+    shelfInp.addEventListener('compositionend', (e) => {
+      shelfComp = false;
+      albClearManagedTimeout(shelfTimer);
+      shelfTimer = albSetManagedTimeout(() => { shelfTimer = null; applyShelf(e.target.value); }, 150);
+    });
+    shelfInp.addEventListener('input', (e) => {
+      if (shelfComp) return;
+      albClearManagedTimeout(shelfTimer);
+      const v = e.target.value;
+      shelfTimer = albSetManagedTimeout(() => { shelfTimer = null; applyShelf(v); }, 150);
+    });
+  })();
 
   // 搜索、排序、收藏、多选
   (() => {
@@ -1652,61 +1909,76 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     const applyAlb = (val) => {
       albState.searchQuery = val || '';
       albState.page = 1;
-      renderAlbumUI(modal, cfg, showToast, copyFn);
+      renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
     };
     albInp.addEventListener('compositionstart', () => { albComp = true; });
-    albInp.addEventListener('compositionend', (e) => { albComp = false; if (albTimer) clearTimeout(albTimer); albTimer = setTimeout(() => applyAlb(e.target.value), 180); });
-    albInp.addEventListener('input', (e) => { if (albComp) return; if (albTimer) clearTimeout(albTimer); const v = e.target.value; albTimer = setTimeout(() => applyAlb(v), 180); });
+    albInp.addEventListener('compositionend', (e) => { albComp = false; albClearManagedTimeout(albTimer); albTimer = albSetManagedTimeout(() => { albTimer = null; applyAlb(e.target.value); }, 180); });
+    albInp.addEventListener('input', (e) => { if (albComp) return; albClearManagedTimeout(albTimer); const v = e.target.value; albTimer = albSetManagedTimeout(() => { albTimer = null; applyAlb(v); }, 180); });
   })();
   modal.querySelector('#tr_alb_sort').addEventListener('change', (e) => {
     albState.sortBy = e.target.value || 'newest';
-    cfg.albumSortBy = albState.sortBy;
-    saveConfig(cfg);
+    if (typeof updateConfig === 'function') {
+      cfg = updateConfig((draft) => {
+        draft.albumSortBy = albState.sortBy;
+      }, { fieldGroup: 'album' });
+      if (albState) albState._cfg = cfg;
+    } else {
+      const liveCfg = getLiveCfg(cfg);
+      liveCfg.albumSortBy = albState.sortBy;
+      cfg = liveCfg;
+      if (albState) albState._cfg = cfg;
+      saveConfig(cfg);
+    }
     albState.page = 1;
-    renderAlbumUI(modal, cfg, showToast, copyFn);
+    renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
   });
   modal.querySelector('#tr_alb_jump_latest')?.addEventListener('click', () => {
     const totalPages = Math.max(1, Math.ceil((albState.filteredPhotos?.length || 0) / ALBUM_PAGE_SIZE));
     albState.page = albState.sortBy === 'oldest' ? totalPages : 1;
-    renderAlbumUI(modal, cfg, showToast, copyFn);
+    renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
     const bodyEl = modal.querySelector('.tr-body');
     if (bodyEl && albState.sortBy === 'oldest') {
       setTimeout(() => { bodyEl.scrollTop = bodyEl.scrollHeight; }, 40);
     }
   });
   modal.querySelector('#tr_alb_resume_btn')?.addEventListener('click', () => {
-    const rec = cfg.albumLastRead?.[albState.activeAlbumId];
+    const liveCfg = getLiveCfg(cfg);
+    const rec = liveCfg?.albumLastRead?.[albState.activeAlbumId];
     if (!rec) return;
     const idx = albState.filteredPhotos.findIndex((p) => p.id === rec.photoId);
     if (idx >= 0) {
       albState.page = Math.floor(idx / ALBUM_PAGE_SIZE) + 1;
-      renderAlbumUI(modal, cfg, showToast, copyFn);
+      renderAlbumUI(modal, liveCfg, showToast, copyFn);
       openLightbox(modal, idx);
     } else if (rec.page) {
       const totalPages = Math.max(1, Math.ceil((albState.filteredPhotos?.length || 0) / ALBUM_PAGE_SIZE));
       albState.page = Math.max(1, Math.min(totalPages, rec.page));
-      renderAlbumUI(modal, cfg, showToast, copyFn);
+      renderAlbumUI(modal, liveCfg, showToast, copyFn);
     }
   });
   modal.querySelector('#tr_alb_only_fav').addEventListener('change', (e) => {
     albState.onlyFav = e.target.checked;
     albState.page = 1;
-    renderAlbumUI(modal, cfg, showToast, copyFn);
+    renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
   });
   modal.querySelector('#tr_alb_multi_btn').addEventListener('click', () => {
     albState.multiSelect = !albState.multiSelect;
     albState.selectedIds.clear();
-    renderAlbumUI(modal, cfg, showToast, copyFn);
+    renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
   });
 
   // 多选批量操作
   const batchSetRating = async (targetRating) => {
     const ids = Array.from(albState.selectedIds);
     if (ids.length === 0) return showToast('请先勾选图片', true);
-    await albumUpdatePhotos(ids, (p) => { p.ratingId = targetRating; });
-    albState.selectedIds.clear();
-    showToast(`✅ 已将 ${ids.length} 张图片设为 ${targetRating.toUpperCase()}`);
-    renderAlbumTab(modal, cfg, showToast, copyFn);
+    try {
+      await albumUpdatePhotos(ids, (p) => { p.ratingId = targetRating; });
+      albState.selectedIds.clear();
+      showToast(`✅ 已将 ${ids.length} 张图片设为 ${targetRating.toUpperCase()}`);
+      renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
+    } catch (err) {
+      showToast(`分级修改失败：${err?.message || err}`, true);
+    }
   };
   // === v0.7.6: 一键采集聊天生图 ===
   const updateCollectStatusHint = ({ preserveStatusText = false } = {}) => {
@@ -1788,7 +2060,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
       albState.allPhotos = await albumListAllPhotos();
       albState.activeAlbumId = res.albumId;
       albState.page = 1;
-      renderAlbumUI(modal, cfg, showToast, copyFn);
+      renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
       const dupTxt = res.skippedDupCount > 0 ? `，跳过重复 ${res.skippedDupCount} 张` : '';
       showToast(`✅ 已收入《${res.albumName}》${res.savedCount} 张（NSFW ${res.nsfwCount} / SFW ${res.sfwCount}${dupTxt}）`);
     } catch (err) {
@@ -1810,18 +2082,22 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     } else {
       filtered.forEach((p) => albState.selectedIds.add(p.id));
     }
-    renderAlbumUI(modal, cfg, showToast, copyFn);
+    renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
   });
 
-  const closeExport = () => modal.querySelector('#tr_alb_export_mask')?.classList.remove('open');
+  const closeExport = () => albLbEl(modal, 'tr_alb_export_mask')?.classList.remove('open');
   modal.querySelector('#tr_alb_export_close')?.addEventListener('click', closeExport);
+  modal.querySelector('#tr_alb_export_mask')?.addEventListener('click', (e) => {
+    if (e.target === albLbEl(modal, 'tr_alb_export_mask')) closeExport();
+  });
 
   const triggerDownloadBlob = (blob, filename) => {
     const topDoc = getTopWin().document;
+    const safeFilename = albSanitizeDownloadFilename(filename, albInferExtFromBlob(blob), 'moka_image');
     const url = URL.createObjectURL(blob);
     const a = topDoc.createElement('a');
     a.href = url;
-    a.download = filename;
+    a.download = safeFilename;
     topDoc.body.appendChild(a);
     a.click();
     a.remove();
@@ -1836,40 +2112,33 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
       if (!p) continue;
       const blob = await albumGetPhotoFullBlob(p.id).catch(() => null);
       if (!blob) continue;
-      const ext = blob.type.includes('jpeg') ? 'jpg' : (blob.type.includes('webp') ? 'webp' : 'png');
-      const base = String(p.origName || p.charName || `photo_${i + 1}`).replace(/\.[a-z0-9]{2,5}$/i, '');
-      out.push({ blob, name: `${base}.${ext}` });
+      const ext = albInferExtFromBlob(blob);
+      const rawCandidate = p.origName || p.fileName || p.characterName || `photo_${i + 1}`;
+      const safeName = albSanitizeDownloadFilename(rawCandidate, ext, `photo_${i + 1}`);
+      out.push({ blob, name: safeName });
     }
     return out;
   };
 
-  modal.querySelector('#tr_alb_batch_save')?.addEventListener('click', async () => {
+  modal.querySelector('#tr_alb_batch_save')?.addEventListener('click', singleClick(async () => {
     const ids = Array.from(albState.selectedIds);
     if (ids.length === 0) return showToast('请先勾选要保存的图片', true);
-    const btn = modal.querySelector('#tr_alb_batch_save');
     if (ids.length === 1) {
       const items = await getSelectedPhotoBlobs();
       if (items.length === 0) return showToast('未读取到图片原文件（外链图不支持直接下载）', true);
-      triggerDownloadBlob(items[0].blob, items[0].name);
-      showToast(`💾 已保存原图：${items[0].name}`);
+      const safeName = albSanitizeDownloadFilename(items[0].name, albInferExtFromBlob(items[0].blob), 'moka_image');
+      triggerDownloadBlob(items[0].blob, safeName);
+      showToast(`💾 已保存原图：${safeName}`);
       return;
     }
-    // 2 张及以上：直接无损打包成 1 个 ZIP 下载，安卓仅弹 1 次「选择保存位置」，彻底告别连弹 N 次框
-    if (btn) { btn.disabled = true; btn.textContent = '⏳ 打包中...'; }
-    try {
-      const items = await getSelectedPhotoBlobs();
-      if (items.length === 0) throw new Error('所选图片暂无可下载的本地原图');
-      const zipBlob = await albumBuildZipBlob(items);
-      const curAlb = albState.albums.find((a) => a.id === albState.activeAlbumId);
-      const zipName = `${String(curAlb?.name || '幕后图库').replace(/[\\/:*?"<>|]/g, '_')}_${items.length}张.zip`;
-      triggerDownloadBlob(zipBlob, zipName);
-      showToast(`📦 已打包 ${items.length} 张原图为 1 个 ZIP，仅需保存一次`);
-    } catch (err) {
-      showToast(`保存失败：${err?.message || err}`, true);
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '💾 保存到本地'; }
-    }
-  });
+    mountLightboxToBackdrop(modal);
+    const titleEl = albLbEl(modal, 'tr_alb_export_title');
+    const descEl = albLbEl(modal, 'tr_alb_export_desc');
+    const maskEl = albLbEl(modal, 'tr_alb_export_mask');
+    if (titleEl) titleEl.textContent = `💾 保存 ${ids.length} 张图片到本地`;
+    if (descEl) descEl.textContent = `已勾选 ${ids.length} 张图片。推荐打包为 1 个无损 ZIP 文件下载（安卓仅需确认一次保存位置）；如需直接逐张保存原图，可选择下方「逐张保存原图到本地」。`;
+    maskEl?.classList.add('open');
+  }));
 
   modal.querySelector('#tr_alb_export_zip')?.addEventListener('click', async () => {
     const btn = modal.querySelector('#tr_alb_export_zip');
@@ -1879,7 +2148,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
       if (items.length === 0) throw new Error('所选图片暂无可下载的本地原图');
       const zipBlob = await albumBuildZipBlob(items);
       const curAlb = albState.albums.find((a) => a.id === albState.activeAlbumId);
-      const zipName = `${String(curAlb?.name || '幕后图库').replace(/[\\/:*?"<>|]/g, '_')}_${items.length}张.zip`;
+      const zipName = `${String(curAlb?.name || '幕后图库').replace(/[\u0000-\u001f\\/:*?"<>|&=]/g, '_')}_${items.length}张.zip`;
       triggerDownloadBlob(zipBlob, zipName);
       closeExport();
       showToast(`📦 已打包下载 ${items.length} 张原图（${zipName}）`);
@@ -1916,18 +2185,22 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
   modal.querySelector('#tr_alb_batch_tag').addEventListener('click', () => {
     const ids = Array.from(albState.selectedIds);
     if (ids.length === 0) return showToast('请先勾选图片', true);
-    openTouchTagAndCharEditor(modal, cfg, {
+    openTouchTagAndCharEditor(modal, getLiveCfg(cfg), {
       title: `🏷️ 为已选 ${ids.length} 张图片追加标签`,
       showChar: false,
       initTags: [],
       onConfirm: async ({ tags }) => {
         if (tags.length === 0) return;
-        await albumUpdatePhotos(ids, (p) => {
-          p.tags = Array.from(new Set([...(p.tags || []), ...tags])).slice(0, 16);
-        });
-        albState.selectedIds.clear();
-        showToast(`✅ 已为 ${ids.length} 张图片追加标签`);
-        renderAlbumTab(modal, cfg, showToast, copyFn);
+        try {
+          await albumUpdatePhotos(ids, (p) => {
+            p.tags = Array.from(new Set([...(p.tags || []), ...tags])).slice(0, 16);
+          });
+          albState.selectedIds.clear();
+          showToast(`✅ 已为 ${ids.length} 张图片追加标签`);
+          renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
+        } catch (err) {
+          showToast(`追加标签失败：${err?.message || err}`, true);
+        }
       },
     });
   });
@@ -1936,10 +2209,14 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     const ids = Array.from(albState.selectedIds);
     if (ids.length === 0) return showToast('请先勾选图片', true);
     openTouchAlbumSelector(modal, `📁 移动 ${ids.length} 张图片到图库`, albState.activeAlbumId, async (target) => {
-      await albumUpdatePhotos(ids, (p) => { p.albumId = target.id; if (target.cardKey) p.cardKey = target.cardKey; });
-      albState.selectedIds.clear();
-      showToast(`✅ 已将 ${ids.length} 张图片移至图库《${target.name}》`);
-      renderAlbumTab(modal, cfg, showToast, copyFn);
+      try {
+        await albumUpdatePhotos(ids, (p) => { p.albumId = target.id; if (target.cardKey) p.cardKey = target.cardKey; });
+        albState.selectedIds.clear();
+        showToast(`✅ 已将 ${ids.length} 张图片移至图库《${target.name}》`);
+        renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
+      } catch (err) {
+        showToast(`移动图片失败：${err?.message || err}`, true);
+      }
     });
   });
 
@@ -1955,10 +2232,14 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     pk.foot.querySelector('#tr_alb_pk_cancel').addEventListener('click', pk.close);
     pk.foot.querySelector('#tr_alb_pk_ok').addEventListener('click', async () => {
       pk.close();
-      await albumDeletePhotos(ids);
-      albState.selectedIds.clear();
-      showToast(`🗑 已删除 ${ids.length} 张图片`);
-      renderAlbumTab(modal, cfg, showToast, copyFn);
+      try {
+        await albumDeletePhotos(ids);
+        albState.selectedIds.clear();
+        showToast(`🗑 已删除 ${ids.length} 张图片`);
+        renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
+      } catch (err) {
+        showToast(`批量删除失败：${err?.message || err}`, true);
+      }
     });
   });
 
@@ -1969,22 +2250,27 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     if (e.target === modal.querySelector('#tr_alb_sheet_mask')) closeSheet();
   });
 
-  modal.querySelector('#tr_alb_act_save').addEventListener('click', async () => {
+  modal.querySelector('#tr_alb_act_save').addEventListener('click', singleClick(async () => {
     const photo = albState.allPhotos.find((p) => p.id === albState.sheetPhotoId);
     closeSheet();
     if (photo) await savePhotoToDevice(photo, showToast);
-  });
+  }));
 
-  modal.querySelector('#tr_alb_act_rate').addEventListener('click', async () => {
+  modal.querySelector('#tr_alb_act_rate').addEventListener('click', singleClick(async () => {
     const pid = albState.sheetPhotoId;
     const photo = albState.allPhotos.find((p) => p.id === pid);
     closeSheet();
     if (!photo) return;
     const nextRating = photo.ratingId === 'nsfw' ? 'sfw' : 'nsfw';
-    photo.ratingId = nextRating;
-    await albumUpdatePhotos([pid], (p) => { p.ratingId = nextRating; });
-    showToast(nextRating === 'nsfw' ? '🔞 已移至 NSFW（已开启遮罩）' : '🟢 已移至 SFW（已取消遮罩）');
-    await renderAlbumTab(modal, cfg, showToast, copyFn);
+    try {
+      await albumUpdatePhotos([pid], (p) => { p.ratingId = nextRating; });
+      photo.ratingId = nextRating;
+      showToast(nextRating === 'nsfw' ? '🔞 已移至 NSFW（已开启遮罩）' : '🟢 已移至 SFW（已取消遮罩）');
+      await renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
+    } catch (err) {
+      showToast(`修改分级失败：${err?.message || err}`, true);
+      return;
+    }
     if (albLbEl(modal, 'tr_alb_lb_mask').classList.contains('open')) {
       const idx = albState.filteredPhotos.findIndex((x) => x.id === pid);
       if (idx >= 0) {
@@ -1995,7 +2281,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
         albRevokeFull();
       }
     }
-  });
+  }));
 
   modal.querySelector('#tr_alb_act_move').addEventListener('click', () => {
     const pid = albState.sheetPhotoId;
@@ -2003,15 +2289,21 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     closeSheet();
     if (!photo) return;
     openTouchAlbumSelector(modal, '📁 选择目标图库', photo.albumId, async (target) => {
-      await albumUpdatePhotos([pid], (p) => { p.albumId = target.id; if (target.cardKey) p.cardKey = target.cardKey; });
-      showToast(`📁 已移至图库《${target.name}》`);
-      await renderAlbumTab(modal, cfg, showToast, copyFn);
+      try {
+        await albumUpdatePhotos([pid], (p) => { p.albumId = target.id; if (target.cardKey) p.cardKey = target.cardKey; });
+        showToast(`📁 已移至图库《${target.name}》`);
+        await renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
+      } catch (err) {
+        showToast(`移动图片失败：${err?.message || err}`, true);
+        return;
+      }
       if (albLbEl(modal, 'tr_alb_lb_mask').classList.contains('open')) {
         const idx = albState.filteredPhotos.findIndex((x) => x.id === pid);
         if (idx >= 0) {
           albState.lightboxIdx = idx;
           renderLightboxFrame(modal);
         } else {
+          _albLbRenderSeq += 1;
           albLbEl(modal, 'tr_alb_lb_mask').classList.remove('open');
           albRevokeFull();
         }
@@ -2023,18 +2315,23 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     const photo = albState.allPhotos.find((p) => p.id === albState.sheetPhotoId);
     closeSheet();
     if (!photo) return;
-    openTouchTagAndCharEditor(modal, cfg, {
+    openTouchTagAndCharEditor(modal, getLiveCfg(cfg), {
       title: '🏷️ 编辑标签',
       showChar: true,
       initChar: photo.characterName || '',
       initTags: photo.tags || [],
       onConfirm: async ({ characterName, tags }) => {
-        await albumUpdatePhotos([photo.id], (p) => {
-          p.characterName = characterName;
-          p.tags = tags;
-        });
-        showToast('✅ 已更新标签');
-        await renderAlbumTab(modal, cfg, showToast, copyFn);
+        try {
+          await albumUpdatePhotos([photo.id], (p) => {
+            p.characterName = characterName;
+            p.tags = tags;
+          });
+          showToast('✅ 已更新标签');
+          await renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
+        } catch (err) {
+          showToast(`更新标签失败：${err?.message || err}`, true);
+          return;
+        }
         if (albLbEl(modal, 'tr_alb_lb_mask').classList.contains('open')) {
           const idx = albState.filteredPhotos.findIndex((x) => x.id === photo.id);
           if (idx >= 0) {
@@ -2046,23 +2343,33 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     });
   });
 
-  modal.querySelector('#tr_alb_act_cover').addEventListener('click', async () => {
+  modal.querySelector('#tr_alb_act_cover').addEventListener('click', singleClick(async () => {
     const photo = albState.allPhotos.find((p) => p.id === albState.sheetPhotoId);
     closeSheet();
     if (!photo) return;
-    await albumSetCover(photo.albumId, photo.id);
-    showToast('🖼️ 已设为当前图库封面（返回全部图库即可查看）');
-    renderAlbumTab(modal, cfg, showToast, copyFn);
-  });
+    try {
+      await albumSetCover(photo.albumId, photo.id);
+      showToast('🖼️ 已设为当前图库封面（返回全部图库即可查看）');
+      renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
+    } catch (err) {
+      showToast(`设置封面失败：${err?.message || err}`, true);
+    }
+  }));
 
-  modal.querySelector('#tr_alb_act_fav').addEventListener('click', async () => {
+  modal.querySelector('#tr_alb_act_fav').addEventListener('click', singleClick(async () => {
     const photo = albState.allPhotos.find((p) => p.id === albState.sheetPhotoId);
     closeSheet();
     if (!photo) return;
-    await albumUpdatePhotos([photo.id], (p) => { p.favorite = !p.favorite; });
-    showToast(photo.favorite ? '已取消收藏' : '⭐ 已加入收藏');
-    renderAlbumTab(modal, cfg, showToast, copyFn);
-  });
+    try {
+      const nextFav = !photo.favorite;
+      await albumUpdatePhotos([photo.id], (p) => { p.favorite = nextFav; });
+      photo.favorite = nextFav;
+      showToast(nextFav ? '⭐ 已加入收藏' : '已取消收藏');
+      renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
+    } catch (err) {
+      showToast(`收藏状态保存失败：${err?.message || err}`, true);
+    }
+  }));
 
   modal.querySelector('#tr_alb_act_del').addEventListener('click', () => {
     const pid = albState.sheetPhotoId;
@@ -2077,22 +2384,33 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     pk.foot.querySelector('#tr_alb_pk_cancel').addEventListener('click', pk.close);
     pk.foot.querySelector('#tr_alb_pk_ok').addEventListener('click', async () => {
       pk.close();
-      await albumDeletePhotos([pid]);
-      if (albLbEl(modal, 'tr_alb_lb_mask').classList.contains('open')) {
-        albLbEl(modal, 'tr_alb_lb_mask').classList.remove('open');
-        albRevokeFull();
+      try {
+        await albumDeletePhotos([pid]);
+        if (albLbEl(modal, 'tr_alb_lb_mask').classList.contains('open')) {
+          albLbEl(modal, 'tr_alb_lb_mask').classList.remove('open');
+          albRevokeFull();
+        }
+        showToast('🗑 已删除图片');
+        renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
+      } catch (err) {
+        showToast(`删除图片失败：${err?.message || err}`, true);
       }
-      showToast('🗑 已删除图片');
-      renderAlbumTab(modal, cfg, showToast, copyFn);
     });
   });
 
   // 全屏大图查看器事件
   const closeLb = () => {
+    _albLbRenderSeq += 1;
     albLbEl(modal, 'tr_alb_lb_mask').classList.remove('open');
     albState.lightboxIdx = -1;
     albState.lightboxZoomed = false;
     albRevokeFull();
+    const resumeBtn = modal.querySelector('#tr_alb_resume_btn');
+    if (resumeBtn) {
+      const rec = getLiveCfg(cfg)?.albumLastRead?.[albState.activeAlbumId];
+      const hasRec = Boolean(rec && albState.filteredPhotos.some((p) => p.id === rec.photoId));
+      resumeBtn.style.display = hasRec ? '' : 'none';
+    }
   };
   albLbEl(modal, 'tr_alb_lb_close').addEventListener('click', closeLb);
   albLbEl(modal, 'tr_alb_lb_prev').addEventListener('click', () => openLightbox(modal, albState.lightboxIdx - 1));
@@ -2128,7 +2446,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
   let lbLongPressTimer = null;
   const clearLbLongPress = () => {
     if (lbLongPressTimer) {
-      clearTimeout(lbLongPressTimer);
+      albClearManagedTimeout(lbLongPressTimer);
       lbLongPressTimer = null;
     }
   };
@@ -2173,7 +2491,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
       startTy = albState.lbTy || 0;
       gestureMode = (albState.lbScale || 1) > 1.02 ? 'pan' : 'swipe';
       clearLbLongPress();
-      lbLongPressTimer = setTimeout(() => {
+      lbLongPressTimer = albSetManagedTimeout(() => {
         lbLongPressTimer = null;
         gestureMode = 'none';
         const photo = albState.filteredPhotos[albState.lightboxIdx];
@@ -2244,22 +2562,6 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     applyLbTransform();
   }, { passive: false });
 
-  albLbEl(modal, 'tr_alb_lb_fav')?.addEventListener('click', async () => {
-    const photo = albState.filteredPhotos[albState.lightboxIdx];
-    if (!photo) return;
-    photo.favorite = !photo.favorite;
-    await albumUpdatePhotos([photo.id], (p) => { p.favorite = photo.favorite; });
-    renderLightboxFrame(modal);
-    renderAlbumUI(modal, cfg, showToast, copyFn);
-  });
-  albLbEl(modal, 'tr_alb_lb_save')?.addEventListener('click', async () => {
-    const photo = albState.filteredPhotos[albState.lightboxIdx];
-    if (photo) await savePhotoToDevice(photo, showToast);
-  });
-  albLbEl(modal, 'tr_alb_lb_more')?.addEventListener('click', () => {
-    const photo = albState.filteredPhotos[albState.lightboxIdx];
-    if (photo) openPhotoActionSheet(modal, photo.id);
-  });
   albLbEl(modal, 'tr_alb_lb_prompt_btn').addEventListener('click', async () => {
     const photo = albState.filteredPhotos[albState.lightboxIdx];
     if (!photo?.prompt) return;

@@ -138,7 +138,7 @@ const MKW_PresetManager = (function () {
       try {
         const d = pm.getPresetSettings(presetName);
         if (d && Array.isArray(d.prompts)) return { ok: true, isActive: false, data: d };
-      } catch {}
+      } catch (err) { storageWarning('readRawPresetSync', err); }
     }
 
     // 通道 2: pm.getCompletionPresetByName
@@ -146,7 +146,7 @@ const MKW_PresetManager = (function () {
       try {
         const d = pm.getCompletionPresetByName(presetName);
         if (d && Array.isArray(d.prompts)) return { ok: true, isActive: false, data: d };
-      } catch {}
+      } catch (err) { storageWarning('readRawPresetSync', err); }
     }
 
     // 通道 3: pm.getPresetList().presets + preset_names 索引缓存
@@ -164,7 +164,7 @@ const MKW_PresetManager = (function () {
         if (presetsArr && typeof presetsArr === 'object' && presetsArr[presetName]?.prompts) {
           return { ok: true, isActive: false, data: presetsArr[presetName] };
         }
-      } catch {}
+      } catch (err) { storageWarning('readRawPresetSync', err); }
     }
 
     // 通道 4: TavernHelper.getPreset (如果当前壳子暴露)
@@ -173,7 +173,7 @@ const MKW_PresetManager = (function () {
       try {
         const d = th.getPreset(presetName);
         if (d && Array.isArray(d.prompts)) return { ok: true, isActive: false, data: d };
-      } catch {}
+      } catch (err) { storageWarning('readRawPresetSync', err); }
     }
 
     // 通道 5: 异步接口缓存
@@ -242,6 +242,7 @@ const MKW_PresetManager = (function () {
         name: String(p?.name || id),
         role: String(p?.role || 'system'),
         enabled,
+        marker: Boolean(p?.marker),
         content,
         chars: content.length,
         injection_position: p?.injection_position,
@@ -540,7 +541,7 @@ const MKW_PresetManager = (function () {
         if (pm && typeof pm.savePreset === 'function') {
           pm.savePreset(draft.presetName, buildSafePresetPayloadForSave(draft.presetName, targetObj));
         }
-        syncNativeTavernPresetUi(ctx, topWin, draft.presetName);
+        syncNativeTavernPresetUi(ctx, topWin);
       } else if (pm && typeof pm.savePreset === 'function') {
         pm.savePreset(draft.presetName, targetObj);
         asyncReadCache.set(draft.presetName, structuredClone(targetObj));
@@ -570,10 +571,10 @@ const MKW_PresetManager = (function () {
     try {
       const topWin = getTop();
       if (topWin?.localStorage) return topWin.localStorage;
-    } catch {}
+    } catch (err) { storageWarning('getSafeStorage', err); }
     try {
       if (typeof localStorage !== 'undefined' && localStorage) return localStorage;
-    } catch {}
+    } catch (err) { storageWarning('getSafeStorage', err); }
     return null;
   }
 
@@ -594,7 +595,7 @@ const MKW_PresetManager = (function () {
     try {
       const ls = getSafeStorage();
       if (ls) ls.setItem(BASKET_KEY, JSON.stringify(basketCache || []));
-    } catch {}
+    } catch (err) { storageWarning('persistBasket', err); }
   }
 
   function getBasket() {
@@ -688,7 +689,7 @@ const MKW_PresetManager = (function () {
         ctx?.saveSettingsDebounced?.();
         topWin?.saveSettingsDebounced?.();
         pm?.savePreset?.(presetName || activeName, buildSafePresetPayloadForSave(presetName || activeName, targetObj));
-        syncNativeTavernPresetUi(ctx, topWin, presetName || activeName);
+        syncNativeTavernPresetUi(ctx, topWin);
       } else if (pm && typeof pm.savePreset === 'function') {
         pm.savePreset(presetName, targetObj);
       }
@@ -741,6 +742,17 @@ const MKW_PresetManager = (function () {
 
   function rollbackLast() {
     if (snapshots.length === 0) return { ok: false, reason: '暂无可还原的预设快照' };
+    const pending = snapshots[snapshots.length - 1];
+    if (pending.silentRaw) {
+      if (pending.restoring) return { ok: false, reason: '正在还原预设' };
+      pending.restoring = true;
+      return saveRawPresetSilently(pending.presetName, pending.silentRaw).then((saved) => {
+        if (!saved.ok) return { ok: false, reason: '预设还原未保存，请重试' };
+        const idx = snapshots.indexOf(pending);
+        if (idx >= 0) snapshots.splice(idx, 1);
+        return { ok: true, presetName: pending.presetName, silentNonActive: true, snapshotCount: snapshots.length };
+      }).finally(() => { pending.restoring = false; });
+    }
     const snap = snapshots.pop();
     const ctx = getCtx();
     const topWin = getTop();
@@ -754,7 +766,7 @@ const MKW_PresetManager = (function () {
         ctx?.saveSettingsDebounced?.();
         topWin?.saveSettingsDebounced?.();
         pm?.savePreset?.(snap.presetName, buildSafePresetPayloadForSave(snap.presetName, oai));
-        syncNativeTavernPresetUi(ctx, topWin, snap.presetName);
+        syncNativeTavernPresetUi(ctx, topWin);
       } catch {}
     } else {
       const raw = readRawPresetSync(snap.presetName);
@@ -787,9 +799,6 @@ const MKW_PresetManager = (function () {
       return { ok: false, reason: st0.reason || '无法加载当前使用中预设' };
     }
 
-    const anchorSet = (typeof MKW_PresetAi !== 'undefined' && MKW_PresetAi.SYSTEM_ANCHOR_IDS)
-      ? MKW_PresetAi.SYSTEM_ANCHOR_IDS
-      : new Set(['main', 'worldInfoBefore', 'personaDescription', 'charDescription', 'charPersonality', 'scenario', 'worldInfoAfter', 'dialogueExamples', 'chatHistory', 'jailbreak', 'nsfw', 'enhanceDefinitions']);
 
     let appliedOps = 0;
     const patchMisses = [];
@@ -798,6 +807,11 @@ const MKW_PresetManager = (function () {
       if (!op || typeof op !== 'object') continue;
       const act = String(op.action || '').toLowerCase();
       const id = String(op.id || '').trim();
+      const entry = draft.entries.find((x) => x.id === id);
+      const locked = MKW_PresetAi.isSystemAnchor(id) || entry?.marker;
+      if (act === 'add' && (entry || locked)) continue;
+      if (locked && (act === 'toggle' || act === 'delete')) continue;
+      if (entry?.marker && (act === 'patch' || act === 'update')) continue;
 
       if (act === 'add') {
         addDraftEntryAt({
@@ -827,7 +841,7 @@ const MKW_PresetManager = (function () {
             e.content = String(op.content);
             e.chars = e.content.length;
           }
-          if (op.enabled !== undefined) e.enabled = Boolean(op.enabled);
+          if (op.enabled !== undefined && !locked) e.enabled = Boolean(op.enabled);
           if (op.injection_position !== undefined) e.injection_position = Number(op.injection_position);
           if (op.injection_depth !== undefined) e.injection_depth = Number(op.injection_depth);
           draft.dirtyCount += 1;
@@ -864,7 +878,6 @@ const MKW_PresetManager = (function () {
         const mv = moveDraftEntryTo(id, op.insertMode || op.position || 'bottom', op.anchorId || op.afterId || '');
         if (mv.ok) appliedOps++;
       } else if (act === 'delete') {
-        if (anchorSet.has(id)) continue;
         const del = deleteDraftEntry(id);
         if (del.ok) appliedOps++;
       }
@@ -907,18 +920,19 @@ const MKW_PresetManager = (function () {
         orderList.splice(0, orderList.length, ...draft.entries.map((e) => ({ identifier: e.id, enabled: Boolean(e.enabled) })));
       }
       clonedObj.prompt_order = nextOrder;
+      const safeClonedObj = buildSafePresetPayloadForSave(activeName, clonedObj);
       let savedClone = false;
       try {
         if (pm && typeof pm.savePreset === 'function') {
-          pm.savePreset(cleanClone, clonedObj);
+          pm.savePreset(cleanClone, safeClonedObj);
           savedClone = true;
         }
       } catch {}
-      asyncReadCache.set(cleanClone, structuredClone(clonedObj));
+      asyncReadCache.set(cleanClone, structuredClone(safeClonedObj));
       discardDraft();
       if (!savedClone) {
         try {
-          const blob = new Blob([JSON.stringify(clonedObj, null, 2)], { type: 'application/json' });
+          const blob = new Blob([JSON.stringify(safeClonedObj, null, 2)], { type: 'application/json' });
           const url = URL.createObjectURL(blob);
           const a = topWin.document.createElement('a');
           a.href = url;
@@ -1094,7 +1108,7 @@ const MKW_PresetManager = (function () {
         try {
           const extra = ctx?.getRequestHeaders?.() || topWin?.getRequestHeaders?.();
           if (extra && typeof extra === 'object') Object.assign(headers, extra);
-        } catch {}
+        } catch (err) { storageWarning('saveRawPresetSilently', err); }
         const resp = await fetcher('/api/presets/save', {
           method: 'POST',
           headers,
@@ -1102,8 +1116,9 @@ const MKW_PresetManager = (function () {
         });
         if (resp && resp.ok) savedToServer = true;
       }
-    } catch {}
+    } catch (err) { storageWarning('saveRawPresetSilently', err); }
     // 同步更新 PresetManager 内存缓存（不调用 selectPreset，酒馆当前激活预设保持不变）
+    if (!savedToServer) return { ok: false, downloaded: false };
     try {
       const list = pm?.getPresetList?.();
       const presetsArr = list?.presets;
@@ -1116,8 +1131,8 @@ const MKW_PresetManager = (function () {
       } else if (presetsArr && typeof presetsArr === 'object' && !Array.isArray(presetsArr)) {
         presetsArr[clean] = structuredClone(presetObj);
       }
-    } catch {}
-    try { asyncReadCache.set(clean, structuredClone(presetObj)); } catch {}
+    } catch (err) { storageWarning('saveRawPresetSilently', err); }
+    try { asyncReadCache.set(clean, structuredClone(presetObj)); } catch (err) { storageWarning('saveRawPresetSilently', err); }
     return { ok: savedToServer, downloaded: false };
   }
 
@@ -1138,9 +1153,7 @@ const MKW_PresetManager = (function () {
       return { ok: false, reason: `未能静默读取目标预设《${targetName}》` };
     }
 
-    const anchorSet = (typeof MKW_PresetAi !== 'undefined' && MKW_PresetAi.SYSTEM_ANCHOR_IDS)
-      ? MKW_PresetAi.SYSTEM_ANCHOR_IDS
-      : new Set(['main', 'worldInfoBefore', 'personaDescription', 'charDescription', 'charPersonality', 'scenario', 'worldInfoAfter', 'dialogueExamples', 'chatHistory', 'jailbreak', 'nsfw', 'enhanceDefinitions']);
+    const previousPreset = cleanClone ? null : structuredClone(rawObj);
 
     const rawById = new Map();
     rawObj.prompts.forEach((p, idx) => {
@@ -1189,6 +1202,11 @@ const MKW_PresetManager = (function () {
       if (!op || typeof op !== 'object') continue;
       const act = String(op.action || '').toLowerCase();
       const id = String(op.id || '').trim();
+      const entry = entries.find((x) => x.id === id);
+      const locked = MKW_PresetAi.isSystemAnchor(id) || entry?.marker;
+      if (act === 'add' && (entry || locked)) continue;
+      if (locked && (act === 'toggle' || act === 'delete')) continue;
+      if (entry?.marker && (act === 'patch' || act === 'update')) continue;
       if (act === 'add') {
         const newId = id || `mkw_ai_${Date.now().toString(36)}_${appliedOps}`;
         const ent = {
@@ -1218,7 +1236,7 @@ const MKW_PresetManager = (function () {
           if (op.name) e.name = String(op.name);
           if (op.role) e.role = String(op.role);
           if (op.content !== undefined) e.content = String(op.content);
-          if (op.enabled !== undefined) e.enabled = Boolean(op.enabled);
+          if (op.enabled !== undefined && !locked) e.enabled = Boolean(op.enabled);
           if (op.injection_position !== undefined) e.injection_position = Number(op.injection_position);
           if (op.injection_depth !== undefined) e.injection_depth = Number(op.injection_depth);
           appliedOps++;
@@ -1255,7 +1273,6 @@ const MKW_PresetManager = (function () {
           appliedOps++;
         }
       } else if (act === 'delete') {
-        if (anchorSet.has(id)) continue;
         const idx = entries.findIndex((x) => x.id === id);
         if (idx !== -1 && !entries[idx].marker) { entries.splice(idx, 1); appliedOps++; }
       }
@@ -1286,6 +1303,7 @@ const MKW_PresetManager = (function () {
 
     const saveName = cleanClone || targetName;
     const saved = await saveRawPresetSilently(saveName, rawObj);
+    if (saved.ok && previousPreset) pushSnapshot({ presetName: targetName, silentRaw: previousPreset, isActive: false });
     let downloaded = false;
     if (!saved.ok) {
       try {

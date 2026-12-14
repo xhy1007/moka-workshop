@@ -10,15 +10,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 
-const VERSION = '1.9.14';
+const VERSION = '2.0.7';
 const REPO_OWNER = 'xhy1007';
 const REPO_NAME = 'moka-workshop';
 
 const CHANGELOG = [
-  '新增酒馆原生第三方扩展支持（manifest.json + index.js），可直接粘贴仓库地址在 SillyTavern「安装扩展」中安装并由 Git 原生一键更新，同时保持酒馆助手 JSON 双兼容',
-  '修复点击「检查更新」/「确认更新」时版本弹窗因重渲染冒泡而自动关闭的问题',
-  '打开工坊主弹窗时自动补检更新并弹出新版提示（同版本仅提示一次），不再静默错过新版',
-  '修复热更新启动竞态（先等待新版缓存接管再启动）并固定酒馆助手快捷按钮名为「🪄 幕后工坊」（向下兼容旧版带版本号按钮），更新后输入框常驻按钮永不失联',
+  '完整同步自适应双端 UI 基线，并为统筹/策划/质检三部门纯闲聊多段回复恢复轻气泡层次（方案 A），工作回复保持无框自适应风格',
+  '彻底移除策划页「环境资产扫描与冲突检测」面板及冲突预警引擎，保留统筹页「🧩 正则脚本」抽屉资产扫描能力',
+  '修复第一批 12 项核心 P1 缺陷：群聊角色卡防误绑、未提交表单防云同步覆写、世界书 TavernHelper 高级字段保留、ReDoS 线性化、原型链污染与代码安全铁闸加固、图库安全协议与 ZIP 炸弹上限、SSE 异常清理、账本升序与个人记忆并发/回退防丢',
 ];
 
 for (const rel of JS_MODULE_ORDER) {
@@ -52,10 +51,10 @@ const tavernJson = {
   enabled: true,
   name: `幕后工坊${VERSION}`,
   id: 'st-waneng-assistant-137',
-  info: `幕后工坊 ${VERSION}（松烟竖耳悬浮签、居中更新弹窗与一键下载 JSON 包、统筹/策划多模态相册看图与 80 万安全护栏）`,
+  info: `幕后工坊 ${VERSION}（多部门协作工作台：统筹/策划/质检/选角/图库/运维，无硬截断上下文预算、25MB 文件篮、工具按需目录精读、四图自动滑动留存与带图意图分流）`,
   button: {
     enabled: true,
-    buttons: [{ name: '🪄 幕后工坊', visible: true }]
+    buttons: [{ name: '幕后工坊', visible: true }]
   },
   data: {},
   export_with: { data: false, button: true },

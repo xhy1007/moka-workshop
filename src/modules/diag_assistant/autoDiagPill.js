@@ -14,9 +14,22 @@ const MKW_AutoDiagPill = (function () {
   let resizeHandler = null;
   let cleanupDragListeners = null;
 
+  function getSafeStorage() {
+    try {
+      const hostStorage = getHostWin()?.localStorage;
+      if (hostStorage) return hostStorage;
+    } catch (err) { storageWarning('getSafeStorage', err); }
+    try {
+      return typeof localStorage !== 'undefined' ? localStorage : null;
+    } catch {
+      return null;
+    }
+  }
+
   function safeStorageGet(key) {
     try {
-      return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+      const st = getSafeStorage();
+      return st ? st.getItem(key) : null;
     } catch {
       return null;
     }
@@ -24,8 +37,9 @@ const MKW_AutoDiagPill = (function () {
 
   function safeStorageSet(key, val) {
     try {
-      if (typeof localStorage !== 'undefined') localStorage.setItem(key, val);
-      return true;
+      const st = getSafeStorage();
+      if (st) st.setItem(key, val);
+      return Boolean(st);
     } catch {
       return false;
     }
@@ -33,8 +47,9 @@ const MKW_AutoDiagPill = (function () {
 
   function safeStorageRemove(key) {
     try {
-      if (typeof localStorage !== 'undefined') localStorage.removeItem(key);
-      return true;
+      const st = getSafeStorage();
+      if (st) st.removeItem(key);
+      return Boolean(st);
     } catch {
       return false;
     }
@@ -87,6 +102,23 @@ const MKW_AutoDiagPill = (function () {
     }
   }
 
+  function getSafeBottomInset() {
+    try {
+      const win = getHostWin();
+      const doc = getHostDoc();
+      if (!doc?.body) return 0;
+      const probe = doc.createElement('div');
+      probe.style.cssText = 'position:fixed;bottom:0;left:0;width:0;height:env(safe-area-inset-bottom, 0px);padding-bottom:constant(safe-area-inset-bottom);visibility:hidden;pointer-events:none;';
+      doc.body.appendChild(probe);
+      const cs = win.getComputedStyle ? win.getComputedStyle(probe) : null;
+      const h = (parseFloat(cs?.height) || 0) || (parseFloat(cs?.paddingBottom) || 0);
+      probe.remove();
+      return Number.isFinite(h) && h > 0 ? Math.ceil(h) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   function formatSafeTopCss(topPx) {
     const px = Math.round(Number(topPx) || 8);
     return `max(${px}px, calc(8px + env(safe-area-inset-top, 0px)))`;
@@ -104,8 +136,9 @@ const MKW_AutoDiagPill = (function () {
       const vw = Number(win.innerWidth) || 390;
       const vh = Number(win.innerHeight) || 844;
       const minTop = Math.max(8, getSafeTopInset() + 8);
+      const minBottom = Math.max(8, getSafeBottomInset() + 8);
       const maxX = Math.max(1, vw - pillW - 16);
-      const maxY = Math.max(1, vh - pillH - minTop - 8);
+      const maxY = Math.max(1, vh - pillH - minTop - minBottom);
       const xRatio = Math.max(0, Math.min(1, (left - 8) / maxX));
       const yRatio = Math.max(0, Math.min(1, (top - minTop) / maxY));
       safeStorageSet(POS_KEY, JSON.stringify({
@@ -114,7 +147,7 @@ const MKW_AutoDiagPill = (function () {
         left: Math.round(left),
         top: Math.round(top)
       }));
-    } catch {}
+    } catch (err) { storageWarning('savePos', err); }
   }
 
   function resetPos() {
@@ -143,8 +176,9 @@ const MKW_AutoDiagPill = (function () {
     const vw = Number(win.innerWidth) || 390;
     const vh = Number(win.innerHeight) || 844;
     const minTop = Math.max(8, getSafeTopInset() + 8);
+    const minBottom = Math.max(8, getSafeBottomInset() + 8);
     const maxL = Math.max(8, vw - pillW - 8);
-    const maxT = Math.max(minTop, vh - pillH - 8);
+    const maxT = Math.max(minTop, vh - pillH - minBottom);
     return {
       left: Math.round(Math.max(8, Math.min(maxL, left))),
       top: Math.round(Math.max(minTop, Math.min(maxT, top)))
@@ -165,8 +199,9 @@ const MKW_AutoDiagPill = (function () {
     let targetTop;
     if (saved) {
       const minTop = Math.max(8, getSafeTopInset() + 8);
+      const minBottom = Math.max(8, getSafeBottomInset() + 8);
       const maxX = Math.max(0, vw - pillW - 16);
-      const maxY = Math.max(0, vh - pillH - minTop - 8);
+      const maxY = Math.max(0, vh - pillH - minTop - minBottom);
       targetLeft = 8 + saved.xRatio * maxX;
       targetTop = minTop + saved.yRatio * maxY;
     } else {
@@ -328,6 +363,7 @@ const MKW_AutoDiagPill = (function () {
     if (mainEl) {
       mainEl.addEventListener('contextmenu', (e) => e.preventDefault());
       mainEl.addEventListener('pointerdown', (e) => {
+        if (e.isPrimary === false || pointerId !== null) return;
         if (e.button !== undefined && e.button !== 0) return;
         pointerId = e.pointerId ?? 1;
         startX = Number(e.clientX) || 0;
@@ -350,6 +386,7 @@ const MKW_AutoDiagPill = (function () {
       mainEl.addEventListener('pointermove', onDragMove);
       mainEl.addEventListener('pointerup', onDragUp);
       mainEl.addEventListener('pointercancel', onDragCancel);
+      mainEl.addEventListener('lostpointercapture', onDragCancel);
       mainEl.addEventListener('click', (e) => {
         e.stopPropagation();
         if (Date.now() < justDraggedUntil) return;

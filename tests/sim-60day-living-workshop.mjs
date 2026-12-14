@@ -72,6 +72,7 @@ function loadPersonasInSandbox() {
     window: null,
     globalThis: null,
     SillyTavern: { getContext: () => ({ chat: [], characters: [], characterId: 0 }) },
+    getCurrentCharacterKeyFast: () => 'card_H',
   };
   ctx.window = ctx;
   ctx.globalThis = ctx;
@@ -113,7 +114,7 @@ const ISSUES = [];
 console.log('========== 60 天（2个月）幕后工坊活人感全场景压力模拟 ==========');
 
 // ---------------------------------------------------------------------------
-// 阶段 1：Day 0 ~ Day 11（高频工作 + 闲聊 + 3 天动态轮班 + 饭点搭伙一致性与防穿帮）
+// 阶段 1：Day 0 ~ Day 11（高频工作 + 闲聊 + 每日顺位轮换做三休一/做二休一 + 夜班远程与零深夜穿帮）
 // ---------------------------------------------------------------------------
 const seenMealVenues = new Set();
 const seenOnDutyPreset = new Set();
@@ -127,7 +128,7 @@ for (let day = 0; day <= 11; day++) {
   for (const [label, hh, mm] of [['早', 8, 30], ['午', 12, 15], ['茶', 15, 40], ['晚', 18, 45], ['夜', 23, 30]]) {
     const t = ts(day, hh, mm);
     const results = ALL_IDS.map((id) => P.buildMealSocialBrief(id, t));
-    // 所有 10 人在同一饭点拿到的动态必须 100% 口供一致
+    // 所有 全员在同一饭点拿到的动态必须 100% 口供一致
     const first = results[0];
     assert.ok(first.length > 10, `Day ${day} ${label} 应生成饭点动态`);
     for (let i = 1; i < results.length; i++) {
@@ -148,7 +149,7 @@ for (let day = 0; day <= 11; day++) {
     }
   }
 
-  // 2) 记录当班同事与高频工作/闲聊互动
+  // 2) 记录上班同事与高频工作/闲聊互动
   const onP = P.getOnDutyId('preset', ts(day, 12, 0));
   const onW = P.getOnDutyId('chat', ts(day, 12, 0));
   const onD = P.getOnDutyId('diag', ts(day, 12, 0));
@@ -164,7 +165,72 @@ for (let day = 0; day <= 11; day++) {
 assert.equal(sleepingLeakCount, 0, `发现睡觉/轮休穿帮: ${ISSUES.join('; ')}`);
 assert.ok(seenOnDutyPreset.size === 3, `12 天内总编室 3 人应全部轮班当过班，实际: ${Array.from(seenOnDutyPreset)}`);
 assert.ok(seenMealVenues.size >= 4, `12 天午晚饭应自然轮换至少 4 家不同餐馆，实际仅 ${seenMealVenues.size} 家: ${Array.from(seenMealVenues)}`);
-console.log(`  ✅ 阶段1 (Day 0–11): 3天轮班全员覆盖(${seenOnDutyPreset.size}/3)、饭点10人口供100%一致、0睡觉/轮休穿帮、餐馆轮换${seenMealVenues.size}家`);
+
+// 阶段 1b：验证每日顺位轮换（策划4人做三休一、统筹/质检3人做二休一，全员绝不连续2天轮休）+ 02:00 仅策划1人现场 + 00:30 夜宵零多人聚餐穿帮
+const prevRestByDept = { preset: '', chat: '', diag: '' };
+for (let day = 0; day < 30; day++) {
+  const schedDay = P.getShiftSchedule(ts(day, 12, 0));
+  for (const dKey of ['preset', 'chat', 'diag']) {
+    const di = schedDay.depts[dKey];
+    assert.ok(di.rest, `Day ${day} ${dKey} 每天必须有 1 人轮休`);
+    if (prevRestByDept[dKey]) {
+      assert.notEqual(di.rest, prevRestByDept[dKey], `Day ${day} ${dKey} 不得出现同一人连续 2 天轮休 (${di.rest})`);
+    }
+    prevRestByDept[dKey] = di.rest;
+  }
+  assert.equal(schedDay.depts.chat.nightRemote, false, '策划夜班必须为现场留守');
+  assert.equal(schedDay.depts.preset.nightRemote, true, '统筹夜班必须为居家远程值守');
+  assert.equal(schedDay.depts.diag.nightRemote, true, '质检夜班必须为居家远程值守');
+
+  // 02:00 夜班：全工坊 全员中 inStudio 必须严格等于 1 且来自 chat；preset 与 diag 上班人必须 isRemoteNight===true && inStudio===false
+  const tNight = ts(day, 2, 0);
+  const statusesNight = ALL_IDS.map((id) => P.getPersonaShiftStatus(id, tNight));
+  const inStudioNight = statusesNight.filter((s) => s.inStudio === true);
+  assert.equal(inStudioNight.length, 1, `Day ${day} 02:00 现场在岗人数必须严格为 1，实际: ${inStudioNight.map((s) => s.persona.id)}`);
+  assert.equal(inStudioNight[0].dept, 'chat', `Day ${day} 02:00 唯一现场留守人员必须来自策划组，实际: ${inStudioNight[0].dept}`);
+  const presetOnNight = statusesNight.filter((s) => s.dept === 'preset' && s.isOnDuty);
+  const diagOnNight = statusesNight.filter((s) => s.dept === 'diag' && s.isOnDuty);
+  assert.equal(presetOnNight.length, 1);
+  assert.equal(presetOnNight[0].isRemoteNight, true, `Day ${day} 02:00 统筹夜班必须为 isRemoteNight=true`);
+  assert.equal(presetOnNight[0].inStudio, false, `Day ${day} 02:00 统筹夜班必须为 inStudio=false`);
+  assert.equal(diagOnNight.length, 1);
+  assert.equal(diagOnNight[0].isRemoteNight, true, `Day ${day} 02:00 质检夜班必须为 isRemoteNight=true`);
+  assert.equal(diagOnNight[0].inStudio, false, `Day ${day} 02:00 质检夜班必须为 inStudio=false`);
+
+  // 00:30 深夜夜宵：严禁虚构 2~3 人在茶水间合点聚餐，仅提唯一现场留守的策划同事
+  const tSupper = ts(day, 0, 30);
+  const supperBriefs = ALL_IDS.map((id) => P.buildMealSocialBrief(id, tSupper));
+  const s0 = supperBriefs[0];
+  assert.ok(s0.length > 10, `Day ${day} 00:30 应生成单人夜班宵夜动态`);
+  for (let i = 1; i < supperBriefs.length; i++) {
+    assert.equal(supperBriefs[i], s0, `Day ${day} 00:30 全员宵夜口供必须 100% 一致`);
+  }
+  assert.ok(!s0.includes('合点了一单') && !s0.includes('茶水间一起'), `Day ${day} 00:30 不得虚构多人茶水间聚餐: ${s0}`);
+  const soloChatNick = inStudioNight[0].persona.nickname;
+  assert.ok(s0.includes(soloChatNick), `Day ${day} 00:30 宵夜动态应提及唯一现场值班的策划同事 ${soloChatNick}: ${s0}`);
+  for (const s of statusesNight) {
+    if (!s.inStudio) {
+      assert.ok(!s0.includes(s.persona.nickname) && !s0.includes(s.persona.name), `Day ${day} 00:30 宵夜动态不得把不在现场的 ${s.persona.nickname} 写进工坊: ${s0}`);
+    }
+  }
+}
+
+// 阶段 1c：验证跨部门草稿优先交接助手（零 localStorage 污染 + 提交后消费）
+P.clearPendingHandoff();
+const parsedHandoff = P.parseHandoffDirective('好呀，这个我帮你转给策划组来改开场白。\n[[HANDOFF:dept=chat|summary=重写民国侦探开场白]]');
+assert.equal(parsedHandoff.handoff?.toDept, 'chat');
+assert.equal(parsedHandoff.handoff?.summary, '重写民国侦探开场白');
+assert.ok(!parsedHandoff.cleanText.includes('[[HANDOFF'));
+const lsBeforeHandoff = JSON.stringify(ls._dump());
+P.setPendingHandoff({ fromDept: 'preset', fromPersonaName: '沈知微', toDept: 'chat', summary: parsedHandoff.handoff.summary });
+assert.equal(JSON.stringify(ls._dump()), lsBeforeHandoff, 'setPendingHandoff 必须仅内存暂存，绝不写 localStorage');
+assert.equal(P.getPendingHandoff('chat')?.summary, '重写民国侦探开场白');
+const commitPrompt = P.commitPendingHandoffOnSend('chat', 'card_H');
+assert.ok(commitPrompt.includes('跨部门交接单') && commitPrompt.includes('沈知微') && commitPrompt.includes('重写民国侦探开场白'));
+assert.equal(P.getPendingHandoff('chat'), null, 'commitPendingHandoffOnSend 提交后必须弹出清空');
+assert.ok(P.buildHandoffGuideBlock('preset').includes('[[HANDOFF:dept='));
+
+console.log(`  ✅ 阶段1 (Day 0–11 + 30天排班校验): 每日轮换0连休、02:00仅策划1人现场、00:30宵夜零多人穿帮、饭点全员口供100%一致、餐馆轮换${seenMealVenues.size}家、跨部门交接助手通过`);
 
 // ---------------------------------------------------------------------------
 // 阶段 2：Day 11 ~ Day 12（茶水间白名单 + 口风极严 + 隐私黑名单 + 单次消费锁 + 过期清理）
@@ -226,9 +292,10 @@ assert.ok(!coldShiftP1.includes('【真空期工坊生活近况'), '老板天天
 console.log('  ✅ 阶段4 (Day 14–20): 换新空白卡跨卡感知7天偏心冷落(识别常找苏编)，且不误触发离线日志');
 
 // ---------------------------------------------------------------------------
-// 阶段 5：Day 21 ~ Day 31（整整 10 天完全没启动酒馆！绝对真空期 + 10 人口供互印 + 48h 过期）
+// 阶段 5：Day 21 ~ Day 31（整整 10 天完全没启动酒馆！绝对真空期 + 全员口供互印 + 48h 过期）
 // ---------------------------------------------------------------------------
 // 先在 Day 20 晚上最后一次对话，然后从 Day 21 到 Day 30 整整 10 天 0 互动、0 自动诊断
+P.recordPersonaInteraction('D2', { isWork: true, ts: ts(20, 19, 50), userText: '收工前最后检查一眼状态栏' });
 P.recordPersonaInteraction('P1', { isWork: false, ts: ts(20, 20, 0), userText: '忙现实去了先下线' });
 
 // Day 31 12:30 玩家回归！先在统筹找微姐(P1)
@@ -270,7 +337,7 @@ assert.equal(ls.getItem('mkw_offline_diary_v1'), null, '离线日志过期后 lo
 console.log('  ✅ 阶段5 (Day 21–33): 10天彻底真空期回归、微姐↔阿野公共口供100%互印、48h自动过期真删除全通过');
 
 // ---------------------------------------------------------------------------
-// 阶段 6：Day 34 ~ Day 37（正常 3 天轮班节奏，验证不会 24h 误触发粘人吃味）
+// 阶段 6：Day 34 ~ Day 37（正常每日轮班节奏，验证不会 24h 误触发粘人吃味）
 // ---------------------------------------------------------------------------
 P.recordPersonaInteraction('P1', { isWork: false, ts: ts(34, 10, 0), userText: '正常聊两句' });
 P.recordPersonaInteraction('D2', { isWork: false, ts: ts(35, 10, 0), userText: '找阿野聊两句' });

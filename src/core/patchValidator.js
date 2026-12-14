@@ -43,8 +43,10 @@ function validateEjsSyntax(rawText) {
   let inTag = false;
   let openToken = '';
   let lastIdx = 0;
+  let textStart = 0;
   let braceBalance = 0;
   let parenBalance = 0;
+  const bodyParts = ['let __mkw_ejs_out__ = "";'];
   let m;
   while ((m = tokenRe.exec(str)) !== null) {
     const tok = m[0];
@@ -52,6 +54,10 @@ function validateEjsSyntax(rawText) {
     if (tok.startsWith('<%')) {
       if (inTag) {
         return { hasEjs: true, ok: false, error: `EJS 标签嵌套未闭合：上一个 "${openToken}" 尚未闭合又遇到 "${tok}"`, engine: 'fallback' };
+      }
+      const textSeg = str.slice(textStart, m.index);
+      if (textSeg.trim()) {
+        bodyParts.push('__mkw_ejs_out__ += "";');
       }
       inTag = true;
       openToken = tok;
@@ -82,9 +88,25 @@ function validateEjsSyntax(rawText) {
         }
         if (braceBalance < 0) return { hasEjs: true, ok: false, error: 'EJS 代码块内出现多余的右大括号 "}"', engine: 'fallback' };
         if (parenBalance < 0) return { hasEjs: true, ok: false, error: 'EJS 代码块内出现多余的右括号 ")"', engine: 'fallback' };
+        if (openToken === '<%=' || openToken === '<%-') {
+          const expr = codeSeg.trim();
+          if (!expr) {
+            return { hasEjs: true, ok: false, error: `EJS 输出标签 "${openToken} %>" 表达式不能为空`, engine: 'fallback' };
+          }
+          try {
+            // 仅做语法解析校验，绝不执行（兼容 async EJS 中的 await 表达式）
+            new Function(`return async () => (\n${expr}\n)`);
+          } catch (e) {
+            return { hasEjs: true, ok: false, error: `EJS 输出表达式语法错误：${String(e?.message || e).slice(0, 120)}`, engine: 'fallback' };
+          }
+          bodyParts.push(`__mkw_ejs_out__ += (\n${expr}\n);`);
+        } else {
+          bodyParts.push(`${codeSeg}`);
+        }
       }
       inTag = false;
       openToken = '';
+      textStart = m.index + tok.length;
     }
   }
   if (inTag) {
@@ -95,6 +117,16 @@ function validateEjsSyntax(rawText) {
   }
   if (parenBalance !== 0) {
     return { hasEjs: true, ok: false, error: `EJS 代码块圆括号 ( ) 未配对闭合（差值 ${parenBalance}）`, engine: 'fallback' };
+  }
+  const tailSeg = str.slice(textStart);
+  if (tailSeg.trim()) {
+    bodyParts.push('__mkw_ejs_out__ += "";');
+  }
+  try {
+    // 组装虚拟 async 函数体做完整语句级语法校验（含 <% ... %> 控制流与声明），仅编译绝不执行
+    new Function(`return async () => {\n${bodyParts.join('\n')}\n}`);
+  } catch (e) {
+    return { hasEjs: true, ok: false, error: `EJS 模板语句语法错误：${String(e?.message || e).slice(0, 120)}`, engine: 'fallback' };
   }
   return { hasEjs: true, ok: true, error: '', engine: 'fallback' };
 }
@@ -172,6 +204,7 @@ function rescueJsonArrayByKey(s, keyName, validatorFn) {
   const m = s.match(re);
   if (!m || m.index === undefined) return [];
   const startIdx = m.index + m[0].length;
+  const MAX_RESCUE = 200;
   const rescued = [];
   let inStr = false;
   let escaped = false;
@@ -198,7 +231,7 @@ function rescueJsonArrayByKey(s, keyName, validatorFn) {
       if (depth === 0) objStart = i;
       depth++;
     } else if (ch === '}') {
-      depth--;
+      if (depth > 0) depth--;
       if (depth === 0 && objStart >= 0) {
         const rawObj = s.slice(objStart, i + 1);
         objStart = -1;
@@ -206,6 +239,7 @@ function rescueJsonArrayByKey(s, keyName, validatorFn) {
           const parsedObj = typeof safeParseJsonLoose === 'function' ? safeParseJsonLoose(rawObj) : JSON.parse(rawObj);
           if (parsedObj && typeof parsedObj === 'object' && validatorFn(parsedObj)) {
             rescued.push(parsedObj);
+            if (rescued.length >= MAX_RESCUE) break;
           }
         } catch {}
       }
@@ -262,6 +296,64 @@ async function validateOperations(operations, targetBook, stdRules = {}) {
   }
 
   const batchCtagOwner = new Map();
+  const bookEntriesCache = new Map();
+  const getBookEntriesForValidation = async (bookName) => {
+    if (!bookName || typeof loadWorldbookData !== 'function') return null;
+    if (bookEntriesCache.has(bookName)) return bookEntriesCache.get(bookName);
+    let entries = null;
+    try {
+      const data = await loadWorldbookData(bookName);
+      if (data && data.entries && typeof data.entries === 'object') entries = data.entries;
+    } catch {}
+    bookEntriesCache.set(bookName, entries);
+    return entries;
+  };
+  const findExistingEntryForPatch = (entries, opItem) => {
+    if (!entries || typeof entries !== 'object') return null;
+    if (typeof resolveTargetUid === 'function') {
+      const uid = resolveTargetUid(entries, opItem);
+      if (uid !== null && entries[String(uid)]) return entries[String(uid)];
+    }
+    if (opItem.uid !== undefined && opItem.uid !== null && entries[String(opItem.uid)]) {
+      return entries[String(opItem.uid)];
+    }
+    const targetComment = String(opItem.comment || '').trim();
+    if (targetComment) {
+      for (const e of Object.values(entries)) {
+        if (e && String(e.comment || '').trim() === targetComment) return e;
+      }
+    }
+    return null;
+  };
+  const simulatePatchItem = (text, pItem) => {
+    if (typeof applySingleWorldbookPatch === 'function') {
+      return applySingleWorldbookPatch(text, pItem);
+    }
+    const srcText = String(text || '');
+    if (typeof pItem.append === 'string' && pItem.append.length > 0) {
+      const sep = srcText.endsWith('\n') || !srcText ? '' : '\n';
+      return { hit: true, text: `${srcText}${sep}${pItem.append}` };
+    }
+    if (typeof pItem.prepend === 'string' && pItem.prepend.length > 0) {
+      const sep = pItem.prepend.endsWith('\n') || !srcText ? '' : '\n';
+      return { hit: true, text: `${pItem.prepend}${sep}${srcText}` };
+    }
+    const findStr = String(pItem.find || '');
+    const repStr = String(pItem.replace ?? '');
+    if (!findStr) return { hit: false, text: srcText };
+    if (findStr === '$END$') {
+      const sep = srcText.endsWith('\n') || !srcText ? '' : '\n';
+      return { hit: true, text: `${srcText}${sep}${repStr}` };
+    }
+    if (findStr === '$START$') {
+      const sep = repStr.endsWith('\n') || !srcText ? '' : '\n';
+      return { hit: true, text: `${repStr}${sep}${srcText}` };
+    }
+    if (srcText.includes(findStr)) {
+      return { hit: true, text: srcText.replace(findStr, () => repStr) };
+    }
+    return { hit: false, text: srcText };
+  };
   const validated = [];
 
   for (let i = 0; i < operations.length; i++) {
@@ -289,6 +381,7 @@ async function validateOperations(operations, targetBook, stdRules = {}) {
         errors.push('patch 操作缺少 patches（find/replace）数组');
         hasHardError = true;
       } else {
+        const validPatchItems = [];
         for (let pi = 0; pi < op.patches.length; pi++) {
           const pItem = op.patches[pi];
           if (!pItem || typeof pItem !== 'object') {
@@ -300,6 +393,55 @@ async function validateOperations(operations, targetBook, stdRules = {}) {
           if (!hasAppendPrepend && (typeof pItem.find !== 'string' || pItem.find.length === 0)) {
             errors.push(`patches[${pi}] 的 find 不能为空字符串`);
             hasHardError = true;
+            continue;
+          }
+          validPatchItems.push({ pi, pItem });
+        }
+        if (validPatchItems.length > 0) {
+          let existingEntry = null;
+          if (book) {
+            const entries = await getBookEntriesForValidation(book);
+            existingEntry = findExistingEntryForPatch(entries, op);
+          }
+          if (existingEntry && typeof existingEntry.content === 'string') {
+            let simText = existingEntry.content;
+            const missedItems = [];
+            for (const item of validPatchItems) {
+              const simRes = simulatePatchItem(simText, item.pItem);
+              if (simRes && simRes.hit) {
+                simText = simRes.text;
+              } else {
+                missedItems.push(item);
+              }
+            }
+            const ejsCheck = validateEjsSyntax(simText);
+            if (ejsCheck.hasEjs && !ejsCheck.ok) {
+              errors.push(`EJS 模板语法报错（补丁合并后写入将导致渲染崩溃）：${ejsCheck.error}`);
+              hasHardError = true;
+            }
+            for (const { pi, pItem } of missedItems) {
+              for (const frag of [pItem.replace, pItem.append, pItem.prepend]) {
+                if (typeof frag !== 'string' || !frag) continue;
+                const fragCheck = validateEjsSyntax(frag);
+                if (fragCheck.hasEjs && !fragCheck.ok) {
+                  errors.push(`EJS 模板语法报错（patches[${pi}] 写入将导致渲染崩溃）：${fragCheck.error}`);
+                  hasHardError = true;
+                  break;
+                }
+              }
+            }
+          } else {
+            for (const { pi, pItem } of validPatchItems) {
+              for (const frag of [pItem.replace, pItem.append, pItem.prepend]) {
+                if (typeof frag !== 'string' || !frag) continue;
+                const fragCheck = validateEjsSyntax(frag);
+                if (fragCheck.hasEjs && !fragCheck.ok) {
+                  errors.push(`EJS 模板语法报错（patches[${pi}] 写入将导致渲染崩溃）：${fragCheck.error}`);
+                  hasHardError = true;
+                  break;
+                }
+              }
+            }
           }
         }
       }

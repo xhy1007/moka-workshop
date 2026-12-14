@@ -1,20 +1,19 @@
 {
-  "version": "1.9.14",
-  "releasedAt": "2026-12-13T18:20:47.095Z",
-  "size": 2018005,
-  "sha256": "a38f1a116604648fc90e927055a0318c56d1fe9eb381aaf58fa0810fe8ca85ef",
+  "version": "2.0.7",
+  "releasedAt": "2026-12-14T20:59:43.607Z",
+  "size": 2413319,
+  "sha256": "dabc58ea8ed2f32ea634010cd9fa94b278cfb745a59f3c8827f46c1ac321cde2",
   "changelog": [
-    "新增酒馆原生第三方扩展支持（manifest.json + index.js），可直接粘贴仓库地址在 SillyTavern「安装扩展」中安装并由 Git 原生一键更新，同时保持酒馆助手 JSON 双兼容",
-    "修复点击「检查更新」/「确认更新」时版本弹窗因重渲染冒泡而自动关闭的问题",
-    "打开工坊主弹窗时自动补检更新并弹出新版提示（同版本仅提示一次），不再静默错过新版",
-    "修复热更新启动竞态（先等待新版缓存接管再启动）并固定酒馆助手快捷按钮名为「🪄 幕后工坊」（向下兼容旧版带版本号按钮），更新后输入框常驻按钮永不失联"
+    "完整同步自适应双端 UI 基线，并为统筹/策划/质检三部门纯闲聊多段回复恢复轻气泡层次（方案 A），工作回复保持无框自适应风格",
+    "彻底移除策划页「环境资产扫描与冲突检测」面板及冲突预警引擎，保留统筹页「🧩 正则脚本」抽屉资产扫描能力",
+    "修复第一批 12 项核心 P1 缺陷：群聊角色卡防误绑、未提交表单防云同步覆写、世界书 TavernHelper 高级字段保留、ReDoS 线性化、原型链污染与代码安全铁闸加固、图库安全协议与 ZIP 炸弹上限、SSE 异常清理、账本升序与个人记忆并发/回退防丢"
   ],
-  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v1.9.14",
-  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v1.9.14/moka-workshop.json",
+  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.0.7",
+  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.0.7/moka-workshop.json",
   "jsUrls": [
-    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.14/dist/moka-workshop.js",
-    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.14/dist/moka-workshop.js",
-    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v1.9.14/dist/moka-workshop.js",
-    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v1.9.14/dist/moka-workshop.js"
+    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.0.7/dist/moka-workshop.js",
+    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.0.7/dist/moka-workshop.js",
+    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.0.7/dist/moka-workshop.js",
+    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.0.7/dist/moka-workshop.js"
   ]
 }

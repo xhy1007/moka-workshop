@@ -96,7 +96,7 @@ await test('P1-2: entry/index.js 含 NaN 坐标防御、resize 独立解绑及 d
 });
 
 // 5. P0/P1: storage.js clearPersonaMemoriesHard covers W1-W4 & importAllPersonaMemoryBundle blocks [] overwrite
-await test('P0-3: storage.js clearPersonaMemoriesHard 覆盖全部 10 人含 W1~W4，且导入拒绝对非纯对象/数组覆写', async () => {
+await test('P0-3: storage.js clearPersonaMemoriesHard 覆盖全部 全员含 W1~W4，且导入拒绝对非纯对象/数组覆写', async () => {
   const storageSrc = fs.readFileSync(path.join(ROOT, 'src/core/storage.js'), 'utf8');
   assert.equal(/['"]C1['"]/.test(storageSrc), false, '不应残留旧 ID C1-C4');
   assert.equal(/isPlainObj/.test(storageSrc), true, '缺少 isPlainObj 防护');
@@ -105,6 +105,7 @@ await test('P0-3: storage.js clearPersonaMemoriesHard 覆盖全部 10 人含 W1~
     console,
     Date,
     Math,
+    storageWarning: () => {},
     JSON,
     localStorage: {
       getItem(k) { return lsMap.has(k) ? lsMap.get(k) : null; },
@@ -158,7 +159,7 @@ await test('P1-4: personas.js 羁绊数值夹紧 + 茶水间 15 类 PII 全拦�
   assert.equal(rec.activeDays, 3650);
   assert.equal(rec.chatTurns, 0);
   assert.equal(rec.workTurns, 0);
-  assert.equal(rec.lastSeenTs, 4102444800000);
+  assert.ok(rec.lastSeenTs > 0 && rec.lastSeenTs <= Date.now(), `future lastSeenTs must be clamped to <= now, got ${rec.lastSeenTs}`);
   assert.equal(rec.confessedTs, 0);
 
   const piiSamples = [

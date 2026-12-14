@@ -3,6 +3,13 @@
 const MKW_PresetBridge = (function () {
   const snapshots = new Map();
 
+  function safeClone(v) {
+    if (v === null || v === undefined || typeof v !== 'object') return v;
+    try { if (typeof structuredClone === 'function') return structuredClone(v); } catch {}
+    try { return JSON.parse(JSON.stringify(v)); } catch {}
+    return Array.isArray(v) ? v.slice() : { ...v };
+  }
+
   function getOai() {
     const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
     const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
@@ -17,8 +24,8 @@ const MKW_PresetBridge = (function () {
     return {
       available: true,
       name,
-      prompts: Array.isArray(oai.prompts) ? structuredClone(oai.prompts) : [],
-      promptOrder: Array.isArray(oai.prompt_order) ? structuredClone(oai.prompt_order) : []
+      prompts: Array.isArray(oai.prompts) ? safeClone(oai.prompts) : [],
+      promptOrder: Array.isArray(oai.prompt_order) ? safeClone(oai.prompt_order) : []
     };
   }
 
@@ -33,8 +40,8 @@ const MKW_PresetBridge = (function () {
     const snap = snapshots.get(snapshotId);
     const oai = getOai();
     if (!snap || !oai) return false;
-    oai.prompts = structuredClone(snap.data.prompts);
-    oai.prompt_order = structuredClone(snap.data.promptOrder);
+    oai.prompts = safeClone(snap.data.prompts);
+    oai.prompt_order = safeClone(snap.data.promptOrder);
     try { (typeof getSTContext === 'function' ? getSTContext() : null)?.saveSettingsDebounced?.(); } catch {}
     return true;
   }
@@ -62,10 +69,10 @@ const MKW_PresetBridge = (function () {
 
   function buildDerivedPresetCopy(patchEntriesList = []) {
     const cur = readActivePreset();
-    const baseName = String(cur.name || '主预设').replace(/\s*\[魔卡改造\]$/, '');
+    const baseName = String(cur.name || '主预设').replace(/\s*\[(?:幕后工坊|魔卡改造)\]$/, '');
     const patchMap = new Map((patchEntriesList || []).map((p) => [String(p.identifier || ''), p]));
     return {
-      name: `${baseName} [魔卡改造]`,
+      name: `${baseName} [幕后工坊]`,
       prompts: cur.prompts.map((item) => {
         const p = patchMap.get(String(item?.identifier || ''));
         return p ? { ...item, ...p } : item;
