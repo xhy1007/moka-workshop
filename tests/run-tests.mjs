@@ -109,6 +109,47 @@ class MockElement {
     this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
     this.parentNode = null;
   }
+  get childNodes() { return this.children; }
+  get childElementCount() { return this.children.length; }
+  get firstChild() { return this.children[0] || null; }
+  get lastChild() { return this.children[this.children.length - 1] || null; }
+  replaceChildren(...nodes) {
+    this.children.forEach((c) => { c.parentNode = null; });
+    this.children = [];
+    for (const n of nodes) {
+      if (!n) continue;
+      if (n.nodeType === 11 || n.tagName === '#DOCUMENT-FRAGMENT') {
+        const fragKids = [...(n.children || [])];
+        if (Array.isArray(n.children)) n.children.length = 0;
+        for (const k of fragKids) this.appendChild(k);
+        continue;
+      }
+      this.appendChild(n);
+    }
+  }
+  replaceWith(...nodes) {
+    const parent = this.parentNode;
+    if (!parent) return;
+    const idx = parent.children.indexOf(this);
+    if (idx < 0) return;
+    const flat = [];
+    for (const n of nodes) {
+      if (!n || n === this) continue;
+      if (n.nodeType === 11 || n.tagName === '#DOCUMENT-FRAGMENT') {
+        const fragKids = [...(n.children || [])];
+        if (Array.isArray(n.children)) n.children.length = 0;
+        for (const k of fragKids) {
+          if (k && k !== this) flat.push(k);
+        }
+        continue;
+      }
+      if (n.parentNode) n.parentNode.children = n.parentNode.children.filter((c) => c !== n);
+      flat.push(n);
+    }
+    parent.children.splice(idx, 1, ...flat);
+    flat.forEach((n) => { n.parentNode = parent; });
+    this.parentNode = null;
+  }
   addEventListener(ev, fn) {
     if (!this.listeners.has(ev)) this.listeners.set(ev, []);
     this.listeners.get(ev).push(fn);
@@ -418,7 +459,8 @@ const probe = `
     MKW_PresetTools,
     trimMemoryLines,
     buildMemoryCompressionMessages,
-    getDisplayStreamTool
+    getDisplayStreamTool,
+    invalidateWorldbookCache: typeof invalidateWorldbookCache === "function" ? invalidateWorldbookCache : () => {}
   };
 `;
 const lastIdx = rawCode.lastIndexOf('})();');
@@ -640,19 +682,24 @@ assert.ok(probeApi, '探针应成功挂载');
 
   // 1.1.5 变量卡与纯文字卡识别（过滤 think1/geshi 等预设杂项变量）
   {
+    const ctx115 = sandbox.SillyTavern.getContext();
+    const prevMetaVars = ctx115.chatMetadata.variables;
     const prevHelper = sandbox.TavernHelper.getVariables();
+    ctx115.chatMetadata.variables = { think1: '1', geshi: 'on', fkrobot: '0' };
     sandbox.TavernHelper.replaceVariables({ think1: '1', geshi: 'on', fkrobot: '0' });
     const profText = probeApi.MKW_VariableBridge.detectCardVariableProfile();
     assert.equal(profText.isVariableCard, false, '仅有预设杂项变量且无卡内变量规则时必须识别为纯文字卡');
     probeApi.MKW_VarEditor.loadFromBridge();
     assert.deepEqual(probeApi.MKW_VarEditor.getDraft(), {}, '纯文字卡必须自动过滤 think1/geshi 等杂项变量');
 
+    ctx115.chatMetadata.variables = { stat_data: { 角色: { hp: 100 } }, think1: '1' };
     sandbox.TavernHelper.replaceVariables({ stat_data: { 角色: { hp: 100 } }, think1: '1' });
     const profMvu = probeApi.MKW_VariableBridge.detectCardVariableProfile();
     assert.equal(profMvu.isVariableCard, true, '存在 stat_data 时必须识别为变量卡');
     probeApi.MKW_VarEditor.loadFromBridge();
     assert.ok(probeApi.MKW_VarEditor.getDraft()['角色'], '变量卡必须正常加载 stat_data');
 
+    ctx115.chatMetadata.variables = prevMetaVars;
     sandbox.TavernHelper.replaceVariables(prevHelper);
     probeApi.MKW_VarEditor.loadFromBridge();
   }
@@ -665,8 +712,10 @@ assert.ok(probeApi, '探针应成功挂载');
 
     const ctx = sandbox.SillyTavern.getContext();
     const prevChat = ctx.chat;
+    const prevMetaVars120 = ctx.chatMetadata.variables;
     const prevVars = sandbox.TavernHelper.getVariables();
     ctx.chat = [{ is_user: false, mes: '剧情正文。<think>未闭合思维链' }];
+    ctx.chatMetadata.variables = { stat_data: { 角色: { hp: 100 } } };
     sandbox.TavernHelper.replaceVariables({ stat_data: { 角色: { hp: 100 } } });
 
     const tsNow = 1765280000000;
@@ -1247,6 +1296,7 @@ assert.ok(probeApi, '探针应成功挂载');
     }
 
     ctx.chat = prevChat;
+    ctx.chatMetadata.variables = prevMetaVars120;
     sandbox.TavernHelper.replaceVariables(prevVars);
     probeApi.MKW_VarEditor.loadFromBridge();
   }
@@ -1605,11 +1655,14 @@ assert.ok(probeApi, '探针应成功挂载');
     // F3. 变量诊断 · 自动静默模式(isAuto=true)极简分流 + jbBridge('diag','tool') 口径统一
     const prevMasterF3 = probeApi.MKW_AutoDiag.getSettings().masterEnabled;
     const prevAutoF3 = probeApi.MKW_AutoDiag.getSettings().autoTrigger;
+    const prevMetaVarsF3 = ctx135.chatMetadata.variables;
+    ctx135.chatMetadata.variables = { stat_data: { 林婉儿: { 好感度: 50 } } };
     probeApi.MKW_AutoDiag.updateSetting('masterEnabled', true);
     probeApi.MKW_AutoDiag.updateSetting('autoTrigger', true);
     ctx135.chat.push({ is_user: false, mes: '第2楼常规剧情，无变量变化。' });
     const cntBeforeF3 = extremeCaptured.length;
     await probeApi.MKW_AutoDiag.runDiagnosis({ userPrompt: '', targetFloor: 2, isAuto: true });
+    ctx135.chatMetadata.variables = prevMetaVarsF3;
     probeApi.MKW_AutoDiag.updateSetting('autoTrigger', prevAutoF3);
     probeApi.MKW_AutoDiag.updateSetting('masterEnabled', prevMasterF3);
     assert.equal(extremeCaptured.length, cntBeforeF3 + 1, '自动诊断 F3 必须实际发包');
@@ -1768,7 +1821,10 @@ assert.ok(probeApi, '探针应成功挂载');
     const varsI2 = probeApi.MKW_VariableBridge.readVariables();
     assert.equal(varsI2.charVars?.stat_data?.hero_rank, 'S', 'I2: readVariables 应能读取 character 作用域变量');
     assert.equal(varsI2.globalVars?.world_flag, true, 'I2: readVariables 应能读取 global 作用域变量');
+    const prevChatIdI2 = ctx135.chatId;
+    ctx135.chatId = 'chat_i2_char_vars';
     const profI2 = probeApi.MKW_VariableBridge.detectCardVariableProfile();
+    ctx135.chatId = prevChatIdI2;
     assert.equal(profI2.isVariableCard, true, 'I2: 含 character 级变量的角色卡应被识别为变量卡');
     sandbox.TavernHelper = prevThI;
 
@@ -1901,6 +1957,7 @@ assert.ok(probeApi, '探针应成功挂载');
     const origCtxK = prevCharsK();
     const prevBoundK = origCtxK.characters[0].data.extensions.world;
     origCtxK.characters[0].data.extensions.world = '动态神壕主书';
+    probeApi.invalidateWorldbookCache();
 
     const ctxTaopiK = await probeApi.collectFullContext({
       workMode: 'taopi',
@@ -1960,6 +2017,7 @@ assert.ok(probeApi, '探针应成功挂载');
 
     origCtxK.characters[0].data.extensions.world = prevBoundK;
     sandbox.TavernHelper = prevThK;
+    probeApi.invalidateWorldbookCache();
     sandbox.fetch = prevFetchK;
     liveCfgK.endpoints = prevEpsK;
     liveCfgK.activeEndpointId = prevActiveK;

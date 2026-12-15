@@ -1,19 +1,19 @@
 {
-  "version": "2.1.3",
-  "releasedAt": "2026-12-15T12:33:58.321Z",
+  "version": "2.1.4",
+  "releasedAt": "2026-12-15T12:55:28.518Z",
   "size": 2472530,
-  "sha256": "1338b154f654ffaf683dc8d536125daa21d69736257240a7df114262685963d5",
+  "sha256": "193f73a4d07852cf9bbfd9838ca2ac896b60e41502f4ff133e60e71ce555ec48",
   "changelog": [
     "全链路无损流畅优化：修复世界书死缓存、选角页 O(N) 免序列化秒开、变量卡零拷贝画像缓存、配置快照与元文件轻量索引",
     "统筹/策划/质检三部门长聊天记录 DOM 保活与折叠懒加载，长期使用不卡顿",
     "原版全部功能 100% 无损保留"
   ],
-  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.1.3",
-  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.1.3/moka-workshop.json",
+  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.1.4",
+  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.1.4/moka-workshop.json",
   "jsUrls": [
-    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.3/dist/moka-workshop.js",
-    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.3/dist/moka-workshop.js",
-    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.3/dist/moka-workshop.js",
-    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.1.3/dist/moka-workshop.js"
+    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.4/dist/moka-workshop.js",
+    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.4/dist/moka-workshop.js",
+    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.4/dist/moka-workshop.js",
+    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.1.4/dist/moka-workshop.js"
   ]
 }

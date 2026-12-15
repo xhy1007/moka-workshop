@@ -309,6 +309,47 @@ class MockElement {
       offset++;
     }
   }
+  get childNodes() { return this.children; }
+  get childElementCount() { return this.children.length; }
+  get firstChild() { return this.children[0] || null; }
+  get lastChild() { return this.children[this.children.length - 1] || null; }
+  replaceChildren(...nodes) {
+    this.children.forEach((c) => { c.parentNode = null; });
+    this.children = [];
+    for (const n of nodes) {
+      if (!n) continue;
+      if (n.nodeType === 11 || n.tagName === '#DOCUMENT-FRAGMENT') {
+        const fragKids = [...(n.children || [])];
+        if (Array.isArray(n.children)) n.children.length = 0;
+        for (const k of fragKids) this.appendChild(k);
+        continue;
+      }
+      this.appendChild(n);
+    }
+  }
+  replaceWith(...nodes) {
+    const parent = this.parentNode;
+    if (!parent) return;
+    const idx = parent.children.indexOf(this);
+    if (idx < 0) return;
+    const flat = [];
+    for (const n of nodes) {
+      if (!n || n === this) continue;
+      if (n.nodeType === 11 || n.tagName === '#DOCUMENT-FRAGMENT') {
+        const fragKids = [...(n.children || [])];
+        if (Array.isArray(n.children)) n.children.length = 0;
+        for (const k of fragKids) {
+          if (k && k !== this) flat.push(k);
+        }
+        continue;
+      }
+      if (n.parentNode && typeof n.parentNode.removeChild === 'function') n.parentNode.removeChild(n);
+      flat.push(n);
+    }
+    parent.children.splice(idx, 1, ...flat);
+    flat.forEach((n) => { n.parentNode = parent; });
+    this.parentNode = null;
+  }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
   contains(node) {
     let cur = node;

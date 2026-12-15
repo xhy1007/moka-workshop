@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 
-const VERSION = '2.1.3';
+const VERSION = '2.1.4';
 const REPO_OWNER = 'xhy1007';
 const REPO_NAME = 'moka-workshop';
 

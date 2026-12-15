@@ -1,5 +1,5 @@
 /**
- * 幕后工坊 2.1.3（完全兼容旧版数据与备份）
+ * 幕后工坊 2.1.4（完全兼容旧版数据与备份）
  * 兼容：TT酒馆（安卓/iOS/桌面）与 SillyTavern 1.19+
  */
 (() => {
@@ -69,7 +69,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.1.3';
+const EXT_VERSION = '2.1.4';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
