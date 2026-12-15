@@ -1285,9 +1285,15 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
   for (const bName of byBook.keys()) {
     const existed = existingBooks.includes(bName);
     const data = existed ? await loadWorldbookData(bName) : { entries: {} };
+    const _origEntriesShallow = {};
+    for (const [_uid, _ent] of Object.entries(data?.entries || {})) {
+      _origEntriesShallow[_uid] = _ent && typeof _ent === 'object'
+        ? { ..._ent, key: Array.isArray(_ent.key) ? _ent.key.slice() : _ent.key, keysecondary: Array.isArray(_ent.keysecondary) ? _ent.keysecondary.slice() : _ent.keysecondary }
+        : _ent;
+    }
     snapshotBooks[bName] = {
       existed,
-      data: JSON.parse(JSON.stringify(data)),
+      data: { entries: _origEntriesShallow },
     };
     bookStates.set(bName, { existed, data });
   }
@@ -1383,9 +1389,31 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
     const newEntries = st.data?.entries || {};
     const modified = {};
     const createdUids = [];
+    const _arrEq = (a, b) => {
+      if (a === b) return true;
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+      return true;
+    };
+    const _entryFastEq = (a, b) => Boolean(
+      a && b
+      && a.content === b.content
+      && a.comment === b.comment
+      && a.order === b.order
+      && a.position === b.position
+      && a.disable === b.disable
+      && a.constant === b.constant
+      && a.selective === b.selective
+      && a.displayIndex === b.displayIndex
+      && a.depth === b.depth
+      && a.role === b.role
+      && a.probability === b.probability
+      && _arrEq(a.key, b.key)
+      && _arrEq(a.keysecondary, b.keysecondary)
+    );
     for (const [uid, origEntry] of Object.entries(origEntries)) {
       const curEntry = newEntries[uid];
-      if (!curEntry || JSON.stringify(origEntry) !== JSON.stringify(curEntry)) {
+      if (!curEntry || (!_entryFastEq(origEntry, curEntry) && JSON.stringify(origEntry) !== JSON.stringify(curEntry))) {
         modified[uid] = JSON.parse(JSON.stringify(origEntry));
       }
     }

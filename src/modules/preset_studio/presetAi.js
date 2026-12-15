@@ -1150,7 +1150,7 @@ const MKW_PresetAi = (function () {
 
     // v1.6.3 统筹按需接入标准套皮模板与《同人图鉴》知识库（仅在玩家提到套皮/同人/外貌/图鉴/user套皮时注入，无关请求零开销）
     let presetTaopiBlock = '';
-    const mentionTaopiOrLook = !usedCasualModel && /套皮|同人|皮肤|换皮|外貌|服装|ctag|撞脸|形象|图鉴|立绘|user套皮|通用套皮/i.test(cleanText);
+    const mentionTaopiOrLook = !usedCasualModel && /套皮|同人|皮肤|换皮|外貌|服装|ctag|撞脸|形象|图鉴|立绘|user套皮|通用套皮|通用资料库|资料库|选角|脸型|换脸/i.test(cleanText);
     if (mentionTaopiOrLook) {
       const activeTaopiBook = typeof getActiveTaopiTargetBook === 'function'
         ? getActiveTaopiTargetBook()

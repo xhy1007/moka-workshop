@@ -10,14 +10,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 
-const VERSION = '2.1.4';
+const VERSION = '2.1.5';
 const REPO_OWNER = 'xhy1007';
 const REPO_NAME = 'moka-workshop';
 
 const CHANGELOG = [
-  '全链路无损流畅优化：修复世界书死缓存、选角页 O(N) 免序列化秒开、变量卡零拷贝画像缓存、配置快照与元文件轻量索引',
-  '统筹/策划/质检三部门长聊天记录 DOM 保活与折叠懒加载，长期使用不卡顿',
-  '原版全部功能 100% 无损保留',
+  '策划/闲聊分流精修：补齐同人/匹配/资料库/图鉴/选角与返工质询触发词，闲聊注入轻量六部门常识与漏项必升级规则，消除切回工作台生硬占位文案',
+  '策划与统筹语义对齐：明确「匹配人物写入通用资料库」默认按同人套皮匹配执行，避免误抄原设返工',
+  '策划点「应用」大世界书防卡顿：快照改为浅拷贝 + 快速字段 Diff 免整书序列化，缓存精确失效改动书目，次级面板错峰刷新',
 ];
 
 for (const rel of JS_MODULE_ORDER) {

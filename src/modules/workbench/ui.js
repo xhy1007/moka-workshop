@@ -5051,7 +5051,17 @@ async function executeJointApply(modal, msgIdx, wbOps, cardOps, summary, globalO
       }, { fieldGroup: 'context' });
     }
 
-    wbEntriesCache.clear();
+    if (hasWb && Array.isArray(wbOps) && wbOps.length > 0) {
+      for (const _op of wbOps) {
+        const _bn = typeof sanitizeBookName === 'function' ? sanitizeBookName(_op?.book) : String(_op?.book || '').trim();
+        if (_bn) wbEntriesCache.delete(_bn);
+      }
+      if (Array.isArray(wbStats.createdBooks)) {
+        wbStats.createdBooks.forEach((_bn) => wbEntriesCache.delete(_bn));
+      }
+    } else {
+      wbEntriesCache.clear();
+    }
     const parts = [];
     if (hasWb && (wbStats.created + wbStats.updated + wbStats.patched + wbStats.deleted) > 0) {
       parts.push(`世界书 +${wbStats.created}/改${wbStats.updated + wbStats.patched}/删${wbStats.deleted}`);
@@ -5082,11 +5092,21 @@ async function executeJointApply(modal, msgIdx, wbOps, cardOps, summary, globalO
       showToast(`⚠️ 未写入酒馆：${reason}`, true);
     }
     renderChatLog(modal);
-    renderExpertCardPicker(modal);
-    renderSnapshotList(modal);
-    renderOriginBackupsList(modal);
     refreshChatHeaderBadges(modal);
-    scanAllWorldbooks(modal, false);
+    const _deferPostApplyRefresh = () => {
+      try {
+        if (!modal || !modal.isConnected) return;
+        renderExpertCardPicker(modal);
+        renderSnapshotList(modal);
+        renderOriginBackupsList(modal);
+        scanAllWorldbooks(modal, false);
+      } catch {}
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => setTimeout(_deferPostApplyRefresh, 0));
+    } else {
+      setTimeout(_deferPostApplyRefresh, 0);
+    }
   } catch (err) {
     renderCrashRecoveryBanner(modal);
     throw err;
@@ -6274,7 +6294,7 @@ async function runChatTurn(modal, userText, opts = {}) {
           hasCheckedItems: false,
           hasPendingHandoff: Boolean(chatHandoffCommitBlock),
           lastAssistantMsg: lastWbAi,
-          hardWorkRegex: /世界书|条目|角色卡|套皮|新建|修改|删除|重写|补丁|json|开场白|人设|导出|剧情|灵感|大纲|主线|支线|桥段|设定|构思|后续走向|人物关系|修罗场|帮我想|出主意|怎么写|文风|词条|分支|结局/i,
+          hardWorkRegex: /世界书|条目|角色卡|套皮|同人|匹配|资料库|通用库|图鉴|选角|脸型|换脸|重新匹配|补做|返工|新建|修改|删除|重写|补丁|json|开场白|人设|导出|剧情|灵感|大纲|主线|支线|桥段|设定|构思|后续走向|人物关系|修罗场|帮我想|出主意|怎么写|文风|词条|分支|结局/i,
           signal: reqAbortCtrl.signal,
         })
       : { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false };
@@ -6444,7 +6464,7 @@ async function runChatTurn(modal, userText, opts = {}) {
 
     const looksLikeChatWork = Boolean(chatHandoffCommitBlock)
       || (Array.isArray(turnAttachments) && turnAttachments.length > 0)
-      || /世界书|条目|角色卡|套皮|新建|修改|删除|重写|补丁|json|开场白|人设|导出/i.test(String(userText || ''));
+      || /世界书|条目|角色卡|套皮|同人|匹配|资料库|通用库|图鉴|选角|新建|修改|删除|重写|补丁|json|开场白|人设|导出/i.test(String(userText || ''));
     const jbMsgs = (!wbUseCasualRoute && looksLikeChatWork) ? jbBuildMessages('chat', activeModKey) : { prefix: [], suffix: [], toolChannel: false };
     const presetPrefix = jbMsgs.prefix || []; const presetSuffix = jbMsgs.suffix || [];
 
@@ -6560,7 +6580,7 @@ async function runChatTurn(modal, userText, opts = {}) {
           if (statusEl) statusEl.textContent = '已识别为工作需求，正在切回工作模型处理...';
           if (streamMsgIdx >= 0 && chatHistory[streamMsgIdx]?._streamReqId === reqStreamId) {
             chatHistory[streamMsgIdx].routeKind = 'work';
-            chatHistory[streamMsgIdx].content = '已切回工作台处理中...';
+            chatHistory[streamMsgIdx].content = '…';
             renderChatLog(modal);
           }
           const escJbMsgs = jbBuildMessages('chat', activeModKey);

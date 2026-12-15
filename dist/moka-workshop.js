@@ -1,5 +1,5 @@
 /**
- * 幕后工坊 2.1.4（完全兼容旧版数据与备份）
+ * 幕后工坊 2.1.5（完全兼容旧版数据与备份）
  * 兼容：TT酒馆（安卓/iOS/桌面）与 SillyTavern 1.19+
  */
 (() => {
@@ -69,7 +69,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.1.4';
+const EXT_VERSION = '2.1.5';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -442,6 +442,7 @@ const DEFAULT_CARDMOD_EXPERT_WORKFLOW = `<角色卡改造_统一工作流程>
     - 跨模块边界拦截：
       · 改当前聊天楼层实时变量数值（如「把女角色好感拉满」「加 10000 金币」）：明确告知当前是「🛠️ 策划」（仅改世界书/人设/规则模板），**不输出变量数值补丁**，引导去「🩺 质检」下达 GM 指令或用「变量修改器」。
       · 整张卡从零批量套皮几十个角色：提示去「🎭 选角」页用一键套皮更快更省 Token（单点/少量新增顺手套皮或 user 套皮则在本页直接联动完成）。
+      · 语义对齐铁律：当玩家要求「把角色卡里的人物匹配一下写进通用资料库 / 通用套皮资料库」时，默认意图就是做**同人角色套皮匹配**（按《改造模式联动套皮规范》结合同人图鉴匹配 Danbooru 同人角色标签），严禁误解成只把原卡人物外貌照抄存底而不做同人匹配！
       · 涉及新建/修改正则、编写酒馆脚本、调整主预设或导出独立插件文件：礼貌引导前往「📑 统筹」处理。
   【第2步·红线与路由核对（仅针对拟改动目标）】
     - 明确具体目标（哪本书/哪条条目/哪个卡字段），多世界书并存时按「主世界书 / 套皮目标书 / 其他书」各写各的，严禁串书；含 EJS 或变量规则的条目严禁破坏标签与语法。
@@ -10704,7 +10705,8 @@ function buildCasualSystemPrompt({ dept = 'preset', staticPersonaBlock = '', sum
   return [
     `当前是玩家在幕后工坊「${deptName}」对话框里与你的日常闲聊（无需改预设/世界书/角色卡/变量，严禁输出 JSON 补丁、代码块或工程模板）。`,
     '按下方值班同事性格用自然现代白话像微信好友一样轻松聊天：字数跟老板的话走，对方只发一句短话时直接回 1~2 句短口语（约 15~60 字，默认 1 段，聊兴起最多拆 2 个短段、段间空一行），严禁为了凑段数硬写三段长文；严禁每轮主动报备自己此刻在干嘛、喝什么或播报同事排班，严禁每轮末尾固定抛反问句或催睡觉，接完梗自然收住即可；若对方托你给其他同事带话，按自己性格自然应下即可。',
-    '若本轮消息或附带图片实际上是具体的酒馆/预设/世界书/变量/修 Bug 工程需求（需要动用工程工具或输出 JSON 补丁），请在回复最开头输出 [MKW_ESCALATE_WORK] 并紧跟一句简短的交接提示。',
+    '工坊六部门常识：统筹管预设/正则/脚本/独立文件，策划管世界书/角色卡/通用套皮资料库，质监管实时变量与正文纠偏，选角管同人图鉴匹配与批量套皮写入通用资料库，图库管生图/相册，运维管接口与记忆。',
+    '若本轮消息或附带图片实际上是具体的酒馆/预设/世界书/变量/同人套皮匹配/修 Bug 工程需求，或是老板在追问/质疑刚才交付的工作漏做了什么、要求补做或返工（例如“你没做XX吗”“漏了XX”“重新匹配一下”），严禁用闲聊口吻敷衍或反问老板自己报名单，必须在回复最开头输出 [MKW_ESCALATE_WORK] 并紧跟一句简短的交接提示。',
     staticPersonaBlock,
     summary ? `<较早一起共事时的大概印象（仅作自然回忆参考，勿提“压缩/摘要/备忘录”，时间只用模糊口语）>
 ${summary}
@@ -10728,7 +10730,7 @@ function parseCasualRouterVerdict(rawText) {
 
 const SHARED_OFFICE_WORK_REGEX = /方案[一二三四五六七八九十\dA-Za-z]?|第[一二三四五1-5](?:个|套)?方案|(?:先用|就用|采用|采纳|选|按)(?:方案|第[一二三四五1-5]|A|B|C)|怎么改|帮我改|找你改|帮我查|帮我看|帮我审|帮我写|改一下|改一改|改掉|改成|改为|改吧|重改|大改|微调|调整|优化|润色|精修|重构|扩写|缩写|删掉|去掉|加一条|删一条|补一条|替换|合并|拆分|落地|落盘|动手改|开始改|直接改|按这个改|按这个来|拍板|写一个|生成一个|对比一下|核对|排查|分析一下|规则|条款|逻辑|机制|触发条件|权重|阈值|公式|版本|patch/i;
 const WORK_FOLLOWUP_HEAD_REGEX = /^(?:行|好|好的|可以|就按|按刚才|按上面|按这个|先用|就用|采用|采纳|选|继续|展开|改吧|动手|执行|应用|来吧|嗯|ok|yes|同意|照做|就这样|没问题|不错|赞同|可行|搞吧|弄吧|开始吧|第[一二三四五1-5])/i;
-const WORK_FOLLOWUP_BODY_REGEX = /再加|顺便|补上|补充|保留|加上|不要第|去掉第|换一个|换成|改回|再看看|再改|太狠|太弱|太强|太长|太短|不够|有点长|有点短/i;
+const WORK_FOLLOWUP_BODY_REGEX = /再加|顺便|补上|补充|保留|加上|不要第|去掉第|换一个|换成|改回|再看看|再改|太狠|太弱|太强|太长|太短|不够|有点长|有点短|没做|没加|没写|没改|漏了|忘了|不对|重新|重做|重配|怎么没|同人|匹配|资料库|通用库|图鉴|选角/i;
 const CASUAL_CLOSING_REGEX = /(?:晚安|早安|睡觉|早点睡|休息|吃饭|吃啥|吃什么|午饭|晚饭|早餐|宵夜|下班|摸鱼|辛苦了|拜拜|再见)/i;
 
 async function decideCasualOrWorkRoute({
@@ -12361,9 +12363,15 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
   for (const bName of byBook.keys()) {
     const existed = existingBooks.includes(bName);
     const data = existed ? await loadWorldbookData(bName) : { entries: {} };
+    const _origEntriesShallow = {};
+    for (const [_uid, _ent] of Object.entries(data?.entries || {})) {
+      _origEntriesShallow[_uid] = _ent && typeof _ent === 'object'
+        ? { ..._ent, key: Array.isArray(_ent.key) ? _ent.key.slice() : _ent.key, keysecondary: Array.isArray(_ent.keysecondary) ? _ent.keysecondary.slice() : _ent.keysecondary }
+        : _ent;
+    }
     snapshotBooks[bName] = {
       existed,
-      data: JSON.parse(JSON.stringify(data)),
+      data: { entries: _origEntriesShallow },
     };
     bookStates.set(bName, { existed, data });
   }
@@ -12459,9 +12467,31 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
     const newEntries = st.data?.entries || {};
     const modified = {};
     const createdUids = [];
+    const _arrEq = (a, b) => {
+      if (a === b) return true;
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+      return true;
+    };
+    const _entryFastEq = (a, b) => Boolean(
+      a && b
+      && a.content === b.content
+      && a.comment === b.comment
+      && a.order === b.order
+      && a.position === b.position
+      && a.disable === b.disable
+      && a.constant === b.constant
+      && a.selective === b.selective
+      && a.displayIndex === b.displayIndex
+      && a.depth === b.depth
+      && a.role === b.role
+      && a.probability === b.probability
+      && _arrEq(a.key, b.key)
+      && _arrEq(a.keysecondary, b.keysecondary)
+    );
     for (const [uid, origEntry] of Object.entries(origEntries)) {
       const curEntry = newEntries[uid];
-      if (!curEntry || JSON.stringify(origEntry) !== JSON.stringify(curEntry)) {
+      if (!curEntry || (!_entryFastEq(origEntry, curEntry) && JSON.stringify(origEntry) !== JSON.stringify(curEntry))) {
         modified[uid] = JSON.parse(JSON.stringify(origEntry));
       }
     }
@@ -32338,7 +32368,7 @@ const MKW_PresetAi = (function () {
 
     // v1.6.3 统筹按需接入标准套皮模板与《同人图鉴》知识库（仅在玩家提到套皮/同人/外貌/图鉴/user套皮时注入，无关请求零开销）
     let presetTaopiBlock = '';
-    const mentionTaopiOrLook = !usedCasualModel && /套皮|同人|皮肤|换皮|外貌|服装|ctag|撞脸|形象|图鉴|立绘|user套皮|通用套皮/i.test(cleanText);
+    const mentionTaopiOrLook = !usedCasualModel && /套皮|同人|皮肤|换皮|外貌|服装|ctag|撞脸|形象|图鉴|立绘|user套皮|通用套皮|通用资料库|资料库|选角|脸型|换脸/i.test(cleanText);
     if (mentionTaopiOrLook) {
       const activeTaopiBook = typeof getActiveTaopiTargetBook === 'function'
         ? getActiveTaopiTargetBook()
@@ -43614,7 +43644,17 @@ async function executeJointApply(modal, msgIdx, wbOps, cardOps, summary, globalO
       }, { fieldGroup: 'context' });
     }
 
-    wbEntriesCache.clear();
+    if (hasWb && Array.isArray(wbOps) && wbOps.length > 0) {
+      for (const _op of wbOps) {
+        const _bn = typeof sanitizeBookName === 'function' ? sanitizeBookName(_op?.book) : String(_op?.book || '').trim();
+        if (_bn) wbEntriesCache.delete(_bn);
+      }
+      if (Array.isArray(wbStats.createdBooks)) {
+        wbStats.createdBooks.forEach((_bn) => wbEntriesCache.delete(_bn));
+      }
+    } else {
+      wbEntriesCache.clear();
+    }
     const parts = [];
     if (hasWb && (wbStats.created + wbStats.updated + wbStats.patched + wbStats.deleted) > 0) {
       parts.push(`世界书 +${wbStats.created}/改${wbStats.updated + wbStats.patched}/删${wbStats.deleted}`);
@@ -43645,11 +43685,21 @@ async function executeJointApply(modal, msgIdx, wbOps, cardOps, summary, globalO
       showToast(`⚠️ 未写入酒馆：${reason}`, true);
     }
     renderChatLog(modal);
-    renderExpertCardPicker(modal);
-    renderSnapshotList(modal);
-    renderOriginBackupsList(modal);
     refreshChatHeaderBadges(modal);
-    scanAllWorldbooks(modal, false);
+    const _deferPostApplyRefresh = () => {
+      try {
+        if (!modal || !modal.isConnected) return;
+        renderExpertCardPicker(modal);
+        renderSnapshotList(modal);
+        renderOriginBackupsList(modal);
+        scanAllWorldbooks(modal, false);
+      } catch {}
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => setTimeout(_deferPostApplyRefresh, 0));
+    } else {
+      setTimeout(_deferPostApplyRefresh, 0);
+    }
   } catch (err) {
     renderCrashRecoveryBanner(modal);
     throw err;
@@ -44837,7 +44887,7 @@ async function runChatTurn(modal, userText, opts = {}) {
           hasCheckedItems: false,
           hasPendingHandoff: Boolean(chatHandoffCommitBlock),
           lastAssistantMsg: lastWbAi,
-          hardWorkRegex: /世界书|条目|角色卡|套皮|新建|修改|删除|重写|补丁|json|开场白|人设|导出|剧情|灵感|大纲|主线|支线|桥段|设定|构思|后续走向|人物关系|修罗场|帮我想|出主意|怎么写|文风|词条|分支|结局/i,
+          hardWorkRegex: /世界书|条目|角色卡|套皮|同人|匹配|资料库|通用库|图鉴|选角|脸型|换脸|重新匹配|补做|返工|新建|修改|删除|重写|补丁|json|开场白|人设|导出|剧情|灵感|大纲|主线|支线|桥段|设定|构思|后续走向|人物关系|修罗场|帮我想|出主意|怎么写|文风|词条|分支|结局/i,
           signal: reqAbortCtrl.signal,
         })
       : { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false };
@@ -45007,7 +45057,7 @@ async function runChatTurn(modal, userText, opts = {}) {
 
     const looksLikeChatWork = Boolean(chatHandoffCommitBlock)
       || (Array.isArray(turnAttachments) && turnAttachments.length > 0)
-      || /世界书|条目|角色卡|套皮|新建|修改|删除|重写|补丁|json|开场白|人设|导出/i.test(String(userText || ''));
+      || /世界书|条目|角色卡|套皮|同人|匹配|资料库|通用库|图鉴|选角|新建|修改|删除|重写|补丁|json|开场白|人设|导出/i.test(String(userText || ''));
     const jbMsgs = (!wbUseCasualRoute && looksLikeChatWork) ? jbBuildMessages('chat', activeModKey) : { prefix: [], suffix: [], toolChannel: false };
     const presetPrefix = jbMsgs.prefix || []; const presetSuffix = jbMsgs.suffix || [];
 
@@ -45123,7 +45173,7 @@ async function runChatTurn(modal, userText, opts = {}) {
           if (statusEl) statusEl.textContent = '已识别为工作需求，正在切回工作模型处理...';
           if (streamMsgIdx >= 0 && chatHistory[streamMsgIdx]?._streamReqId === reqStreamId) {
             chatHistory[streamMsgIdx].routeKind = 'work';
-            chatHistory[streamMsgIdx].content = '已切回工作台处理中...';
+            chatHistory[streamMsgIdx].content = '…';
             renderChatLog(modal);
           }
           const escJbMsgs = jbBuildMessages('chat', activeModKey);
