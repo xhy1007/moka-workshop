@@ -939,7 +939,7 @@ const MKW_AutoDiagUi = (function () {
                 const isPureCasualCard = Boolean((dr._isPureChat || m.routeKind === 'casual') && !mf.needed && !vf.needed && !dr._missingPatchWarn);
                 if (isPureCasualCard && proseTxt) {
                   const casualParts = typeof splitCasualVisualBubbles === 'function' ? splitCasualVisualBubbles(proseTxt, 3) : [proseTxt];
-                  const segCls = casualParts.length > 1 ? ' mkw-casual-seg' : '';
+                  const segCls = ' mkw-casual-seg';
                   return `
                     <div class="mkw-ad-msg-ai" style="gap:5px;">
                       ${casualParts.map((seg, segIdx) => `

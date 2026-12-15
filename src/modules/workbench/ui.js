@@ -5371,8 +5371,10 @@ function buildWbChatMsgHtml(m, idx, { busy, aliveImgSet }) {
   const isPureCasualWb = Boolean(!isUser && !isErr && !m.isStreaming && (m._isPureChat || m.routeKind === 'casual') && !innerWorkOpsHtml);
   if (isPureCasualWb) {
     const wbCleanTxt = parseWbHandoffDirective(getCachedStrippedAiText(m)).cleanText.trim();
-    const wbParts = typeof splitCasualVisualBubbles === 'function' ? splitCasualVisualBubbles(wbCleanTxt, 3) : [wbCleanTxt];
-    if (wbParts.length > 1) {
+    const wbParts = wbCleanTxt
+      ? (typeof splitCasualVisualBubbles === 'function' ? splitCasualVisualBubbles(wbCleanTxt, 3) : [wbCleanTxt])
+      : [];
+    if (wbCleanTxt && wbParts.length >= 1) {
       return `
           <div class="tr-msg-wrap assistant" style="gap:5px;">
             ${wbParts.map((seg, segIdx) => `

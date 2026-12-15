@@ -2345,7 +2345,7 @@ const MKW_PresetStudioUi = (function () {
       const isPureCasualPs = Boolean(!isUser && !msg.isError && (msg._isPureChat || msg.routeKind === 'casual') && !opsHtml && !wbOpsHtml && !rxOpsHtml && !filesHtml && !cotHtml && !(Array.isArray(msg.toolTrace) && msg.toolTrace.length > 0));
       if (isPureCasualPs && displayTxt) {
         const psCasualParts = typeof splitCasualVisualBubbles === 'function' ? splitCasualVisualBubbles(displayTxt, 3) : [displayTxt];
-        if (psCasualParts.length > 1) {
+        if (psCasualParts.length >= 1) {
           return `
             <div class="tr-msg-wrap ai" style="gap:5px;">
               ${psCasualParts.map((seg, segIdx) => `

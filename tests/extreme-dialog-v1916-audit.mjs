@@ -207,7 +207,7 @@ const FAKE_IMG = (tag) => `data:image/jpeg;base64,FAKEIMG_${tag}_AAAA`;
 // 1. 静态红线 & 严格单轮结构审计
 // ------------------------------------------------------------------
 await test('S01: 版本号 1.9.34、固定脚本 ID、纯文字按钮与零红线违例', async () => {
-  assert.equal(api.EXT_VERSION, '2.0.8');
+  assert.equal(api.EXT_VERSION, '2.0.9');
   assert.equal(distJson.id, 'st-waneng-assistant-137');
   assert.equal(distJson.button?.buttons?.[0]?.name, '幕后工坊');
   assert.ok(!/\(\?<[=!]/.test(bundleCode), '严禁正则后行断言 (?<= / (?<!');

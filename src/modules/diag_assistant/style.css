@@ -1562,6 +1562,13 @@
   max-width:92%;
   align-self:flex-start;
 }
+#trtp_wn_modal .mkw-ad-card.mkw-casual-seg .mkw-ad-prose {
+  background:transparent !important;
+  border:none !important;
+  border-radius:0 !important;
+  padding:0 !important;
+  box-shadow:none !important;
+}
 @media (pointer:coarse) {
   #trtp_wn_modal:not(.tr-short-win){--ws-tool:calc(28px + var(--ws-fit));--ws-action:calc(35px + var(--ws-fit));--ws-dialog:calc(35px + var(--ws-fit))}
   #trtp_wn_modal :is(.ws-head-actions .tr-btn,.ws-attach,#tr_clear_chat_btn,#mkw_ps_top_toggle,#mkw_ad_clear_hist,.ws-dialog-top .tr-btn,.ws-dialog-actions .tr-btn,#mkw_ps_v_close) {position:relative;overflow:visible}

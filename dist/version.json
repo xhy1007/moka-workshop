@@ -1,19 +1,19 @@
 {
-  "version": "2.0.8",
-  "releasedAt": "2026-12-15T06:18:24.509Z",
-  "size": 2415012,
-  "sha256": "a954b85fdd18de66028e5be6830cf11f425045482fb6575c71bca5bfea891e5e",
+  "version": "2.0.9",
+  "releasedAt": "2026-12-15T08:48:44.188Z",
+  "size": 2415245,
+  "sha256": "a46d7038ccc3e2d00799f42d45a5a25262bbd7efabc6e0d36e5490bfd94cd94f",
   "changelog": [
     "完整同步自适应双端 UI 基线，并为统筹/策划/质检三部门纯闲聊多段回复恢复轻气泡层次（方案 A），工作回复保持无框自适应风格",
     "彻底移除策划页「环境资产扫描与冲突检测」面板及冲突预警引擎，保留统筹页「🧩 正则脚本」抽屉资产扫描能力",
     "修复第一批 12 项核心 P1 缺陷：群聊角色卡防误绑、未提交表单防云同步覆写、世界书 TavernHelper 高级字段保留、ReDoS 线性化、原型链污染与代码安全铁闸加固、图库安全协议与 ZIP 炸弹上限、SSE 异常清理、账本升序与个人记忆并发/回退防丢"
   ],
-  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.0.8",
-  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.0.8/moka-workshop.json",
+  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.0.9",
+  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.0.9/moka-workshop.json",
   "jsUrls": [
-    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.0.8/dist/moka-workshop.js",
-    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.0.8/dist/moka-workshop.js",
-    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.0.8/dist/moka-workshop.js",
-    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.0.8/dist/moka-workshop.js"
+    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.0.9/dist/moka-workshop.js",
+    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.0.9/dist/moka-workshop.js",
+    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.0.9/dist/moka-workshop.js",
+    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.0.9/dist/moka-workshop.js"
   ]
 }
