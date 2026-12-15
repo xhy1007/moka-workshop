@@ -1546,15 +1546,33 @@
 #trtp_wn_modal .ws-chat-attach {width:var(--ws-action);padding:0}
 #trtp_wn_modal #mkw_ps_send {align-self:center;}
 #trtp_wn_modal .mkw-ad-input-box {border-radius:18px;box-shadow:none}
-#trtp_wn_modal .tr-msg.assistant, #trtp_wn_modal .tr-msg.ai, #trtp_wn_modal .mkw-ad-card {
-  background:transparent !important;box-shadow:none !important;border:none !important;border-radius:0 !important;
-  padding:6px 2px;
+/* v2.1.0 三部门通用工作回复卡片气泡（统筹/策划/质检统一） */
+#trtp_wn_modal .tr-msg.assistant,
+#trtp_wn_modal .tr-msg.ai,
+#trtp_wn_modal .mkw-ad-card {
+  background:var(--tr-ai-bg, var(--tr-card, #FCFDFB)) !important;
+  border:1px solid var(--tr-ai-bd, var(--tr-bd, #D8E2DA)) !important;
+  border-left:3px solid var(--tr-ai-bar, #B28C52) !important;
+  border-radius:4px 14px 14px 14px !important;
+  box-shadow:var(--tr-ai-shadow, 0 2px 8px rgba(24,44,36,0.05)) !important;
+  padding:11px 13px !important;
+  width:100%;
+  max-width:100%;
+  box-sizing:border-box;
 }
+#trtp_wn_modal .tr-msg.assistant.error,
+#trtp_wn_modal .tr-msg.ai.err {
+  background:rgba(220,38,38,0.06) !important;
+  border-color:rgba(220,38,38,0.35) !important;
+  border-left:3px solid var(--tr-err, #dc2626) !important;
+}
+/* 纯闲聊微信式轻气泡（无左侧暖金条，紧贴内容宽度） */
 #trtp_wn_modal .tr-msg.ai.mkw-casual-seg,
 #trtp_wn_modal .tr-msg.assistant.mkw-casual-seg,
 #trtp_wn_modal .mkw-ad-card.mkw-casual-seg {
   background:var(--tr-ai-bg, var(--tr-card, #FCFDFB)) !important;
   border:1px solid var(--tr-ai-bd, var(--tr-bd, #D8E2DA)) !important;
+  border-left:1px solid var(--tr-ai-bd, var(--tr-bd, #D8E2DA)) !important;
   border-radius:14px 14px 14px 4px !important;
   box-shadow:var(--tr-ai-shadow, 0 2px 8px rgba(24,44,36,0.05)) !important;
   padding:8px 12px !important;
@@ -1562,12 +1580,132 @@
   max-width:92%;
   align-self:flex-start;
 }
-#trtp_wn_modal .mkw-ad-card.mkw-casual-seg .mkw-ad-prose {
+/* 质检卡片本身已是工作气泡，剥离内层 .mkw-ad-prose 避免双层套框 */
+#trtp_wn_modal .mkw-ad-card .mkw-ad-prose {
   background:transparent !important;
   border:none !important;
   border-radius:0 !important;
   padding:0 !important;
   box-shadow:none !important;
+}
+/* v2.1.0 工作回复轻量安全 Markdown 排版（三部门通用） */
+#trtp_wn_modal .mkw-work-md {
+  white-space:normal;
+  word-break:break-word;
+  font-size:12.5px;
+  line-height:1.62;
+  color:var(--tr-ai-tx, var(--tr-tx, #1F2D28));
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+}
+#trtp_wn_modal .mkw-work-md .mkw-md-p {
+  margin:0;
+}
+#trtp_wn_modal .mkw-work-md .mkw-md-h {
+  font-size:13px;
+  font-weight:700;
+  color:var(--tr-tx, #1F2D28);
+  margin-top:3px;
+  padding-bottom:2px;
+  border-bottom:1px solid var(--tr-bd-soft, var(--tr-bd));
+}
+#trtp_wn_modal .mkw-work-md .mkw-md-b {
+  font-weight:700;
+  color:var(--tr-tx, #1A2722);
+}
+#trtp_wn_modal .mkw-work-md .mkw-md-code {
+  display:inline;
+  padding:1px 5px;
+  border-radius:5px;
+  background:var(--tr-soft, #E8EEE9);
+  border:1px solid var(--tr-bd-soft, var(--tr-bd, #D8E2DA));
+  color:var(--tr-accent, #285446);
+  font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size:11.5px;
+  word-break:break-all;
+}
+#trtp_wn_modal .mkw-work-md .mkw-md-li {
+  display:flex;
+  align-items:flex-start;
+  gap:7px;
+  margin:0;
+}
+#trtp_wn_modal .mkw-work-md .mkw-md-num {
+  flex:0 0 auto;
+  min-width:18px;
+  height:18px;
+  margin-top:2px;
+  padding:0 4px;
+  border-radius:999px;
+  background:var(--tr-soft, #E8EEE9);
+  border:1px solid var(--tr-ai-bd, var(--tr-bd, #D8E2DA));
+  color:var(--tr-accent, #285446);
+  font-size:10.5px;
+  font-weight:700;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  box-sizing:border-box;
+}
+#trtp_wn_modal .mkw-work-md .mkw-md-dot {
+  flex:0 0 auto;
+  width:5px;
+  height:5px;
+  border-radius:50%;
+  background:var(--tr-ai-bar, #B28C52);
+  margin-top:8px;
+}
+#trtp_wn_modal .mkw-work-md .mkw-md-li-txt {
+  flex:1 1 auto;
+  min-width:0;
+}
+#trtp_wn_modal .mkw-work-md .mkw-md-callout {
+  padding:7px 10px;
+  border-radius:8px;
+  background:rgba(178,140,82,0.11);
+  border:1px solid rgba(178,140,82,0.32);
+  border-left:3px solid var(--tr-ai-bar, #B28C52);
+  font-size:12px;
+  line-height:1.58;
+}
+#trtp_wn_modal .mkw-work-md .mkw-md-pre {
+  margin:2px 0;
+  padding:7px 9px;
+  border-radius:8px;
+  background:var(--tr-soft, #E8EEE9);
+  border:1px solid var(--tr-bd, #D8E2DA);
+  overflow-x:auto;
+  font-size:11.5px;
+  line-height:1.48;
+  white-space:pre-wrap;
+  word-break:break-all;
+}
+/* v2.1.0 图二方案：工作气泡内文件产物区（顶部虚线分隔 + 单层嵌入卡片） */
+#trtp_wn_modal .mkw-work-files-sec {
+  margin-top:10px;
+  padding-top:9px;
+  border-top:1px dashed var(--tr-bd, #D8E2DA);
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+}
+#trtp_wn_modal .mkw-work-files-hd {
+  font-weight:700;
+  font-size:11.5px;
+  color:var(--tr-muted, #5A6B64);
+}
+#trtp_wn_modal .mkw-work-file-card {
+  padding:8px 10px;
+  border-radius:9px;
+  border:1px solid var(--tr-bd, #D8E2DA);
+  background:var(--tr-bg, #F2F5F2);
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+}
+#trtp_wn_modal .mkw-work-file-card.is-no-change {
+  border-color:rgba(220,38,38,0.45);
 }
 @media (pointer:coarse) {
   #trtp_wn_modal:not(.tr-short-win){--ws-tool:calc(28px + var(--ws-fit));--ws-action:calc(35px + var(--ws-fit));--ws-dialog:calc(35px + var(--ws-fit))}

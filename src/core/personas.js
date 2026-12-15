@@ -1833,6 +1833,21 @@ const MKW_Personas = (() => {
     { key: 'night', label: '夜班', range: '00:00–08:00' },
   ];
 
+  // 性能修复：班次表只依赖「种子 + 日期 + 小时」，结果按该键缓存。
+  // 旧版每次调用都会经 getScheduleSeed() -> loadConfig() -> deepMergeConfig 反复深合并配置，
+  // 而 getActivePersona / getPersonaShiftStatus 在每次聊天渲染里都会被高频调用。
+  const _shiftScheduleCache = new Map();
+  const SHIFT_SCHEDULE_CACHE_MAX = 240;
+  function cloneShiftSchedule(sched) {
+    if (!sched) return sched;
+    const out = { ...sched };
+    out.depts = {
+      preset: { ...(sched.depts?.preset || {}) },
+      diag: { ...(sched.depts?.diag || {}) },
+      chat: { ...(sched.depts?.chat || {}) },
+    };
+    return out;
+  }
   function getShiftSchedule(nowMs = Date.now(), explicitSeed = null) {
     const d = new Date(Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now());
     const y = d.getFullYear();
@@ -1844,6 +1859,9 @@ const MKW_Personas = (() => {
     const seed = (explicitSeed !== null && explicitSeed !== undefined && Number.isInteger(Number(explicitSeed)) && Number(explicitSeed) >= 0)
       ? Number(explicitSeed)
       : (typeof getScheduleSeed === 'function' ? getScheduleSeed() : 0);
+    const shiftCacheKey = seed + '|' + dayNum + '|' + hour;
+    const cachedShiftSched = _shiftScheduleCache.get(shiftCacheKey);
+    if (cachedShiftSched) return cloneShiftSchedule(cachedShiftSched);
     const effDay = dayNum + seed;
     const dateStr = `${y}-${p2(m + 1)}-${p2(day)}`;
     const activeSlotKey = (hour >= 8 && hour < 16) ? 'early' : (hour >= 16 ? 'evening' : 'night');
@@ -1884,7 +1902,7 @@ const MKW_Personas = (() => {
       },
     };
 
-    return {
+    const shiftSchedResult = {
       dateStr,
       hour,
       cycleIdx: dayNum,
@@ -1893,6 +1911,16 @@ const MKW_Personas = (() => {
       activeSlot,
       depts,
     };
+    if (_shiftScheduleCache.size >= SHIFT_SCHEDULE_CACHE_MAX) {
+      const toDrop = Math.ceil(SHIFT_SCHEDULE_CACHE_MAX / 4);
+      let dropped = 0;
+      for (const k of _shiftScheduleCache.keys()) {
+        _shiftScheduleCache.delete(k);
+        if (++dropped >= toDrop) break;
+      }
+    }
+    _shiftScheduleCache.set(shiftCacheKey, shiftSchedResult);
+    return cloneShiftSchedule(shiftSchedResult);
   }
 
   // v1.9.10 弹性交接班：按接班人性格在 [-12, +12] 分钟内生成确定性偏移，同一次换班全工坊全员完全一致

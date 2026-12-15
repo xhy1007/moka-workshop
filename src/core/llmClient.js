@@ -883,13 +883,38 @@ function classifyUpstreamPayloadError(errOrMsg) {
   return null;
 }
 
+// 性能修复：逐字符线性扫描 + 结果缓存（旧版 s.match(/[...]/g) 会为长文本分配整段匹配数组，
+// 600KB 文本约慢 10 倍；该函数在每次聊天渲染、输入停顿防抖与预设/世界书 Token 统计时都会被反复调用）
+const _attTokEstCache = new Map();
+const ATT_TOK_EST_CACHE_MAX = 3000;
 function estimateAttachmentTokens(text) {
   const s = String(text || '');
   if (!s) return 0;
-  // 实测中文 + JSON 转义平均约 2.5~3.2 字符/token
-  const cjk = (s.match(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/g) || []).length;
+  const useCache = s.length >= 64;
+  if (useCache) {
+    const hit = _attTokEstCache.get(s);
+    if (hit !== undefined) return hit;
+  }
+  // 实测中文 + JSON 转义平均约 2.5~3.2 字符/token（结果与旧版正则计数完全一致）
+  let cjk = 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3000 && code <= 0x303f) || (code >= 0xff00 && code <= 0xffef)) cjk++;
+  }
   const other = s.length - cjk;
-  return Math.max(1, Math.round(cjk * 1.15 + other / 3.2));
+  const tokens = Math.max(1, Math.round(cjk * 1.15 + other / 3.2));
+  if (useCache) {
+    if (_attTokEstCache.size >= ATT_TOK_EST_CACHE_MAX) {
+      const toDrop = Math.ceil(ATT_TOK_EST_CACHE_MAX / 4);
+      let dropped = 0;
+      for (const k of _attTokEstCache.keys()) {
+        _attTokEstCache.delete(k);
+        if (++dropped >= toDrop) break;
+      }
+    }
+    _attTokEstCache.set(s, tokens);
+  }
+  return tokens;
 }
 
 // 全模块统一：彻底隐藏所有思维链标签与破限外壳标签（只保留面向用户的任务分析、总结与 JSON 产物）
@@ -1251,9 +1276,18 @@ function stripJsonSpansFromText(rawText, spans = []) {
 }
 
 // 先从原文按完整括号深度剥离结构化 JSON 块，再清理思维链与破限外壳（彻底避免 JSON 字符串内自带的 <payload>/<think>/<roll_number> 破坏 JSON 匹配）
+const _cleanAssistantDispCache = new Map();
+const CLEAN_ASSISTANT_DISP_CACHE_MAX = 360;
 function cleanAssistantDisplayText(rawText, matchObjFn) {
   const raw = String(rawText || '');
   if (!raw) return { text: '', jsonBlocks: [] };
+  const canCache = raw.length <= 350000;
+  const fnKey = typeof matchObjFn === 'function' ? String(matchObjFn) : '';
+  const cacheKey = canCache ? `${fnKey} ${raw}` : '';
+  if (canCache && _cleanAssistantDispCache.has(cacheKey)) {
+    const hit = _cleanAssistantDispCache.get(cacheKey);
+    return { text: hit.text, jsonBlocks: hit.jsonBlocks.slice() };
+  }
   const jsonBlocks = [];
   let withoutJson = raw;
   const matched = extractBalancedJsonObjects(raw).filter((b) => {
@@ -1264,6 +1298,17 @@ function cleanAssistantDisplayText(rawText, matchObjFn) {
     withoutJson = stripJsonSpansFromText(raw, matched.map((b) => ({ start: b.fenceStart, end: b.fenceEnd })));
   }
   const text = stripAiThinkingAndWrappers(withoutJson);
+  if (canCache) {
+    if (_cleanAssistantDispCache.size >= CLEAN_ASSISTANT_DISP_CACHE_MAX) {
+      const dropN = Math.ceil(CLEAN_ASSISTANT_DISP_CACHE_MAX / 4);
+      let d = 0;
+      for (const k of _cleanAssistantDispCache.keys()) {
+        _cleanAssistantDispCache.delete(k);
+        if (++d >= dropN) break;
+      }
+    }
+    _cleanAssistantDispCache.set(cacheKey, { text, jsonBlocks: jsonBlocks.slice() });
+  }
   return { text, jsonBlocks };
 }
 
@@ -1850,6 +1895,138 @@ function splitCasualVisualBubbles(text, maxBubbles = 3) {
     cursor += take;
   }
   return out;
+}
+
+// 性能修复：工作回复 Markdown 渲染结果缓存（同一份文本在每次重渲染/切页签时不再重复解析）
+const _workReplyMdCacheByEsc = new WeakMap();
+const _workReplyMdCacheDefault = new Map();
+const WORK_REPLY_MD_CACHE_MAX = 512;
+function renderWorkReplyMarkdown(rawText, escFn) {
+  const rawKey = String(rawText ?? '');
+  const bucket = (typeof escFn === 'function')
+    ? (() => {
+        let m = _workReplyMdCacheByEsc.get(escFn);
+        if (!m) { m = new Map(); _workReplyMdCacheByEsc.set(escFn, m); }
+        return m;
+      })()
+    : _workReplyMdCacheDefault;
+  if (rawKey && bucket.has(rawKey)) return bucket.get(rawKey);
+  const html = renderWorkReplyMarkdownUncached(rawText, escFn);
+  if (rawKey) {
+    if (bucket.size >= WORK_REPLY_MD_CACHE_MAX) {
+      const toDrop = Math.ceil(WORK_REPLY_MD_CACHE_MAX / 4);
+      let dropped = 0;
+      for (const k of bucket.keys()) {
+        bucket.delete(k);
+        if (++dropped >= toDrop) break;
+      }
+    }
+    bucket.set(rawKey, html);
+  }
+  return html;
+}
+
+function renderWorkReplyMarkdownUncached(rawText, escFn) {
+  const escHtml = typeof escFn === 'function'
+    ? escFn
+    : (s) => String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  const src = String(rawText ?? '').replace(/\r\n?/g, '\n').trim();
+  if (!src) return '';
+
+  const renderInline = (line) => {
+    const escaped = escHtml(line);
+    const codeSlots = [];
+    const withCodeSlots = escaped.replace(/`([^`\n]+)`/g, (_, inner) => {
+      const idx = codeSlots.length;
+      codeSlots.push(`<code class="mkw-md-code">${inner}</code>`);
+      return `\u0000CODE${idx}\u0000`;
+    });
+    const withBold = withCodeSlots.replace(/\*\*([^*\n]+?)\*\*/g, '<strong class="mkw-md-b">$1</strong>');
+    return withBold.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSlots[Number(idx)] || '');
+  };
+
+  const lines = src.split('\n');
+  const blocks = [];
+  let paraBuf = [];
+  let inCodeFence = false;
+  let codeBuf = [];
+
+  const flushPara = () => {
+    if (paraBuf.length === 0) return;
+    const joined = paraBuf.map((l) => renderInline(l)).join('<br>');
+    blocks.push(`<p class="mkw-md-p">${joined}</p>`);
+    paraBuf = [];
+  };
+
+  const flushCode = () => {
+    if (codeBuf.length === 0) return;
+    blocks.push(`<pre class="mkw-md-pre"><code>${escHtml(codeBuf.join('\n'))}</code></pre>`);
+    codeBuf = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (/^```/.test(trimmed)) {
+      if (inCodeFence) {
+        flushCode();
+        inCodeFence = false;
+      } else {
+        flushPara();
+        inCodeFence = true;
+      }
+      continue;
+    }
+    if (inCodeFence) {
+      codeBuf.push(rawLine);
+      continue;
+    }
+
+    if (!trimmed) {
+      flushPara();
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^#{1,4}\s+(.+)$/);
+    if (headingMatch) {
+      flushPara();
+      blocks.push(`<div class="mkw-md-h">${renderInline(headingMatch[1])}</div>`);
+      continue;
+    }
+
+    const olMatch = trimmed.match(/^(\d{1,2})\.\s+(.+)$/);
+    if (olMatch) {
+      flushPara();
+      blocks.push(`<div class="mkw-md-li mkw-md-ol"><span class="mkw-md-num">${escHtml(olMatch[1])}</span><div class="mkw-md-li-txt">${renderInline(olMatch[2])}</div></div>`);
+      continue;
+    }
+
+    const ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+    if (ulMatch) {
+      flushPara();
+      blocks.push(`<div class="mkw-md-li mkw-md-ul"><span class="mkw-md-dot"></span><div class="mkw-md-li-txt">${renderInline(ulMatch[1])}</div></div>`);
+      continue;
+    }
+
+    if (/^⚠️?/.test(trimmed)) {
+      flushPara();
+      blocks.push(`<div class="mkw-md-callout">${renderInline(trimmed)}</div>`);
+      continue;
+    }
+
+    paraBuf.push(rawLine);
+  }
+
+  if (inCodeFence) flushCode();
+  flushPara();
+
+  return `<div class="mkw-work-md">${blocks.join('')}</div>`;
 }
 
 function buildCasualSystemPrompt({ dept = 'preset', staticPersonaBlock = '', summary = '' } = {}) {

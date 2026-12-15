@@ -22,6 +22,23 @@ let pendingAttachments = [];
 let activeChatCardKey = '';
 let chatSessionLoaded = false;
 let chatSaveTimer = null;
+let _lastPersistedWbChatSig = '';
+
+function _computeWbChatPersistSig(cardKey, hist, sum) {
+  const list = Array.isArray(hist) ? hist : [];
+  const sStr = String(sum || '');
+  let acc = `${cardKey || ''}::${sStr.length}:${_mkwFastStrHash(sStr)}::${list.length}`;
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    if (!m) { acc += '|0'; continue; }
+    const mc = String(m.content || '');
+    const attSig = Array.isArray(m.attachments) && m.attachments.length > 0
+      ? m.attachments.map((a) => `${a?.muted ? 1 : 0}${a?.forceWake ? 1 : 0}`).join('')
+      : '';
+    acc += `|${m.role || ''}:${m.ts || m.timestamp || 0}:${mc.length}:${_mkwFastStrHash(mc)}:${m.isError ? 1 : 0}:${m.archivedInSummary ? 1 : 0}:${m.appliedSnapshot?.id || ''}:${m.parsedOps ? 1 : 0}:${attSig}`;
+  }
+  return acc;
+}
 
 function getChatSessionCardKey() {
   const { name, char, boundBook } = getCurrentCharInfo();
@@ -30,11 +47,17 @@ function getChatSessionCardKey() {
 
 function schedulePersistChatSession() {
   if (!chatSessionLoaded || !activeChatCardKey || currentAbortCtrl) return;
+  const nextSig = _computeWbChatPersistSig(activeChatCardKey, chatHistory, chatSummary);
+  if (nextSig === _lastPersistedWbChatSig) return;
   if (chatSaveTimer) clearTimeout(chatSaveTimer);
   chatSaveTimer = setTimeout(() => {
     chatSaveTimer = null;
+    if (!chatSessionLoaded || !activeChatCardKey || currentAbortCtrl) return;
+    const commitSig = _computeWbChatPersistSig(activeChatCardKey, chatHistory, chatSummary);
+    if (commitSig === _lastPersistedWbChatSig) return;
+    _lastPersistedWbChatSig = commitSig;
     saveCardChatSession(activeChatCardKey, chatHistory, chatSummary).catch((err) => storageWarning('schedulePersistChatSession', err));
-  }, 40);
+  }, 80);
 }
 
 let wbChatClearSeq = 0;
@@ -82,6 +105,7 @@ async function syncCardChatSession(modal) {
   if (activeChatCardKey !== nextKey) return;
   chatHistory = Array.isArray(loaded.history) ? loaded.history : [];
   chatSummary = String(loaded.summary || '');
+  _lastPersistedWbChatSig = _computeWbChatPersistSig(nextKey, chatHistory, chatSummary);
   chatSessionLoaded = true;
   _diagRefreshPending = true;
   markModalDirty();
@@ -119,8 +143,10 @@ async function autoSealOriginBackupIfNeeded(modal) {
     cardKey = String(info.avatar || info.name || '').trim();
     if (!cardKey || autoSealedAvatars.has(cardKey) || autoSealingAvatars.has(cardKey)) return;
     autoSealingAvatars.add(cardKey);
-    const existing = await getOriginBackupByAvatar(cardKey);
-    if (existing) {
+    const hasExisting = typeof hasOriginBackupByAvatar === 'function'
+      ? await hasOriginBackupByAvatar(cardKey)
+      : Boolean(await getOriginBackupByAvatar(cardKey));
+    if (hasExisting) {
       autoSealedAvatars.add(cardKey);
       return;
     }
@@ -611,6 +637,7 @@ function openModal() {
   if (!bd || !md) return;
   md.classList.toggle('dark', resolveDarkTheme());
   syncViewportBox();
+  if (typeof cancelIdleUnloadLocalKb === 'function') cancelIdleUnloadLocalKb();
   bd.classList.add('open');
   maybeNotifyOrRecheckUpdateOnOpen();
   const _tOpen = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -621,7 +648,7 @@ function openModal() {
   const curSig = `${curCardKey}|${activeTabPane}|${_modalDirtyRev}|${openShiftSig}`;
   const isWarmReopen = Boolean(_lastModalRefreshSig && _lastModalRefreshSig === curSig && chatSessionLoaded);
 
-  if (!isWarmReopen) {
+  if (!isWarmReopen && activeTabPane === 'chat') {
     syncCardChatSession(md);
   }
   if (_openIdleTimer) { clearTimeout(_openIdleTimer); _openIdleTimer = null; }
@@ -629,6 +656,11 @@ function openModal() {
     _openIdleTimer = null;
     if (!bd.classList.contains('open')) return;
     const runIdle = () => {
+      try {
+        if (!chatSessionLoaded || activeChatCardKey !== getChatSessionCardKey()) {
+          syncCardChatSession(md);
+        }
+      } catch {}
       try { autoSealOriginBackupIfNeeded(md); } catch {}
       try { if (cfg?.taopiTargetMode === 'global') syncGlobalTaopiBookActivation(); } catch {}
     };
@@ -849,6 +881,7 @@ function closeModal() {
   const topDoc = getTopWin().document;
   const bd = topDoc.getElementById(BACKDROP_ID);
   if (bd) bd.classList.remove('open');
+  if (typeof scheduleIdleUnloadLocalKb === 'function') scheduleIdleUnloadLocalKb();
   try {
     if (typeof albRevokeFull === 'function') albRevokeFull();
     const md = topDoc.getElementById(MODAL_ID);
@@ -1887,7 +1920,7 @@ function ensureModalMounted() {
     } else {
       ensureDiagMounted(modal);
     }
-  }, 60);
+  }, typeof getTopWin()?.requestAnimationFrame === 'function' ? 1200 : 60);
   try {
     const presetMount = modal.querySelector('#mkw_preset_mount');
     if (presetMount && typeof MKW_PresetStudioUi !== 'undefined') {
@@ -1996,9 +2029,16 @@ async function scanAllWorldbooks(modal, notify = false) {
   if (notify) showToast(`📚 已扫描到 ${scannedBookNames.length} 本世界书`);
 }
 
+const _uiTextTokCache = new Map();
+const UI_TEXT_TOK_CACHE_MAX = 2000;
 function estimateTextTokens(text) {
   const s = String(text || '');
   if (!s) return 0;
+  const useCache = s.length >= 64 && s.length <= 400000;
+  if (useCache) {
+    const hit = _uiTextTokCache.get(s);
+    if (hit !== undefined) return hit;
+  }
   let cjk = 0;
   let other = 0;
   for (let i = 0; i < s.length; i++) {
@@ -2009,7 +2049,19 @@ function estimateTextTokens(text) {
       other++;
     }
   }
-  return Math.round(cjk * 0.85 + other * 0.28);
+  const tok = Math.round(cjk * 0.85 + other * 0.28);
+  if (useCache) {
+    if (_uiTextTokCache.size >= UI_TEXT_TOK_CACHE_MAX) {
+      const dropN = Math.ceil(UI_TEXT_TOK_CACHE_MAX / 4);
+      let d = 0;
+      for (const k of _uiTextTokCache.keys()) {
+        _uiTextTokCache.delete(k);
+        if (++d >= dropN) break;
+      }
+    }
+    _uiTextTokCache.set(s, tok);
+  }
+  return tok;
 }
 
 function formatTokenCount(tokens) {
@@ -3012,6 +3064,7 @@ function bindModalEvents(modal) {
       const tab = btn.getAttribute('data-tab');
       for (let i = 0; i < cachedTabBtns.length; i++) cachedTabBtns[i].classList.toggle('active', cachedTabBtns[i] === btn);
       for (let i = 0; i < cachedPanes.length; i++) cachedPanes[i].classList.toggle('active', cachedPanes[i].getAttribute('data-pane') === tab);
+      if (tab === 'diag' && !_diagMounted) ensureDiagMounted(modal);
       const mySeq = ++tabSwitchSeq;
       if (_modalTabSwitchTimer) { clearTimeout(_modalTabSwitchTimer); _modalTabSwitchTimer = null; }
       if (tabSwitchRaf) { cancelNextFrame(tabSwitchRaf); tabSwitchRaf = 0; }
@@ -3036,6 +3089,9 @@ function bindModalEvents(modal) {
             renderTaopiTab(modal);
             renderKnowledgeStatus(modal);
           } else if (tab === 'chat') {
+            if (!chatSessionLoaded || activeChatCardKey !== curCardKeyNow) {
+              syncCardChatSession(modal);
+            }
             renderCrashRecoveryBanner(modal);
             syncWorkModeUi(modal);
             renderContextSwitches(modal);
@@ -4721,8 +4777,37 @@ function renderExpertCardPicker(modal) {
   if (rxLbl) rxLbl.textContent = `局部正则 (${info.regexScripts.length}条)`;
   if (scLbl) scLbl.textContent = `角色脚本/状态栏 (${info.helperScripts.length}个)`;
 
-  const cardText = buildExpertCardContext(mods);
-  const tok = estimateTextTokens(cardText);
+  let tok = estimateTextTokens(`=== [当前角色卡完整元信息：${info.name}] ===\navatar: ${info.avatar}\nbound_worldbook: ${info.boundBook || '未绑定'}`);
+  if (mods.basic !== false) {
+    tok += 14;
+    for (const [k, v] of Object.entries(info.fields || {})) {
+      if (k === 'first_mes' || k === 'name' || !v) continue;
+      tok += 6 + estimateTextTokens(v);
+    }
+  }
+  if (mods.greetings !== false) {
+    tok += 16 + (info.fields?.first_mes ? 6 + estimateTextTokens(info.fields.first_mes) : 0);
+    for (let i = 0; i < info.alternateGreetings.length; i++) {
+      tok += 8 + estimateTextTokens(info.alternateGreetings[i]);
+    }
+  }
+  if (mods.regex !== false) {
+    tok += 18;
+    for (let i = 0; i < info.regexScripts.length; i++) {
+      const r = info.regexScripts[i] || {};
+      tok += 24 + estimateTextTokens(r.scriptName) + estimateTextTokens(r.findRegex) + estimateTextTokens(r.replaceString);
+    }
+  }
+  if (mods.scripts !== false) {
+    tok += 20;
+    for (let i = 0; i < info.helperScripts.length; i++) {
+      const s = info.helperScripts[i] || {};
+      tok += 18 + estimateTextTokens(s.name) + estimateTextTokens(s.content);
+    }
+  }
+  if (mods.variables) {
+    tok += 24 + (info.chatVariables ? estimateTextTokens(JSON.stringify(info.chatVariables, null, 2)) : 8);
+  }
   if (sumEl) sumEl.textContent = `🧩 当前角色卡模块：${info.name}（约${formatTokenCount(tok)} token）`;
   if (metaEl) metaEl.textContent = `备选开场白 ${info.alternateGreetings.length} 条 · 局部正则 ${info.regexScripts.length} 条 · 角色脚本 ${info.helperScripts.length} 个`;
 }
@@ -4874,8 +4959,10 @@ async function ensureOriginBackupBeforeExpertApply(modal, extraBooks, proceedFn)
     return;
   }
   const allBooksToSeal = collectAllCheckedAndTouchedBooks(extraBooks);
-  const existing = await getOriginBackupByAvatar(info.avatar || info.name);
-  if (existing) {
+  const hasExisting = typeof hasOriginBackupByAvatar === 'function'
+    ? await hasOriginBackupByAvatar(info.avatar || info.name)
+    : Boolean(await getOriginBackupByAvatar(info.avatar || info.name));
+  if (hasExisting) {
     // 若本次又勾选/涉及了之前未备份过的新世界书，自动补录进元文件（不覆盖已有原件）
     const added = await supplementOriginBackupBooks(allBooksToSeal);
     if (added > 0) renderOriginBackupsList(modal);
@@ -5233,11 +5320,35 @@ function renderChatHandoffBanner(modal) {
   });
 }
 
+const _wbMsgHtmlCache = new WeakMap();
+function _computeWbMsgRenderSig(m, idx, busy, aliveImgSet) {
+  if (!m || typeof m !== 'object') return '';
+  const c = String(m.content || '');
+  const attSig = Array.isArray(m.attachments) && m.attachments.length > 0
+    ? m.attachments.map((a, ai) => `${a?.muted ? 1 : 0}${a?.forceWake ? 1 : 0}${aliveImgSet?.has(`${idx}:${ai}`) ? 1 : 0}`).join('')
+    : '';
+  return `${idx}|${m.role || ''}|${m.ts || m.timestamp || ''}|${c.length}:${_mkwFastStrHash(c)}|${busy ? 1 : 0}|${editingUserMsgIdx === idx ? 1 : 0}|${m.isError ? 1 : 0}|${m.isStreaming ? 1 : 0}|${m.appliedSnapshot ? 1 : 0}|${m.parsedOps ? 1 : 0}|${m.speaker?.id || ''}|${m.speaker?.badge || ''}|${attSig}`;
+}
+
 function buildWbChatMsgHtml(m, idx, { busy, aliveImgSet }) {
   if (!m) return '';
   if (m.isMemNotice || m.role === 'notice') {
     return `<div class="tr-mem-notice">🗜️ ${esc(m.content || '记忆已压缩')}</div>`;
   }
+  const canCacheWbMsg = !m.isStreaming && editingUserMsgIdx !== idx;
+  const sig = canCacheWbMsg ? _computeWbMsgRenderSig(m, idx, busy, aliveImgSet) : '';
+  if (canCacheWbMsg && sig) {
+    const hit = _wbMsgHtmlCache.get(m);
+    if (hit && hit.sig === sig) return hit.html;
+  }
+  const html = _buildWbChatMsgHtmlUncached(m, idx, { busy, aliveImgSet });
+  if (canCacheWbMsg && sig) {
+    _wbMsgHtmlCache.set(m, { sig, html });
+  }
+  return html;
+}
+
+function _buildWbChatMsgHtmlUncached(m, idx, { busy, aliveImgSet }) {
   const isUser = m.role === 'user';
   const isErr = Boolean(m.isError);
   const isEditing = isUser && editingUserMsgIdx === idx;
@@ -5290,7 +5401,12 @@ function buildWbChatMsgHtml(m, idx, { busy, aliveImgSet }) {
     const handoffChipHtml = (isUser && m.handoffCard && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.renderHandoffReceiptHtml === 'function')
       ? MKW_Personas.renderHandoffReceiptHtml(m.handoffCard, esc)
       : '';
-    bodyHtml = `${handoffChipHtml}${attBadges}${shownText ? `<div class="tr-msg-body">${esc(shownText)}</div>` : ''}`;
+    const wbBodyInner = shownText
+      ? ((!isUser && !isErr && !m.isStreaming && typeof renderWorkReplyMarkdown === 'function')
+        ? renderWorkReplyMarkdown(shownText, esc)
+        : esc(shownText))
+      : '';
+    bodyHtml = `${handoffChipHtml}${attBadges}${shownText ? `<div class="tr-msg-body">${wbBodyInner}</div>` : ''}`;
   }
 
   const compactTs = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.formatCompactMsgTime === 'function'
@@ -5403,6 +5519,23 @@ function buildWbChatMsgHtml(m, idx, { busy, aliveImgSet }) {
 function bindWbChatMsgHandlers(rootEl, modal) {
   if (!rootEl) return;
   const box = modal.querySelector('#tr_chat_log') || rootEl;
+
+  // 折叠沙盒预览按需挂载 iframe，消除渲染历史聊天时后台并发创建十几个脚本子窗口
+  rootEl.querySelectorAll('details.tr-preview-fold').forEach((det) => {
+    const mountPreviewFrame = () => {
+      if (!det.open) return;
+      const slot = det.querySelector('.tr-sandbox-slot');
+      if (!slot || slot.querySelector('iframe')) return;
+      const doc = det.ownerDocument || document;
+      const ifr = doc.createElement('iframe');
+      ifr.className = 'tr-sandbox-frame';
+      ifr.setAttribute('sandbox', 'allow-scripts');
+      ifr.srcdoc = slot.getAttribute('data-srcdoc') || '';
+      slot.appendChild(ifr);
+    };
+    det.addEventListener('toggle', mountPreviewFrame);
+    if (det.open) mountPreviewFrame();
+  });
 
   // 跨部门转交按钮（仅写草稿，零小黑板落盘，并切到目标部门）
   rootEl.querySelectorAll('.mkw-handoff-btn').forEach((btn) => {
@@ -5699,11 +5832,29 @@ function renderChatLog(modal) {
   modal._wbRenderedHiddenCount = wbHiddenCount;
   const aliveImgSet = computeWbAliveImgSet(wbVisFlags);
   const visibleSliceIndices = visIndices.slice(wbHiddenCount);
-  const wbMsgSig = (m, isAliveImg) => `${m?.role || ''}|${m?.ts || m?.timestamp || ''}|${String(m?.content || '').length}|${m?.isError ? 1 : 0}|${m?.appliedSnapshot ? 1 : 0}|${m?.parsedOps ? 1 : 0}|${m?.speaker?.id || ''}|${isAliveImg ? 1 : 0}|${m?._streamReqId || ''}|${m?.archivedInSummary ? 1 : 0}`;
-  const nextSigs = visibleSliceIndices.map((idx) => wbMsgSig(chatHistory[idx], aliveImgSet.has(idx)));
+  const nextSigs = visibleSliceIndices.map((idx) => `${_computeWbMsgRenderSig(chatHistory[idx], idx, busy, aliveImgSet)}|${chatHistory[idx]?._streamReqId || ''}|${chatHistory[idx]?.archivedInSummary ? 1 : 0}`);
   const prevMeta = modal._wbLastRenderMeta;
-  let canIncrementalAppend = Boolean(
+  let isExactSameDom = Boolean(
     prevMeta
+    && prevMeta.cardKey === curCardKey
+    && prevMeta.busy === busy
+    && prevMeta.editingIdx === editingUserMsgIdx
+    && prevMeta.hiddenCount === wbHiddenCount
+    && visibleSliceIndices.length === prevMeta.indices.length
+    && visibleSliceIndices.length > 0
+    && box.querySelector('.tr-msg')
+  );
+  if (isExactSameDom) {
+    for (let k = 0; k < visibleSliceIndices.length; k++) {
+      if (visibleSliceIndices[k] !== prevMeta.indices[k] || nextSigs[k] !== prevMeta.sigs[k]) {
+        isExactSameDom = false;
+        break;
+      }
+    }
+  }
+  let canIncrementalAppend = Boolean(
+    !isExactSameDom
+    && prevMeta
     && prevMeta.cardKey === curCardKey
     && prevMeta.busy === busy
     && prevMeta.editingIdx === -1
@@ -5722,7 +5873,9 @@ function renderChatLog(modal) {
     }
   }
   let didIncrementalAppend = false;
-  if (canIncrementalAppend) {
+  if (isExactSameDom) {
+    didIncrementalAppend = true;
+  } else if (canIncrementalAppend) {
     const lastIdx = visibleSliceIndices[visibleSliceIndices.length - 1];
     const tmpDoc = box.ownerDocument || document;
     const tmpHost = tmpDoc.createElement('div');
@@ -7319,12 +7472,15 @@ async function renderOriginBackupsList(modal) {
   const statusEl = modal.querySelector('#tr_origin_card_status');
   if (!box) return;
   try {
-    const allList = await listOriginBackups();
     const curInfo = inspectCurrentCharacterCard();
     const curAvatar = curInfo.available ? (curInfo.avatar || curInfo.name) : '';
-    const list = curInfo.available
-      ? allList.filter((x) => x.charAvatar === curAvatar || (curInfo.name && x.charName === curInfo.name))
+    const allMetas = typeof listOriginBackupsMeta === 'function' ? await listOriginBackupsMeta() : await listOriginBackups();
+    const matchedMetas = curInfo.available
+      ? allMetas.filter((x) => x.charAvatar === curAvatar || (curInfo.name && x.charName === curInfo.name))
       : [];
+    const list = (typeof getOriginBackupById === 'function')
+      ? (await Promise.all(matchedMetas.map((m) => getOriginBackupById(m.id)))).filter(Boolean)
+      : matchedMetas;
 
     if (statusEl) {
       if (!curInfo.available) {
@@ -7744,7 +7900,7 @@ function formatAssistantReplyHtml(rawContent, ops = []) {
 
   let html = '';
   if (cleanText) {
-    html += `<div class="tr-msg-body">${esc(cleanText)}</div>`;
+    html += `<div class="tr-msg-body">${typeof renderWorkReplyMarkdown === 'function' ? renderWorkReplyMarkdown(cleanText, esc) : esc(cleanText)}</div>`;
   } else {
     const previewLines = ops.slice(0, 12).map((o) => {
       if (o.target) return `• [角色卡:${o.target}] ${o.scriptName || o.name || o.field || ''} (${o.action || 'patch'})`;
@@ -7757,7 +7913,7 @@ function formatAssistantReplyHtml(rawContent, ops = []) {
   const previewSnippet = extractHtmlPreviewFromOps(ops);
   if (previewSnippet) {
     const srcDocHtml = buildSandboxPreviewDoc(previewSnippet);
-    html += `<details class="tr-preview-fold"><summary>👁️ 展开状态栏/美化实时沙盒预览（模拟渲染）</summary><iframe class="tr-sandbox-frame" sandbox="allow-scripts" srcdoc="${esc(srcDocHtml)}"></iframe></details>`;
+    html += `<details class="tr-preview-fold"><summary>👁️ 展开状态栏/美化实时沙盒预览（模拟渲染）</summary><div class="tr-sandbox-slot" data-srcdoc="${esc(srcDocHtml)}"></div></details>`;
   }
 
   if (jsonBlocks.length > 0) {
@@ -8050,10 +8206,14 @@ async function renderTaopiTab(modal) {
 
   let adoptGroups = [];
   if (hasGlobalBook && (globalStats.cardActive ?? globalStats.active) === 0 && globalStats.dormant > 0) {
-    try {
-      const gData = await loadWorldbookData(GLOBAL_TAOPI_BOOK);
-      adoptGroups = extractGlobalCardGroups(gData?.entries, charName);
-    } catch {}
+    if (Array.isArray(globalStats.adoptGroups)) {
+      adoptGroups = globalStats.adoptGroups;
+    } else {
+      try {
+        const gData = await loadWorldbookData(GLOBAL_TAOPI_BOOK);
+        adoptGroups = extractGlobalCardGroups(gData?.entries, charName);
+      } catch {}
+    }
   }
   const adoptRowHtml = (adoptGroups.length > 0)
     ? `<div style="display:flex;align-items:center;gap:5px;margin-top:3px;flex-wrap:wrap;" onclick="event.stopPropagation()">

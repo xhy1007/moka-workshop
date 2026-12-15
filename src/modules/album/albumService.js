@@ -85,8 +85,14 @@ function openAlbumDB() {
         if (!db.objectStoreNames.contains('ratings')) {
           db.createObjectStore('ratings', { keyPath: 'id' });
         }
+        let photoStore;
         if (!db.objectStoreNames.contains('photos')) {
-          db.createObjectStore('photos', { keyPath: 'id' });
+          photoStore = db.createObjectStore('photos', { keyPath: 'id' });
+        } else {
+          photoStore = ev.target.transaction.objectStore('photos');
+        }
+        if (photoStore && typeof photoStore.createIndex === 'function' && (!photoStore.indexNames || typeof photoStore.indexNames.contains !== 'function' || !photoStore.indexNames.contains('by_albumId'))) {
+          try { photoStore.createIndex('by_albumId', 'albumId', { unique: false }); } catch {}
         }
         if (!db.objectStoreNames.contains('photo_blobs')) {
           db.createObjectStore('photo_blobs', { keyPath: 'id' });
@@ -198,12 +204,23 @@ async function albumListAllPhotos(force = false) {
     const db = await openAlbumDB();
     const tx = db.transaction('photos', 'readonly');
     const all = (await idbReq(tx.objectStore('photos').getAll())) || [];
-    const list = all
-      .filter((p) => p && p.id)
-      .map((p) => ({
+    const legacyThumbIds = [];
+    const list = [];
+    for (let i = 0; i < all.length; i++) {
+      const p = all[i];
+      if (!p || !p.id) continue;
+      const hasLegacyBlob = Boolean(p.thumbBlob);
+      if (hasLegacyBlob) legacyThumbIds.push(p.id);
+      list.push({
         ...p,
         ratingId: p.ratingId === 'nsfw' ? 'nsfw' : 'sfw',
-      }));
+        thumbBlob: null,
+        hasSplitThumb: Boolean(p.hasSplitThumb || hasLegacyBlob),
+      });
+    }
+    if (legacyThumbIds.length > 0) {
+      scheduleLegacyThumbMigration(legacyThumbIds);
+    }
     if (mySeq === _albumPhotosSeq) {
       _albumMemCache.photos = list;
       _albumMemCache.photosLoaded = true;
@@ -216,6 +233,76 @@ async function albumListAllPhotos(force = false) {
   } finally {
     if (_albumPhotosInFlight === p) _albumPhotosInFlight = null;
   }
+}
+
+let _legacyThumbMigRunning = false;
+function scheduleLegacyThumbMigration(photoIds = []) {
+  if (_legacyThumbMigRunning || disposed) return;
+  const queue = Array.from(new Set((Array.isArray(photoIds) ? photoIds : []).filter(Boolean)));
+  if (queue.length === 0) return;
+  _legacyThumbMigRunning = true;
+  const yieldIdle = (ms = 120) => new Promise((resolve) => {
+    const rIC = typeof requestIdleCallback === 'function' ? requestIdleCallback : null;
+    if (rIC) {
+      rIC(() => setTimeout(resolve, ms), { timeout: 600 });
+    } else {
+      setTimeout(resolve, ms);
+    }
+  });
+  (async () => {
+    try {
+      const db = await openAlbumDB();
+      if (!db.objectStoreNames.contains('photo_thumbs')) return;
+      const CHUNK = 6;
+      for (let i = 0; i < queue.length; i += CHUNK) {
+        if (disposed || !_sharedAlbumDb) break;
+        await yieldIdle(120);
+        if (disposed || !_sharedAlbumDb) break;
+        const batch = queue.slice(i, i + CHUNK);
+        try {
+          const tx = db.transaction(['photos', 'photo_thumbs'], 'readwrite');
+          const pStore = tx.objectStore('photos');
+          const tStore = tx.objectStore('photo_thumbs');
+          for (const pid of batch) {
+            const rec = await idbReq(pStore.get(pid)).catch(() => null);
+            if (!rec || !rec.thumbBlob) continue;
+            const blob = rec.thumbBlob;
+            tStore.put({ id: pid, blob });
+            rec.thumbBlob = null;
+            rec.hasSplitThumb = true;
+            pStore.put(rec);
+          }
+          await waitAlbumTx(tx, false);
+        } catch {}
+      }
+    } catch {
+      // 后台静默迁移失败不影响主流程
+    } finally {
+      _legacyThumbMigRunning = false;
+    }
+  })();
+}
+
+async function albumListPhotosByAlbum(albumId) {
+  if (!albumId) return [];
+  if (_albumMemCache.photosLoaded) {
+    return _albumMemCache.photos.filter((p) => p && p.albumId === albumId);
+  }
+  const db = await openAlbumDB();
+  const tx = db.transaction('photos', 'readonly');
+  const store = tx.objectStore('photos');
+  const hasIdx = Boolean(store.indexNames && typeof store.indexNames.contains === 'function' && store.indexNames.contains('by_albumId') && typeof store.index === 'function');
+  const rows = hasIdx
+    ? ((await idbReq(store.index('by_albumId').getAll(albumId))) || [])
+    : (((await idbReq(store.getAll())) || []).filter((p) => p && p.albumId === albumId));
+  return rows
+    .filter((p) => p && p.id)
+    .map((p) => ({
+      ...p,
+      ratingId: p.ratingId === 'nsfw' ? 'nsfw' : 'sfw',
+      thumbBlob: null,
+      hasSplitThumb: Boolean(p.hasSplitThumb || p.thumbBlob),
+    }));
 }
 
 async function albumListByCard(cardKey) {
@@ -527,6 +614,33 @@ async function albumMakeThumbBlob(file, maxSide = 512, quality = 0.85) {
   try {
     const topWin = getTopWin();
     const topDoc = topWin.document;
+    let bmp = null;
+    if (typeof createImageBitmap === 'function') {
+      try {
+        bmp = await createImageBitmap(file);
+      } catch {
+        bmp = null;
+      }
+    }
+    if (bmp) {
+      try {
+        const w = bmp.width || maxSide;
+        const h = bmp.height || maxSide;
+        const scale = Math.min(1, maxSide / Math.max(w, h));
+        const tw = Math.max(1, Math.round(w * scale));
+        const th = Math.max(1, Math.round(h * scale));
+        const canvas = topDoc.createElement('canvas');
+        canvas.width = tw;
+        canvas.height = th;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(bmp, 0, 0, tw, th);
+        const blob = await new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/webp', quality));
+        if (blob) return blob;
+        return await new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', quality));
+      } finally {
+        try { bmp.close(); } catch {}
+      }
+    }
     const url = URL.createObjectURL(file);
     try {
       const img = await new Promise((resolve, reject) => {

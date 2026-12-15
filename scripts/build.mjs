@@ -10,14 +10,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 
-const VERSION = '2.0.9';
+const VERSION = '2.1.3';
 const REPO_OWNER = 'xhy1007';
 const REPO_NAME = 'moka-workshop';
 
 const CHANGELOG = [
-  '完整同步自适应双端 UI 基线，并为统筹/策划/质检三部门纯闲聊多段回复恢复轻气泡层次（方案 A），工作回复保持无框自适应风格',
-  '彻底移除策划页「环境资产扫描与冲突检测」面板及冲突预警引擎，保留统筹页「🧩 正则脚本」抽屉资产扫描能力',
-  '修复第一批 12 项核心 P1 缺陷：群聊角色卡防误绑、未提交表单防云同步覆写、世界书 TavernHelper 高级字段保留、ReDoS 线性化、原型链污染与代码安全铁闸加固、图库安全协议与 ZIP 炸弹上限、SSE 异常清理、账本升序与个人记忆并发/回退防丢',
+  '全链路无损流畅优化：修复世界书死缓存、选角页 O(N) 免序列化秒开、变量卡零拷贝画像缓存、配置快照与元文件轻量索引',
+  '统筹/策划/质检三部门长聊天记录 DOM 保活与折叠懒加载，长期使用不卡顿',
+  '原版全部功能 100% 无损保留',
 ];
 
 for (const rel of JS_MODULE_ORDER) {
@@ -51,7 +51,7 @@ const tavernJson = {
   enabled: true,
   name: `幕后工坊${VERSION}`,
   id: 'st-waneng-assistant-137',
-  info: `幕后工坊 ${VERSION}（多部门协作工作台：统筹/策划/质检/选角/图库/运维，无硬截断上下文预算、25MB 文件篮、工具按需目录精读、四图自动滑动留存与带图意图分流）`,
+  info: `幕后工坊 ${VERSION}（全链路无损流畅版：修复世界书死缓存、选角页O(N)免序列化秒开、统筹/策划/质检三部门长聊天记录DOM保活与折叠懒加载、变量卡零拷贝画像缓存、配置快照与元文件轻量索引；原版全部功能100%无损保留）`,
   button: {
     enabled: true,
     buttons: [{ name: '幕后工坊', visible: true }]

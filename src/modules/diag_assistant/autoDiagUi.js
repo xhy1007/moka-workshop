@@ -166,16 +166,20 @@ const MKW_AutoDiagUi = (function () {
         if (disposed || myEpoch !== renderEpoch) return;
 
         const diagHostRoot = body.parentElement || body;
-        diagHostRoot.querySelectorAll('.mkw-ve-modal').forEach((mEl) => {
-          if (mEl.dataset.maskCloseBound) return;
-          mEl.dataset.maskCloseBound = '1';
-          mEl.addEventListener('click', (e) => {
-            if (e.target === mEl) {
-              mEl.style.display = 'none';
-              mEl.classList.remove('open');
-            }
+        if (!diagHostRoot._mkwVeMaskScanned) {
+          const veModals = diagHostRoot.querySelectorAll('.mkw-ve-modal');
+          if (veModals.length > 0) diagHostRoot._mkwVeMaskScanned = true;
+          veModals.forEach((mEl) => {
+            if (mEl.dataset.maskCloseBound) return;
+            mEl.dataset.maskCloseBound = '1';
+            mEl.addEventListener('click', (e) => {
+              if (e.target === mEl) {
+                mEl.style.display = 'none';
+                mEl.classList.remove('open');
+              }
+            });
           });
-        });
+        }
 
         let wrap = body.querySelector('.mkw-ad-wrap');
         if (!wrap) {
@@ -428,6 +432,24 @@ const MKW_AutoDiagUi = (function () {
         function renderCfgCard() {
           const cfgCard = body.querySelector('#mkw_ad_cfg_card');
           if (!cfgCard) return;
+          if (!autoCfgOpen && cfgCard.childNodes.length > 0) {
+            const sFast = MKW_AutoDiag.getSettings();
+            const profFast = typeof MKW_VariableBridge !== 'undefined' && MKW_VariableBridge.detectCardVariableProfile
+              ? MKW_VariableBridge.detectCardVariableProfile()
+              : { isVariableCard: false };
+            const swHtmlFast = typeof MKW_Personas !== 'undefined' ? MKW_Personas.renderSwitcherSelectHtml('diag', '', 'mkw_ad_persona_sel') : '';
+            const cardFast = typeof getCurrentCharacterKeyFast === 'function' ? getCurrentCharacterKeyFast() : '';
+            const pinFast = MKW_AutoDiag.getCardPinNote ? MKW_AutoDiag.getCardPinNote() : '';
+            const wbCntFast = MKW_AutoDiag.countSelectedWbEntries ? MKW_AutoDiag.countSelectedWbEntries() : 0;
+            const collapsedSig = `${profFast.isVariableCard ? 1 : 0}|${clearConfirmArmed ? 1 : 0}|${cardFast}|${sFast.contextFloors || 3}|${wbCntFast}|${pinFast.length}|${swHtmlFast}`;
+            if (cfgCard._lastCollapsedCfgSig === collapsedSig) {
+              refreshDiagMemStat();
+              return;
+            }
+            cfgCard._lastCollapsedCfgSig = collapsedSig;
+          } else {
+            cfgCard._lastCollapsedCfgSig = '';
+          }
           const prevCfgTop = cfgCard.querySelector('.mkw-ad-cfg-body')?.scrollTop || 0;
           const prevWbListTop = cfgCard.querySelector('.mkw-ad-wb-list')?.scrollTop || 0;
           const prevWbEntriesTop = cfgCard.querySelector('.mkw-ad-wb-entries')?.scrollTop || 0;
@@ -818,6 +840,30 @@ const MKW_AutoDiagUi = (function () {
           const adWg = typeof MKW_Personas !== 'undefined' ? MKW_Personas.getWelcomeGreeting('diag', '') : null;
           const adInputEl = body.querySelector('#mkw_ad_input');
           if (adInputEl && adWg?.placeholder) adInputEl.placeholder = adWg.placeholder;
+          const _adPersonaOn = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.isEnabled === 'function' ? MKW_Personas.isEnabled() : false;
+          const _adPersonaId = adWg?.persona?.id || 'tool';
+          const _adLimCheck = Number(chatBox._adVisLimit) || 30;
+          let _adStreamSig = `${_adPersonaOn ? 1 : 0}|${_adPersonaId}|${busy ? 1 : 0}|${profile.isVariableCard ? 1 : 0}|${editingDiagMsgId || ''}|${_adLimCheck}|${hist.length}`;
+          for (let _ai = 0; _ai < hist.length; _ai++) {
+            const _am = hist[_ai];
+            if (!_am) continue;
+            const _ac = String(_am.content || '');
+            const _ar = String(_am.rawReply || '');
+            _adStreamSig += `|${_am.id || _ai}:${_ac.length}:${_mkwFastStrHash(_ac)}:${_ar.length}:${_mkwFastStrHash(_ar)}:${_am.msgApplied ? 1 : 0}:${_am.varApplied ? 1 : 0}:${_am.isError ? 1 : 0}:${_am.diagResult ? 1 : 0}`;
+          }
+          if (chatBox._lastAdStreamSig === _adStreamSig && chatBox.childNodes.length > 0) {
+            const sendBtnFast = body.querySelector('#mkw_ad_send');
+            const stopBtnFast = body.querySelector('#mkw_ad_stop');
+            const quickBtnFast = body.querySelector('#mkw_ad_run_now');
+            if (sendBtnFast) { sendBtnFast.disabled = busy; sendBtnFast.style.display = busy ? 'none' : ''; }
+            if (stopBtnFast) { stopBtnFast.disabled = !busy; stopBtnFast.style.display = busy ? '' : 'none'; }
+            if (quickBtnFast) { quickBtnFast.disabled = busy; quickBtnFast.textContent = busy ? '诊断中...' : '🩺 诊本楼'; }
+            renderDiagHandoffBanner();
+            if (followLatest) chatBox.scrollTop = chatBox.scrollHeight;
+            return;
+          }
+          chatBox._lastAdStreamSig = _adStreamSig;
+
           const diagVisFlags = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.computeVisibleMessageFlags === 'function'
             ? MKW_Personas.computeVisibleMessageFlags(hist, 'diag', '')
             : hist.map(() => true);
@@ -893,7 +939,7 @@ const MKW_AutoDiagUi = (function () {
                       <div class="mkw-ad-card">
                         ${spTag}
                         <div style="font-size:12.5px;font-weight:700;color:${m.isError ? 'var(--tr-err,#dc2626)' : 'var(--tr-tx,#141824)'};">${esc(contentHandoff.cleanText)}</div>
-                        ${rawTxt ? `<div class="mkw-ad-prose">${esc(rawTxt)}</div>` : ''}
+                        ${rawTxt ? `<div class="mkw-ad-prose">${(!m.isError && typeof renderWorkReplyMarkdown === 'function') ? renderWorkReplyMarkdown(rawTxt, esc) : esc(rawTxt)}</div>` : ''}
                         <div class="mkw-ad-track">
                           <div class="mkw-ad-track-row">
                             <span class="mkw-ad-track-txt"><strong>📝 正文/美化：</strong>未改动</span>
@@ -925,16 +971,11 @@ const MKW_AutoDiagUi = (function () {
                 const rawReplyHandoff = (!proseHandoff.handoff && m.rawReply) ? parseDiagHandoffDirective(String(m.rawReply)) : { cleanText: '', handoff: null };
                 const proseTxt = proseHandoff.cleanText.trim();
                 const adHandoffBtnHtml = buildDiagHandoffBtnHtml(proseHandoff.handoff || rawReplyHandoff.handoff, m.speaker, esc);
-                const detailBlocks = [];
-                if (mf.needed && Array.isArray(mf.patches) && mf.patches.length > 0) {
-                  detailBlocks.push(`【正文补丁 (${mf.patches.length}处)】\n` + mf.patches.map((p, i) => `#${i + 1} 替换:\n- 原文: ${p.find}\n+ 改为: ${p.replace}`).join('\n'));
-                }
-                if (vf.needed && vf.patch && Object.keys(vf.patch).length > 0) {
-                  detailBlocks.push(`【变量改动 Patch】\n${JSON.stringify(vf.patch, null, 2)}`);
-                }
-                if (m.rawReply) {
-                  detailBlocks.push(`【模型完整原始回复】\n${m.rawReply}`);
-                }
+                const hasDetailBlocks = Boolean(
+                  (mf.needed && Array.isArray(mf.patches) && mf.patches.length > 0)
+                  || (vf.needed && vf.patch && Object.keys(vf.patch).length > 0)
+                  || m.rawReply
+                );
                 const spTag2 = (m.speaker?.badge || m.speaker?.name) ? `<div style="font-size:10.5px;font-weight:700;color:var(--tr-gold,var(--tr-accent,#8D6A38));margin-bottom:3px;">${m.speaker.badge ? esc(m.speaker.badge) : `${m.speaker.mode === 'tool' ? '🛠️ ' : '✨ '}${esc(m.speaker.name)}`}</div>` : '';
                 const isPureCasualCard = Boolean((dr._isPureChat || m.routeKind === 'casual') && !mf.needed && !vf.needed && !dr._missingPatchWarn);
                 if (isPureCasualCard && proseTxt) {
@@ -967,7 +1008,7 @@ const MKW_AutoDiagUi = (function () {
                       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
                         <span style="font-size:12px;font-weight:700;">${dr._isPureChat && !mf.needed && !vf.needed ? '💬 闲聊' : `${m.isAuto ? '🤖 自动诊断' : '🩺 诊断结果'}${m.targetFloor >= 0 ? ` · #${m.targetFloor}楼` : ''}`}</span>
                       </div>
-                      ${proseTxt ? `<div class="mkw-ad-prose">${esc(proseTxt)}</div>` : ''}
+                      ${proseTxt ? `<div class="mkw-ad-prose">${typeof renderWorkReplyMarkdown === 'function' ? renderWorkReplyMarkdown(proseTxt, esc) : esc(proseTxt)}</div>` : ''}
                       ${dr._isPureChat && !mf.needed && !vf.needed && !dr._missingPatchWarn ? '' : `
                       <div class="mkw-ad-track ${!mf.needed ? 'is-ok' : ''}">
                         <div class="mkw-ad-track-row">
@@ -993,10 +1034,10 @@ const MKW_AutoDiagUi = (function () {
                             : `<button type="button" class="mkw-btn mkw-btn-primary mkw-ad-act-btn mkw-ad-var-apply" data-mid="${esc(m.id)}">应用变量</button>`}</div>` : ''}
                         </div>
                       </div>`}`}
-                      ${detailBlocks.length > 0 ? `
-                      <details class="mkw-ad-details">
+                      ${hasDetailBlocks ? `
+                      <details class="mkw-ad-details" data-mid="${esc(m.id)}">
                         <summary>🔍 查看改动明细与原始回复</summary>
-                        <pre class="mkw-ad-detail-pre">${esc(detailBlocks.join('\n\n'))}</pre>
+                        <pre class="mkw-ad-detail-pre"></pre>
                       </details>` : ''}
                     </div>
                     ${adHandoffBtnHtml}
@@ -1012,7 +1053,33 @@ const MKW_AutoDiagUi = (function () {
                 `;
               }).join('');
               })();
-          chatBox.querySelector('#mkw_ad_load_more_btn')?.addEventListener('click', () => { chatBox._adVisLimit = (Number(chatBox._adVisLimit) || 30) + 30; scrollBottom = false; renderChatStream(); });
+          chatBox.querySelector('#mkw_ad_load_more_btn')?.addEventListener('click', () => { chatBox._adVisLimit = (Number(chatBox._adVisLimit) || 30) + 30; chatBox._lastAdStreamSig = ''; scrollBottom = false; renderChatStream(); });
+          chatBox.querySelectorAll('details.mkw-ad-details').forEach((det) => {
+            const hydrateAdDetail = () => {
+              if (!det.open || det.dataset.hydrated === '1') return;
+              const mid = String(det.getAttribute('data-mid') || '');
+              const item = MKW_AutoDiag.getHistory().find((x) => x && String(x.id) === mid);
+              if (!item) return;
+              const drItem = item.diagResult || {};
+              const mfItem = drItem.messageFix || { needed: false, patches: [] };
+              const vfItem = drItem.variableFix || { needed: false, patch: {} };
+              const blocks = [];
+              if (mfItem.needed && Array.isArray(mfItem.patches) && mfItem.patches.length > 0) {
+                blocks.push(`【正文补丁 (${mfItem.patches.length}处)】\n` + mfItem.patches.map((p, i) => `#${i + 1} 替换:\n- 原文: ${p.find}\n+ 改为: ${p.replace}`).join('\n'));
+              }
+              if (vfItem.needed && vfItem.patch && Object.keys(vfItem.patch).length > 0) {
+                blocks.push(`【变量改动 Patch】\n${JSON.stringify(vfItem.patch, null, 2)}`);
+              }
+              if (item.rawReply) {
+                blocks.push(`【模型完整原始回复】\n${item.rawReply}`);
+              }
+              const pre = det.querySelector('.mkw-ad-detail-pre');
+              if (pre) pre.textContent = blocks.join('\n\n');
+              det.dataset.hydrated = '1';
+            };
+            det.addEventListener('toggle', hydrateAdDetail);
+            if (det.open) hydrateAdDetail();
+          });
 
           const sendBtn = body.querySelector('#mkw_ad_send');
           const stopBtn = body.querySelector('#mkw_ad_stop');

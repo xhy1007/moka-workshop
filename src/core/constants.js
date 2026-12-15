@@ -1,4 +1,26 @@
   // ===== src/constants.js =====
+function _mkwFastStrHash(str) {
+  const s = String(str || '');
+  const len = s.length;
+  let h = 2166136261 >>> 0;
+  if (len <= 32768) {
+    for (let i = 0; i < len; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+  } else {
+    const step = Math.max(2, len >> 12);
+    for (let i = 0; i < len; i += step) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    for (let i = Math.max(0, len - 512); i < len; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+  }
+  return h.toString(36);
+}
 /**
  * 幕后工坊常量与底层协议定义
  */
@@ -10,7 +32,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.0.9';
+const EXT_VERSION = '2.1.3';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -26,7 +48,7 @@ const STORAGE_KEY = 'st_tongren_taopi_cfg_v1';
 const SNAPSHOT_DB_NAME = 'ST_Tongren_Taopi_DB_v1';
 const SNAPSHOT_DB_VER = 3;
 const ALBUM_DB_NAME = 'ST_Moka_Album_DB_v1';
-const ALBUM_DB_VER = 2;
+const ALBUM_DB_VER = 3;
 const PENDING_TX_KEY = 'st_tongren_taopi_pending_tx_v1';
 const ATT_INDEX_THRESHOLD_TOKENS = 50000;
 const ATT_INDEX_THRESHOLD_BYTES = 200 * 1024;

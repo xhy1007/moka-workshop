@@ -6,9 +6,12 @@
 
 
 let worldInfoModCache = null;
+let _worldInfoModProbed = false;
 
 async function getWorldInfoModule() {
   if (worldInfoModCache) return worldInfoModCache;
+  if (_worldInfoModProbed) return null;
+  _worldInfoModProbed = true;
   const paths = ['../../../world-info.js', '../../../../scripts/world-info.js'];
   for (const p of paths) {
     try {
@@ -252,8 +255,88 @@ function isTaopiWorldbook(bookName, data) {
   return entries.some((e) => e && isTaopiSystemEntry(e));
 }
 
+let _cachedTaopiSysTemplate = null;
+function _getTaopiSysTemplate() {
+  if (!_cachedTaopiSysTemplate) _cachedTaopiSysTemplate = buildInitialTaopiWorldbookData().entries;
+  return _cachedTaopiSysTemplate;
+}
+
+function _isTaopiSysEntryMatch(entry, tpl, expectedUid) {
+  if (!entry || typeof entry !== 'object' || !tpl) return false;
+  return entry.uid === expectedUid
+    && entry.displayIndex === expectedUid
+    && entry.comment === tpl.comment
+    && entry.content === tpl.content
+    && Boolean(entry.constant) === Boolean(tpl.constant)
+    && Boolean(entry.selective) === Boolean(tpl.selective)
+    && Number(entry.order) === Number(tpl.order)
+    && Number(entry.position) === Number(tpl.position)
+    && Boolean(entry.disable) === Boolean(tpl.disable)
+    && Array.isArray(entry.key) && entry.key.length === 1 && entry.key[0] === tpl.key[0];
+}
+
+function _isTaopiLayoutAlreadyNormalized(rawEntries, isGlobalBook) {
+  if (!rawEntries || typeof rawEntries !== 'object') return false;
+  const keys = Object.keys(rawEntries);
+  const total = keys.length;
+  if (total < 3) return false;
+  const tpl = _getTaopiSysTemplate();
+  if (!_isTaopiSysEntryMatch(rawEntries['0'], tpl['0'], 0)) return false;
+  if (!_isTaopiSysEntryMatch(rawEntries['1'], tpl['1'], 1)) return false;
+  let phase = 0; // 0=user, 1=grouped, 2=ungrouped, 3=afterClose(external)
+  let sawClose = false;
+  let prevGroupTag = '';
+  const finishedGroups = new Set();
+  for (let i = 2; i < total; i++) {
+    const k = String(i);
+    if (!Object.prototype.hasOwnProperty.call(rawEntries, k)) return false;
+    const e = rawEntries[k];
+    if (!e || typeof e !== 'object') return false;
+    if (e.uid !== i || e.displayIndex !== i) return false;
+    if (isTaopiSystemEntry(e)) {
+      if (sawClose || phase > 2) return false;
+      if (!_isTaopiSysEntryMatch(e, tpl['2'], i)) return false;
+      sawClose = true;
+      phase = 3;
+      continue;
+    }
+    const pos = Number.isFinite(Number(e.position)) ? Number(e.position) : 1;
+    const isUser = isTaopiUserEntry(e);
+    if (phase === 3) {
+      if (isUser || pos === 1) return false;
+      continue;
+    }
+    if (!isUser && pos !== 1) return false;
+    if (e.position !== 1) return false;
+    const cardTag = extractEntryCardTag(e);
+    if (isUser) {
+      if (phase > 0 || cardTag || e.order !== 1999) return false;
+      const cleanCmt = String(e.comment || '').trim() || 'user_主角';
+      if (e.comment !== cleanCmt) return false;
+      continue;
+    }
+    if (isGlobalBook && cardTag) {
+      if (phase > 1 || e.order !== 2000) return false;
+      phase = 1;
+      if (prevGroupTag && cardTag !== prevGroupTag) {
+        if (finishedGroups.has(cardTag)) return false;
+        if (prevGroupTag.localeCompare(cardTag, 'zh-CN') > 0) return false;
+        finishedGroups.add(prevGroupTag);
+      }
+      prevGroupTag = cardTag;
+      continue;
+    }
+    if (e.order !== 2000) return false;
+    phase = 2;
+  }
+  return sawClose;
+}
+
 function normalizeTaopiBookLayout(data, isGlobalBook = true) {
   const rawEntries = (data && data.entries && typeof data.entries === 'object') ? data.entries : {};
+  if (_isTaopiLayoutAlreadyNormalized(rawEntries, isGlobalBook)) {
+    return { data, changed: false };
+  }
   const beforeJson = JSON.stringify(rawEntries);
   const sysInit = buildInitialTaopiWorldbookData().entries;
 
@@ -434,11 +517,14 @@ async function syncGlobalTaopiBookActivation(force = false) {
         changed++;
       }
     }
+    const adoptGroups = (cardActive === 0 && dormant > 0)
+      ? extractGlobalCardGroups(data.entries, charName)
+      : [];
     if (changed > 0 && generation === taopiSyncGeneration) {
       await saveWorldbookData(GLOBAL_TAOPI_BOOK, data, false);
-      await refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], false).catch(() => {});
+      Promise.resolve().then(() => refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], false).catch(() => {}));
     }
-    const res = { exists: true, total, active, cardActive, dormant, changed };
+    const res = { exists: true, total, active, cardActive, dormant, changed, adoptGroups };
     if (generation !== taopiSyncGeneration) return res;
     _taopiLastSyncedCard = charName;
     _taopiLastSyncedAt = Date.now();
@@ -646,7 +732,22 @@ let _wbNamesCacheTs = 0;
 let _wbNamesInFlight = null;
 const _wbDataCache = new Map();
 const _wbDataInFlight = new Map();
-const WB_CACHE_TTL_MS = 1500;
+const WB_CACHE_TTL_MS = 2000;
+
+function _cloneCachedBookData(bookObj) {
+  if (!bookObj || typeof bookObj !== 'object') return { entries: {} };
+  const srcEntries = bookObj.entries && typeof bookObj.entries === 'object' ? bookObj.entries : {};
+  const nextEntries = {};
+  for (const [k, e] of Object.entries(srcEntries)) {
+    if (!e || typeof e !== 'object') continue;
+    nextEntries[k] = {
+      ...e,
+      ...(Array.isArray(e.key) ? { key: e.key.slice() } : {}),
+      ...(Array.isArray(e.keysecondary) ? { keysecondary: e.keysecondary.slice() } : {}),
+    };
+  }
+  return { ...bookObj, entries: nextEntries };
+}
 
 function invalidateWorldbookCache(bookName = '') {
   _wbNamesCache = null;
@@ -663,10 +764,17 @@ function invalidateWorldbookCache(bookName = '') {
 }
 
 async function listWorldbookNames(force = false) {
+  const now = Date.now();
+  if (!force && Array.isArray(_wbNamesCache) && (now - _wbNamesCacheTs) < WB_CACHE_TTL_MS) {
+    return _wbNamesCache.slice();
+  }
   if (!force && _wbNamesInFlight) return (await _wbNamesInFlight).slice();
   _wbNamesInFlight = (async () => {
     const res = await _listWorldbookNamesUncached();
-    return Array.isArray(res) ? res.slice() : [];
+    const arr = Array.isArray(res) ? res.slice() : [];
+    _wbNamesCache = arr;
+    _wbNamesCacheTs = Date.now();
+    return arr;
   })();
   try {
     return (await _wbNamesInFlight).slice();
@@ -885,14 +993,30 @@ function normalizeBookObject(raw) {
 async function loadWorldbookData(bookName, force = false) {
   const name = String(bookName || '').trim();
   if (!name) return { entries: {} };
-  if (!force && _wbDataInFlight.has(name)) {
-    return await _wbDataInFlight.get(name);
+  const now = Date.now();
+  if (!force && _wbDataCache.has(name)) {
+    const cached = _wbDataCache.get(name);
+    if (cached && (now - cached.ts) < WB_CACHE_TTL_MS) {
+      return _cloneCachedBookData(cached.data);
+    }
+    _wbDataCache.delete(name);
   }
-  const p = _loadWorldbookDataUncached(name).finally(() => {
+  if (!force && _wbDataInFlight.has(name)) {
+    return _cloneCachedBookData(await _wbDataInFlight.get(name));
+  }
+  const p = _loadWorldbookDataUncached(name).then((loaded) => {
+    const norm = loaded && typeof loaded === 'object' ? loaded : { entries: {} };
+    _wbDataCache.set(name, { ts: Date.now(), data: _cloneCachedBookData(norm) });
+    if (_wbDataCache.size > 24) {
+      const oldestKey = _wbDataCache.keys().next().value;
+      if (oldestKey !== undefined) _wbDataCache.delete(oldestKey);
+    }
+    return norm;
+  }).finally(() => {
     _wbDataInFlight.delete(name);
   });
   _wbDataInFlight.set(name, p);
-  return await p;
+  return _cloneCachedBookData(await p);
 }
 
 async function _loadWorldbookDataUncached(name) {

@@ -432,73 +432,114 @@ const MKW_VariableBridge = (function () {
     return null;
   }
 
+  let _cardVarProfileCache = { key: '', ts: 0, profile: null };
+
+  function _peekRawMsgVarsZeroClone(ctx, floor) {
+    if (!ctx || !Array.isArray(ctx.chat) || floor < 0 || floor >= ctx.chat.length) return null;
+    const msg = ctx.chat[floor];
+    if (!msg || !Array.isArray(msg.variables)) return null;
+    const sw = Number(msg.swipe_id) || 0;
+    return msg.variables[sw] || msg.variables[0] || null;
+  }
+
   function detectCardVariableProfile() {
     const hasStatData = (obj) => Boolean(obj && typeof obj === 'object' && !Array.isArray(obj) && obj.stat_data && typeof obj.stat_data === 'object' && !Array.isArray(obj.stat_data) && Object.keys(obj.stat_data).length > 0);
-    // v1.8.15 零拷贝快速探测：直接按引用短路检查，避免触发多MB变量树深拷贝风暴
+    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
     const targetFloor = resolveTargetFloor(-1);
-    if (targetFloor >= 0 && hasStatData(peekMessageVarsAtFloor(targetFloor))) {
+
+    // 1) 真正零拷贝内存引用探测（绝不触发 TavernHelper.getVariables 底层的整树 structuredClone）
+    if (targetFloor >= 0 && hasStatData(_peekRawMsgVarsZeroClone(ctx, targetFloor))) {
       return { isVariableCard: true, kind: 'mvu', source: 'stat_data', reason: '检测到 stat_data 变量结构' };
     }
-    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
     if (hasStatData(ctx?.chatMetadata?.variables)) {
       return { isVariableCard: true, kind: 'mvu', source: 'stat_data', reason: '检测到 stat_data 变量结构' };
     }
-    const th = getHelper();
+    const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
     try {
-      if (th && typeof th.getVariables === 'function') {
-        if (hasStatData(th.getVariables({ type: 'chat' }))) {
-          return { isVariableCard: true, kind: 'mvu', source: 'stat_data', reason: '检测到 stat_data 变量结构' };
-        }
-        try {
-          if (hasStatData(th.getVariables({ type: 'character' }))) {
-            return { isVariableCard: true, kind: 'mvu', source: 'stat_data', reason: '检测到 stat_data 变量结构' };
-          }
-        } catch {}
-      }
-    } catch {}
-
-
-    try {
-      const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
-      if (topWin?.Mvu && typeof topWin.Mvu.getMvuData === 'function') {
-        const mvuChat = topWin.Mvu.getMvuData({ type: 'chat' });
-        if (hasStatData(mvuChat)) {
-          return { isVariableCard: true, kind: 'mvu', source: 'Mvu', reason: '检测到 MVU 框架变量结构' };
-        }
-      }
       const ejsInit = topWin?.EjsTemplate?.initialVariables;
       if (ejsInit && typeof ejsInit === 'object' && !Array.isArray(ejsInit) && Object.keys(ejsInit).length > 0) {
         return { isVariableCard: true, kind: 'ejs', source: 'EjsTemplate.initialVariables', reason: '检测到提示词模板 initialVariables 变量结构' };
       }
     } catch {}
 
-    let cardInfo = null;
+    // 2) 按「当前角色卡 + 聊天ID + 脚本/正则/设定指纹」命中缓存（避免每条 AI 回复重复克隆变量与全文正则扫数 MB 脚本）
+    let charObj = null;
+    let charKey = '';
     try {
-      if (typeof inspectCurrentCharacterCard === 'function') cardInfo = inspectCurrentCharacterCard();
+      const ci = typeof getCurrentCharInfo === 'function' ? getCurrentCharInfo() : null;
+      charObj = ci?.char || null;
+      charKey = String(charObj?.avatar || ci?.name || '');
+    } catch {}
+    const chatIdKey = String(ctx?.chatId || '');
+    const ext = charObj?.data?.extensions || {};
+    const hsArr = Array.isArray(ext.tavern_helper?.scripts) ? ext.tavern_helper.scripts : (Array.isArray(ext.tavern_helper) ? ext.tavern_helper : []);
+    const rxArr = Array.isArray(ext.regex_scripts) ? ext.regex_scripts : [];
+    const descStr = String(charObj?.data?.description ?? charObj?.description ?? '');
+    const cacheKey = charObj ? `${charKey}::${chatIdKey}::${hsArr.length}::${rxArr.length}::${descStr.length}:${_mkwFastStrHash(descStr)}` : '';
+    const nowMs = Date.now();
+    if (cacheKey && _cardVarProfileCache.key === cacheKey && _cardVarProfileCache.profile && (nowMs - _cardVarProfileCache.ts) < 12000) {
+      return _cardVarProfileCache.profile;
+    }
+
+    const remember = (prof) => {
+      if (cacheKey) _cardVarProfileCache = { key: cacheKey, ts: nowMs, profile: prof };
+      return prof;
+    };
+
+    if (targetFloor >= 0 && hasStatData(peekMessageVarsAtFloor(targetFloor))) {
+      return remember({ isVariableCard: true, kind: 'mvu', source: 'stat_data', reason: '检测到 stat_data 变量结构' });
+    }
+    try {
+      if (topWin?.Mvu && typeof topWin.Mvu.getMvuData === 'function') {
+        const mvuChat = topWin.Mvu.getMvuData({ type: 'chat' });
+        if (hasStatData(mvuChat)) {
+          return remember({ isVariableCard: true, kind: 'mvu', source: 'Mvu', reason: '检测到 MVU 框架变量结构' });
+        }
+      }
+    } catch {}
+    const th = getHelper();
+    try {
+      if (th && typeof th.getVariables === 'function') {
+        if (hasStatData(th.getVariables({ type: 'chat' }))) {
+          return remember({ isVariableCard: true, kind: 'mvu', source: 'stat_data', reason: '检测到 stat_data 变量结构' });
+        }
+        try {
+          if (hasStatData(th.getVariables({ type: 'character' }))) {
+            return remember({ isVariableCard: true, kind: 'mvu', source: 'stat_data', reason: '检测到 stat_data 变量结构' });
+          }
+        } catch {}
+      }
     } catch {}
 
-    if (cardInfo && cardInfo.available) {
+    if (charObj) {
       const VAR_SIG = /\bstat_data\b|<UpdateVariable>|UpdateVariable|insertOrAssignVariables|replaceVariables|\bgetVariables\b|_\.set\(|_\.assign\(|\{\{(?:setvar|addvar|incvar|decvar)::|\bmvu\b|@@initial_variables|\[InitialVariables\]|\b(?:getvar|setvar|incvar|decvar|addvar)\s*\(/i;
-      const scriptsText = (cardInfo.helperScripts || []).map((s) => `${s?.name || ''}\n${s?.content || ''}`).join('\n');
-      if (VAR_SIG.test(scriptsText)) {
-        return { isVariableCard: true, kind: 'card_script', source: 'helperScripts', reason: '检测到角色卡内变量脚本' };
+      for (let i = 0; i < hsArr.length; i++) {
+        const s = hsArr[i];
+        if (s && (VAR_SIG.test(String(s.name || '')) || VAR_SIG.test(String(s.content || '')))) {
+          return remember({ isVariableCard: true, kind: 'card_script', source: 'helperScripts', reason: '检测到角色卡内变量脚本' });
+        }
       }
-      const regexText = (cardInfo.regexScripts || []).map((r) => `${r?.scriptName || ''}\n${r?.findRegex || ''}\n${r?.replaceString || ''}`).join('\n');
-      if (VAR_SIG.test(regexText)) {
-        return { isVariableCard: true, kind: 'card_regex', source: 'regexScripts', reason: '检测到角色卡局部正则包含变量更新规则' };
+      for (let i = 0; i < rxArr.length; i++) {
+        const r = rxArr[i];
+        if (r && (VAR_SIG.test(String(r.scriptName || '')) || VAR_SIG.test(String(r.findRegex || '')) || VAR_SIG.test(String(r.replaceString || '')))) {
+          return remember({ isVariableCard: true, kind: 'card_regex', source: 'regexScripts', reason: '检测到角色卡局部正则包含变量更新规则' });
+        }
       }
-      const fieldText = Object.values(cardInfo.fields || {}).join('\n');
-      if (VAR_SIG.test(fieldText)) {
-        return { isVariableCard: true, kind: 'card_field', source: 'fields', reason: '检测到角色卡设定包含变量规则' };
+      const d = charObj.data || {};
+      const fieldList = [d.description ?? charObj.description, d.personality ?? charObj.personality, d.scenario ?? charObj.scenario, d.first_mes ?? charObj.first_mes, d.mes_example ?? charObj.mes_example, d.system_prompt, d.post_history_instructions, d.creator_notes];
+      for (let i = 0; i < fieldList.length; i++) {
+        if (fieldList[i] && VAR_SIG.test(String(fieldList[i]))) {
+          return remember({ isVariableCard: true, kind: 'card_field', source: 'fields', reason: '检测到角色卡设定包含变量规则' });
+        }
       }
     }
 
-    return {
+    return remember({
       isVariableCard: false,
       kind: 'text_card',
       source: 'none',
       reason: '当前角色卡未检测到 stat_data 或卡内变量脚本/规则，判定为纯文字卡'
-    };
+    });
   }
 
   return {

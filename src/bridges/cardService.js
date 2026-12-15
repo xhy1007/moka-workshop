@@ -308,20 +308,21 @@ async function cloneCurrentChatToSealedBackup() {
       return { cloned: false, reason: '当前聊天记录为空' };
     }
 
-    const approxBytes = JSON.stringify(rawChat).length;
     const cleanOrig = info.chatName.replace(/^\[元文件封存_[^\]]+\]_/, '');
     const backupFileName = `[元文件封存_${formatStamp()}]_${cleanOrig}`;
+    const savePayloadStr = JSON.stringify({
+      ch_name: info.name,
+      file_name: backupFileName,
+      chat: rawChat,
+      avatar_url: info.avatar,
+      force: true,
+    });
+    const approxBytes = Math.max(0, savePayloadStr.length - 120);
 
     const saveRes = await (getTopWin().fetch || fetch)('/api/chats/save', {
       method: 'POST',
       headers: getCardRequestHeaders(),
-      body: JSON.stringify({
-        ch_name: info.name,
-        file_name: backupFileName,
-        chat: rawChat,
-        avatar_url: info.avatar,
-        force: true,
-      }),
+      body: savePayloadStr,
     });
     if (!saveRes.ok) {
       return { cloned: false, reason: `保存聊天封存副本失败 (HTTP ${saveRes.status})` };

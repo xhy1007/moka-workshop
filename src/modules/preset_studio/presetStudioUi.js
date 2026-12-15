@@ -668,6 +668,11 @@ const MKW_PresetStudioUi = (function () {
           if (isRunning) return;
           history = Array.isArray(data?.history) ? data.history : [];
           summary = String(data?.summary || '');
+          // v2.1.1 一次性空闲瘦身：若历史记录里仍有内联大文件全文，首帧后自动拆到独立存储并压缩主记录
+          const hasHeavyInlineFiles = history.some((hm) => Array.isArray(hm?.generatedFiles) && hm.generatedFiles.some((gf) => gf && !gf._payloadExternalized && ((gf.beforeContent || '').length + (gf.afterContent || '').length) > 4096));
+          if (hasHeavyInlineFiles && typeof savePresetFilePayload === 'function') {
+            setTimeout(() => { if (!isRunning) persistSession().catch(() => {}); }, 1500);
+          }
           // 自动无缝迁移旧版本按酒馆当前主预设存储的聊天记录到全局会话，防止升级后聊天记录“不见了”
           if (history.length === 0) {
             const legacyKey = getHostActivePresetName();
@@ -729,10 +734,65 @@ const MKW_PresetStudioUi = (function () {
       }
     }
 
+    async function ensureGeneratedFilePayload(gf) {
+      if (!gf || typeof gf !== 'object') return gf;
+      if (gf._payloadExternalized && !gf.afterContent && gf._payloadKey && typeof loadPresetFilePayload === 'function') {
+        const loaded = await loadPresetFilePayload(gf._payloadKey).catch(() => null);
+        if (loaded) {
+          gf.beforeContent = String(loaded.beforeContent || '');
+          gf.afterContent = String(loaded.afterContent || '');
+        }
+      }
+      return gf;
+    }
+
     async function persistSession() {
       if (typeof saveScopedChatSession !== 'function') return;
       try {
-        await saveScopedChatSession('preset_chat', GLOBAL_SESSION_KEY, history, summary);
+        const hasPayloadStore = typeof savePresetFilePayload === 'function';
+        const slimHistory = [];
+        for (let mi = 0; mi < history.length; mi++) {
+          const m = history[mi];
+          if (!m || !Array.isArray(m.generatedFiles) || m.generatedFiles.length === 0 || !hasPayloadStore) {
+            slimHistory.push(m);
+            continue;
+          }
+          const slimFiles = [];
+          for (let fi = 0; fi < m.generatedFiles.length; fi++) {
+            const gf = m.generatedFiles[fi];
+            if (!gf || typeof gf !== 'object') {
+              slimFiles.push(gf);
+              continue;
+            }
+            const bStr = typeof gf.beforeContent === 'string' ? gf.beforeContent : '';
+            const aStr = typeof gf.afterContent === 'string' ? gf.afterContent : '';
+            const bLen = Number.isFinite(gf._beforeLen) ? gf._beforeLen : bStr.length;
+            const aLen = Number.isFinite(gf._afterLen) ? gf._afterLen : aStr.length;
+            if ((bStr.length + aStr.length) > 4096) {
+              const pKey = gf._payloadKey || `${m.id || m.timestamp || Date.now()}_${fi}_${Math.random().toString(36).slice(2, 6)}`;
+              gf._payloadKey = pKey;
+              gf._beforeLen = bLen;
+              gf._afterLen = aLen;
+              const saved = await savePresetFilePayload(pKey, { beforeContent: bStr, afterContent: aStr });
+              if (saved) {
+                gf._payloadExternalized = true;
+                slimFiles.push({
+                  ...gf,
+                  beforeContent: '',
+                  afterContent: '',
+                  _beforeLen: bLen,
+                  _afterLen: aLen,
+                  _payloadKey: pKey,
+                  _payloadExternalized: true,
+                });
+                continue;
+              }
+            }
+            slimFiles.push(gf);
+          }
+          slimHistory.push({ ...m, generatedFiles: slimFiles });
+        }
+        await saveScopedChatSession('preset_chat', GLOBAL_SESSION_KEY, slimHistory, summary);
       } catch (err) { storageWarning('persistSession', err); }
     }
 
@@ -887,6 +947,16 @@ const MKW_PresetStudioUi = (function () {
     }
 
     // 自适配屏幕的独立弹窗（严格限制在 #mkw_preset_mount 内部，绝不被顶栏遮挡或溢出底部）
+    let _psBaseCoreCache = { key: '', ts: 0, tok: 0 };
+    const _psDraftArrRevMap = new WeakMap();
+    let _psDraftArrRevSeq = 1;
+    function _getPsDraftEntriesRev(arr) {
+      if (!Array.isArray(arr) || arr.length === 0) return 0;
+      let r = _psDraftArrRevMap.get(arr);
+      if (!r) { r = ++_psDraftArrRevSeq; _psDraftArrRevMap.set(arr, r); }
+      return r;
+    }
+
     function computeGlobalTokenBudget() {
       const pt = getPresetToolsCfg();
       const isProfileMode = isPresetProfileModeNow();
@@ -894,20 +964,33 @@ const MKW_PresetStudioUi = (function () {
       const activeP = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.getActivePersona === 'function'
         ? MKW_Personas.getActivePersona('preset', '')
         : null;
-      const route = resolveModuleRoute(loadConfig(), 'preset');
-      const defs = toolsEffectivelyActive ? MKW_PresetTools.getToolDefinitions(pt.selected, 'preset') : [];
-      const args = { dept: 'preset', cardKey: getCurrentCharacterKeyFast(), cardName: getCurrentCharInfo()?.name || '', consumeReturnTip: false };
-      const base = [
-        MKW_PresetAi.PRESET_AI_SYSTEM_PROMPT,
-        activeP ? MKW_Personas.buildPersonaSystemBlock(args) : '',
-        MKW_Personas.buildHandoffGuideBlock('preset'),
-        MKW_Personas.buildShiftRosterBlock({ ...args, existingRoomMsgs: history }),
-        MKW_PresetAi.collectTavernRuntimeManifest(getCurPresetName()),
-        route.memMode !== 'disabled' ? summary : '',
-        JSON.stringify(jbBuildMessages('preset', 'preset')),
-        defs.length ? JSON.stringify(defs) : '',
-        container.querySelector('#mkw_ps_input')?.value || '',
-      ].reduce((n, part) => n + estTok(part), 0);
+      const cfgNow = loadConfig();
+      const route = resolveModuleRoute(cfgNow, 'preset');
+      const curPresetNameNow = getCurPresetName();
+      const cardKeyNow = getCurrentCharacterKeyFast();
+      const lastHistMsg = history.length > 0 ? history[history.length - 1] : null;
+      const toolsSelKey = toolsEffectivelyActive && Array.isArray(pt.selected) ? pt.selected.join(',') : '';
+      const baseCacheKey = `${curPresetNameNow}|${cardKeyNow}|${activeP?.id || 'tool'}|${toolsSelKey}|${route.memMode}|${summary.length}:${_mkwFastStrHash(summary)}|${cfgNow?.activeLlmPresetId || ''}|${history.length}|${lastHistMsg?.timestamp || lastHistMsg?.ts || 0}`;
+      const nowMs = Date.now();
+      let baseCoreTok = 0;
+      if (_psBaseCoreCache.key === baseCacheKey && (nowMs - _psBaseCoreCache.ts) < 3000) {
+        baseCoreTok = _psBaseCoreCache.tok;
+      } else {
+        const defs = toolsEffectivelyActive ? MKW_PresetTools.getToolDefinitions(pt.selected, 'preset') : [];
+        const args = { dept: 'preset', cardKey: cardKeyNow, cardName: getCurrentCharInfo()?.name || '', consumeReturnTip: false };
+        baseCoreTok = [
+          MKW_PresetAi.PRESET_AI_SYSTEM_PROMPT,
+          activeP ? MKW_Personas.buildPersonaSystemBlock(args) : '',
+          MKW_Personas.buildHandoffGuideBlock('preset'),
+          MKW_Personas.buildShiftRosterBlock({ ...args, existingRoomMsgs: history }),
+          MKW_PresetAi.collectTavernRuntimeManifest(curPresetNameNow),
+          route.memMode !== 'disabled' ? summary : '',
+          JSON.stringify(jbBuildMessages('preset', 'preset')),
+          defs.length ? JSON.stringify(defs) : '',
+        ].reduce((n, part) => n + estTok(part), 0);
+        _psBaseCoreCache = { key: baseCacheKey, ts: nowMs, tok: baseCoreTok };
+      }
+      const base = baseCoreTok + estTok(container.querySelector('#mkw_ps_input')?.value || '');
 
       let curTok = 0;
       curDraftEntries.forEach((e) => { if (curSelectedIds.has(String(e.id))) curTok += estTok(e.content); });
@@ -946,6 +1029,8 @@ const MKW_PresetStudioUi = (function () {
         }
       }
 
+      let attTok = 0;
+      basketFiles.forEach((bf) => { if (bf && bf.enabled) attTok += (Number(bf.tokens) || estTok(bf.content)); });
       const enabledBasket = basketFiles.filter((bf) => bf && bf.enabled && bf.content);
       let directBasketTokens = 0;
       let directBasketBytes = 0;
@@ -975,6 +1060,12 @@ const MKW_PresetStudioUi = (function () {
       return {
         base,
         presets,
+        curTok,
+        extTok,
+        wbTok,
+        hostTok,
+        attTok,
+        chatFloorInfo,
         worldbook,
         history: histTok,
         basket,
@@ -1997,10 +2088,72 @@ const MKW_PresetStudioUi = (function () {
       }
     }
 
-    function renderMessageHtml(msg, msgIdx, curById) {
+    function computeActiveImageWindowKeys() {
+      const keys = new Set();
+      let wRemain = typeof ATT_IMAGE_SLIDING_WINDOW === 'number' ? ATT_IMAGE_SLIDING_WINDOW : 4;
+      for (let hi = history.length - 1; hi >= 0; hi--) {
+        const hm = history[hi];
+        if (!hm || hm.role !== 'user' || !Array.isArray(hm.sentImages)) continue;
+        if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.isOtherPersonaPureChatMsg === 'function'
+            && MKW_Personas.isOtherPersonaPureChatMsg(hm, history[hi + 1], 'preset', '')) {
+          continue;
+        }
+        for (let ii = hm.sentImages.length - 1; ii >= 0; ii--) {
+          const him = hm.sentImages[ii];
+          if (!him || !him.dataUrl || him.muted) continue;
+          if (him.forceWake || wRemain > 0) {
+            keys.add(`${hi}:${ii}`);
+            wRemain = Math.max(0, wRemain - 1);
+          }
+        }
+      }
+      return keys;
+    }
+
+    const _psMsgHtmlCache = new WeakMap();
+    function _computePsSingleMsgSig(msg, msgIdx, activeWindowKeys, draftRev, basketSig, envSig) {
+      if (!msg || typeof msg !== 'object') return '';
+      const c = String(msg.content || '');
+      const opMask = Array.isArray(msg.validOps) && msg.validOps.length > 0
+        ? msg.validOps.map((o) => (o?._selected !== false ? '1' : '0')).join('')
+        : '';
+      const wbMask = Array.isArray(msg.validWbOps) && msg.validWbOps.length > 0
+        ? msg.validWbOps.map((o) => (o?._selected !== false ? '1' : '0')).join('')
+        : '';
+      const rxMask = Array.isArray(msg.validRxOps) && msg.validRxOps.length > 0
+        ? msg.validRxOps.map((o) => (o?._selected !== false ? '1' : '0')).join('')
+        : '';
+      const imgSig = Array.isArray(msg.sentImages) && msg.sentImages.length > 0
+        ? msg.sentImages.map((im, ii) => `${im?.muted ? 1 : 0}${im?.forceWake ? 1 : 0}${activeWindowKeys?.has(`${msgIdx}:${ii}`) ? 1 : 0}`).join('')
+        : '';
+      const attUseBasket = msg.role === 'user' && Array.isArray(msg.sentAttachments) && msg.sentAttachments.length > 0 ? basketSig : '';
+      const gfSig = Array.isArray(msg.generatedFiles) && msg.generatedFiles.length > 0
+        ? `${msg.generatedFiles.length}:${msg.generatedFiles.map((g) => g?.appliedCount || 0).join(',')}`
+        : '';
+      return `${msgIdx}|${c.length}:${_mkwFastStrHash(c)}|${editingUserMsgIdx === msgIdx ? 1 : 0}|${msg.staged ? 1 : 0}|${msg.wbApplied ? 1 : 0}|${msg.rxApplied ? 1 : 0}|${msg.isError ? 1 : 0}|${opMask}|${wbMask}|${rxMask}|${imgSig}|${attUseBasket}|${gfSig}|${opMask ? draftRev : 0}|${envSig}`;
+    }
+
+    function renderMessageHtml(msg, msgIdx, curById, precomputedActiveImgKeys = null, _sharedRenderCtx = null) {
       if (msg.isMemNotice) {
         return `<div class="tr-muted" style="text-align:center;font-size:11px;padding:3px 0;">${esc(msg.content)}</div>`;
       }
+      const activeWinForCache = precomputedActiveImgKeys || computeActiveImageWindowKeys();
+      const draftRevForCache = _sharedRenderCtx ? _sharedRenderCtx.draftRev : _getPsDraftEntriesRev(curDraftEntries);
+      const basketSigForCache = _sharedRenderCtx ? _sharedRenderCtx.basketSig : basketFiles.map((b) => `${b.id || b.name}:${b.enabled ? 1 : 0}`).join(',');
+      const envSigForCache = _sharedRenderCtx ? _sharedRenderCtx.envSig : `${isRunning ? 1 : 0}:${msg.payloadErrorInfo ? `${isPresetProfileModeNow() ? 1 : 0}:${getPresetToolsCfg()?.enabled ? 1 : 0}` : ''}`;
+      const msgCacheSig = _computePsSingleMsgSig(msg, msgIdx, activeWinForCache, draftRevForCache, basketSigForCache, envSigForCache);
+      const cachedMsgEntry = msgCacheSig ? _psMsgHtmlCache.get(msg) : null;
+      if (cachedMsgEntry && cachedMsgEntry.sig === msgCacheSig) {
+        return cachedMsgEntry.html;
+      }
+      const htmlOut = _renderMessageHtmlUncached(msg, msgIdx, curById, activeWinForCache);
+      if (msgCacheSig) {
+        _psMsgHtmlCache.set(msg, { sig: msgCacheSig, html: htmlOut });
+      }
+      return htmlOut;
+    }
+
+    function _renderMessageHtmlUncached(msg, msgIdx, curById, precomputedActiveImgKeys = null) {
       const isUser = msg.role === 'user';
       const cotHtml = '';
       let displayTxt = '';
@@ -2196,8 +2349,8 @@ const MKW_PresetStudioUi = (function () {
       let filesHtml = '';
       if (!isUser && genFiles.length > 0) {
         filesHtml = `
-          <div style="margin-top:8px;padding:8px;border-radius:9px;border:1px solid var(--tr-bd);background:var(--tr-bg);display:flex;flex-direction:column;gap:6px;">
-            <div style="font-weight:700;font-size:12px;">📦 已生成可下载文件（${genFiles.length} 个）</div>
+          <div class="mkw-work-files-sec">
+            <div class="mkw-work-files-hd">📦 已生成可下载文件（${genFiles.length} 个）</div>
             ${genFiles.map((gf, fIdx) => {
               const ds = gf.diffSummary;
               const isNoChange = gf.action !== 'create' && (gf.changed === false || (gf.appliedCount === 0 && gf.beforeContent === gf.afterContent));
@@ -2214,11 +2367,13 @@ const MKW_PresetStudioUi = (function () {
                   if (ds.regexDeleted?.length) segs.push(`-${ds.regexDeleted.length} 正则`);
                   effectLine = `<div style="font-size:10.5px;font-weight:700;color:#059669;">✅ 实际改动（命中 ${gf.appliedCount || 0} 项）：${segs.join(' · ') || '已更新配置/顺序'}</div>`;
                 } else {
-                  effectLine = `<div style="font-size:10.5px;font-weight:700;color:#059669;">✅ 实际命中 ${gf.appliedCount || 0} 处（${(gf.beforeContent || '').length} → ${(gf.afterContent || '').length} 字）</div>`;
+                  const bLenShow = Number.isFinite(gf._beforeLen) ? gf._beforeLen : (gf.beforeContent || '').length;
+                  const aLenShow = Number.isFinite(gf._afterLen) ? gf._afterLen : (gf.afterContent || '').length;
+                  effectLine = `<div style="font-size:10.5px;font-weight:700;color:#059669;">✅ 实际命中 ${gf.appliedCount || 0} 处（${bLenShow} → ${aLenShow} 字）</div>`;
                 }
               }
               return `
-              <div style="padding:6px 8px;border-radius:8px;border:1px solid ${isNoChange ? 'rgba(220,38,38,0.45)' : 'var(--tr-bd)'};background:var(--tr-card);display:flex;flex-direction:column;gap:4px;">
+              <div class="mkw-work-file-card${isNoChange ? ' is-no-change' : ''}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                   <strong style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${gf.action === 'create' ? '✨ [新建] ' : '📄 '}${esc(gf.outputName)}</strong>
                   ${gf.isJson ? `<span style="font-size:10.5px;font-weight:700;flex-shrink:0;color:${gf.jsonValid ? '#059669' : '#dc2626'};">${gf.jsonValid ? '✅ JSON 校验通过' : '⚠️ JSON 异常'}</span>` : ''}
@@ -2241,26 +2396,7 @@ const MKW_PresetStudioUi = (function () {
 
       const sentAtts = isUser && Array.isArray(msg.sentAttachments) ? msg.sentAttachments : [];
       const sentImgs = isUser && Array.isArray(msg.sentImages) ? msg.sentImages : [];
-      const activeWindowKeys = new Set();
-      {
-        let wRemain = typeof ATT_IMAGE_SLIDING_WINDOW === 'number' ? ATT_IMAGE_SLIDING_WINDOW : 4;
-        for (let hi = history.length - 1; hi >= 0; hi--) {
-          const hm = history[hi];
-          if (!hm || hm.role !== 'user' || !Array.isArray(hm.sentImages)) continue;
-          if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.isOtherPersonaPureChatMsg === 'function'
-              && MKW_Personas.isOtherPersonaPureChatMsg(hm, history[hi + 1], 'preset', '')) {
-            continue;
-          }
-          for (let ii = hm.sentImages.length - 1; ii >= 0; ii--) {
-            const him = hm.sentImages[ii];
-            if (!him || !him.dataUrl || him.muted) continue;
-            if (him.forceWake || wRemain > 0) {
-              activeWindowKeys.add(`${hi}:${ii}`);
-              wRemain = Math.max(0, wRemain - 1);
-            }
-          }
-        }
-      }
+      const activeWindowKeys = precomputedActiveImgKeys || computeActiveImageWindowKeys();
       const sentAttHtml = (sentAtts.length > 0 || sentImgs.length > 0)
         ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px;">
             ${sentImgs.map((im, iIdx) => {
@@ -2341,7 +2477,7 @@ const MKW_PresetStudioUi = (function () {
               <button type="button" class="tr-btn xs mkw-ps-edit-save-retry" data-midx="${msgIdx}" ${isRunning ? 'disabled' : ''} style="padding:2px 7px;font-size:10.5px;">保存并重试</button>
             </div>
           </div>`
-        : `${psHandoffChipHtml}${displayTxt ? `<div style="white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.55;">${esc(displayTxt)}</div>` : ''}`;
+        : `${psHandoffChipHtml}${displayTxt ? ((!isUser && !msg.isError && typeof renderWorkReplyMarkdown === 'function') ? `<div class="tr-msg-body">${renderWorkReplyMarkdown(displayTxt, esc)}</div>` : `<div style="white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.55;">${esc(displayTxt)}</div>`) : ''}`;
       const isPureCasualPs = Boolean(!isUser && !msg.isError && (msg._isPureChat || msg.routeKind === 'casual') && !opsHtml && !wbOpsHtml && !rxOpsHtml && !filesHtml && !cotHtml && !(Array.isArray(msg.toolTrace) && msg.toolTrace.length > 0));
       if (isPureCasualPs && displayTxt) {
         const psCasualParts = typeof splitCasualVisualBubbles === 'function' ? splitCasualVisualBubbles(displayTxt, 3) : [displayTxt];
@@ -2877,25 +3013,43 @@ const MKW_PresetStudioUi = (function () {
       const savedDraft = typeof MKW_DraftStore !== 'undefined' ? MKW_DraftStore.get('preset_ai_chat') : '';
 
       // 分开实时估算 Token：目标预设 / 参考预设 / 世界书 / 文件篮已启用附件
-      let curTok = 0;
-      curDraftEntries.forEach((e) => { if (curSelectedIds.has(String(e.id))) curTok += estTok(e.content); });
-      let extTok = 0;
-      externalPresets.forEach((ep) => {
-        const s = ep.selectedIds;
-        (ep.entries || []).forEach((e) => {
-          if (s && typeof s.has === 'function' && s.has(String(e.id))) extTok += estTok(e.content);
-        });
-      });
-      let wbTok = 0;
-      wbSelectedMap.forEach((w) => { wbTok += estTok(w.content); });
-      let hostTok = 0;
-      getCheckedHostAssets().forEach((h) => { hostTok += (Number(h.tokens) || estTok(h.content)); });
-      let attTok = 0;
-      basketFiles.forEach((bf) => { if (bf.enabled) attTok += (Number(bf.tokens) || estTok(bf.content)); });
-      const chatFloorInfo = (chatFloorCfg.enabled && typeof MKW_PresetAi !== 'undefined' && typeof MKW_PresetAi.collectChatFloorsContext === 'function')
-        ? MKW_PresetAi.collectChatFloorsContext(chatFloorCfg)
-        : { floors: [], totalFloors: (typeof getSTContext === 'function' ? (getSTContext()?.chat?.length || 0) : 0), tokens: 0, summaryLabel: '' };
+      // 性能修复：整页渲染只调用一次 computeGlobalTokenBudget()，复用其已算好的各部分 Token 与聊天楼层信息
+      const renderBudget = computeGlobalTokenBudget();
+      const curTok = renderBudget.curTok;
+      const extTok = renderBudget.extTok;
+      const wbTok = renderBudget.wbTok;
+      const hostTok = renderBudget.hostTok;
+      const attTok = renderBudget.attTok;
+      const chatFloorInfo = renderBudget.chatFloorInfo;
       const chatTok = chatFloorInfo.tokens || 0;
+
+      const _psDraftRevNow = _getPsDraftEntriesRev(curDraftEntries);
+      const _psBasketSigNow = basketFiles.map((b) => `${b.id || b.name}:${b.enabled ? 1 : 0}`).join(',');
+      const _psPersonaEnabled = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.isEnabled === 'function' ? MKW_Personas.isEnabled() : false;
+      const _psActivePersonaId = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.getActivePersona === 'function'
+        ? (MKW_Personas.getActivePersona('preset', '')?.id || 'tool')
+        : 'tool';
+      const _psActiveImgWinNow = computeActiveImageWindowKeys();
+      const _psEnvBaseSig = `${isRunning ? 1 : 0}:${isPresetProfileModeNow() ? 1 : 0}:${getPresetToolsCfg()?.enabled ? 1 : 0}`;
+      const _psSharedMsgCtx = { draftRev: _psDraftRevNow, basketSig: _psBasketSigNow, envSig: _psEnvBaseSig };
+      const _psLimNow = Number(container._psVisLimit) || 30;
+      let _psHistFullSig = `${curName}|${_psPersonaEnabled ? 1 : 0}|${_psActivePersonaId}|${_psLimNow}|${isRunning ? 1 : 0}|${liveToolStatusText || ''}|${editingUserMsgIdx}|${history.length}`;
+      for (let _hi = 0; _hi < history.length; _hi++) {
+        const _hm = history[_hi];
+        if (!_hm) continue;
+        if (_hm.isMemNotice) {
+          _psHistFullSig += `|M:${_hi}:${_mkwFastStrHash(_hm.content)}:${_hm.targetPersonaId || ''}`;
+        } else {
+          _psHistFullSig += `|${_computePsSingleMsgSig(_hm, _hi, _psActiveImgWinNow, _psDraftRevNow, _psBasketSigNow, _psEnvBaseSig)}`;
+        }
+      }
+      const _prevPsChatEl = container.querySelector('#mkw_ps_chat');
+      const _canReusePsChatDom = Boolean(_prevPsChatEl && container._lastPsChatDomSig === _psHistFullSig);
+      let _reusedPsChatScrollTop = 0;
+      if (_canReusePsChatDom) {
+        _reusedPsChatScrollTop = _prevPsChatEl.scrollTop || 0;
+        _prevPsChatEl.remove();
+      }
 
       container.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:6px;flex:1 1 0%;min-height:0;height:100%;position:relative;overflow:hidden;">
@@ -2938,7 +3092,7 @@ const MKW_PresetStudioUi = (function () {
                   </button>
                 </div>
 
-                ${typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.renderRouteNoticeBannerHtml === 'function' ? MKW_Personas.renderRouteNoticeBannerHtml(typeof loadConfig === 'function' ? loadConfig() : {}, 'preset') : ''}
+                ${typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.renderRouteNoticeBannerHtml === 'function' ? MKW_Personas.renderRouteNoticeBannerHtml(psCfgNow, 'preset') : ''}
                 <!-- 可折叠顶部控制抽屉（默认收起，保持 DOM 挂载；独立滚动并记忆滚动位置防勾选跳顶） -->
                 <div id="mkw_ps_top_drawer" style="display:${isTopOpen ? 'flex' : 'none'};flex-direction:column;gap:6px;padding:7px 8px;border-radius:10px;background:var(--tr-bg);border:1px solid var(--tr-bd);max-height:58%;overflow-y:auto;-webkit-overflow-scrolling:touch;flex-shrink:0;">
                   <!-- 行1：目标预设下拉（可静默切任意预设，酒馆不切） + 等高勾选条目 + 等高导出按钮 -->
@@ -3005,7 +3159,7 @@ const MKW_PresetStudioUi = (function () {
                     <button type="button" class="tr-btn xs sec" id="mkw_ps_btn_chatfloors" style="height:22px;min-height:0;line-height:1;padding:0 6px;font-size:10.5px;border-radius:999px;display:inline-flex;align-items:center;gap:3px;white-space:nowrap;flex-shrink:0;" title="可选携带当前酒馆聊天正文给统筹，核对正文是否遵守预设（默认关闭）">${chatFloorCfg.enabled ? '<span style="width:5px;height:5px;border-radius:50%;background:#10b981;display:inline-block;flex-shrink:0;"></span>' : ''}📖 正文${chatFloorCfg.enabled ? `(${chatFloorInfo.floors.length})` : ''}</button>
                     ${typeof MKW_Personas !== 'undefined' ? MKW_Personas.renderSwitcherSelectHtml('preset', '', 'mkw_ps_persona_sel') : ''}
                     ${(() => {
-                      const gb = computeGlobalTokenBudget();
+                      const gb = renderBudget;
                       const bStyle = gb.level === 'high'
                         ? 'color:#dc2626;border:1px solid rgba(220,38,38,0.45);background:rgba(220,38,38,0.08);font-weight:700;'
                         : (gb.level === 'warn'
@@ -3042,7 +3196,7 @@ const MKW_PresetStudioUi = (function () {
             ` : ''}
 
             <!-- 对话记录区 -->
-            <div id="mkw_ps_chat" class="tr-chat-box" style="flex:1 1 0%;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;">
+            ${_canReusePsChatDom ? '<div id="mkw_ps_chat_reuse_slot"></div>' : `<div id="mkw_ps_chat" class="tr-chat-box" style="flex:1 1 0%;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;">
               ${(() => {
                 const psVisFlags = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.computeVisibleMessageFlags === 'function'
                   ? MKW_Personas.computeVisibleMessageFlags(history, 'preset', '')
@@ -3062,16 +3216,16 @@ const MKW_PresetStudioUi = (function () {
                 }
                 const psVisIdx = [];
                 for (let k = 0; k < history.length; k++) { if (psVisFlags[k]) psVisIdx.push(k); }
-                const psLim = Number(container._psVisLimit) || 30;
+                const psLim = _psLimNow;
                 const psHidden = psVisIdx.length > 40 ? Math.max(0, psVisIdx.length - psLim) : 0;
                 const psMinIdx = psHidden > 0 ? psVisIdx[psHidden] : 0;
                 const psMoreBtn = psHidden > 0
                   ? `<div style="text-align:center;padding:4px 0;"><button type="button" id="mkw_ps_load_more_btn" class="tr-btn xs sec" style="font-size:11px;">⬆️ 加载更早消息（还有 ${psHidden} 条）</button></div>`
                   : '';
-                return psMoreBtn + history.map((m, i) => (psVisFlags[i] && i >= psMinIdx ? renderMessageHtml(m, i, curById) : '')).join('');
+                return psMoreBtn + history.map((m, i) => (psVisFlags[i] && i >= psMinIdx ? renderMessageHtml(m, i, curById, _psActiveImgWinNow, _psSharedMsgCtx) : '')).join('');
               })()}
               ${isRunning ? `<div id="mkw_ps_running_status" class="tr-muted" style="font-size:12px;padding:6px 2px;font-weight:600;">${esc(liveToolStatusText || '⏳ 正在分析预设结构并生成改写方案...')}</div>` : ''}
-            </div>
+            </div>`}
 
             <!-- 附件统一由顶部「📎 文件篮」管理 -->
 
@@ -3106,6 +3260,15 @@ const MKW_PresetStudioUi = (function () {
           ${renderViewerModalHtml()}
         </div>
       `;
+
+      if (_canReusePsChatDom && _prevPsChatEl) {
+        const _reuseSlot = container.querySelector('#mkw_ps_chat_reuse_slot');
+        if (_reuseSlot) {
+          _reuseSlot.replaceWith(_prevPsChatEl);
+          _prevPsChatEl.scrollTop = _reusedPsChatScrollTop;
+        }
+      }
+      container._lastPsChatDomSig = _psHistFullSig;
 
       // 同步 + 下一帧双重还原滚动位置（发送/重试时则强制滑到底部，不被 rAF 还原覆盖）
       const renderedChat = container.querySelector('#mkw_ps_chat');
@@ -3411,10 +3574,11 @@ const MKW_PresetStudioUi = (function () {
           render();
         });
       });
-      container.querySelectorAll('.mkw-ps-save-basket').forEach((btn) => {
+      if (!_canReusePsChatDom) container.querySelectorAll('.mkw-ps-save-basket').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const gf = history[Number(btn.dataset.midx)]?.generatedFiles?.[Number(btn.dataset.fidx)];
           if (!gf) return;
+          await ensureGeneratedFilePayload(gf);
           await addFileToBasket({ name: gf.outputName, content: gf.afterContent, enabled: true });
           notify(`已将「${gf.outputName}」收入文件篮并默认启用`, 'success');
           render();
@@ -3960,7 +4124,8 @@ const MKW_PresetStudioUi = (function () {
         render();
       });
 
-      // 消息级操作：删除 / 复制 / 重试
+      // 消息级操作：删除 / 复制 / 重试（若 #mkw_ps_chat 原地复用则跳过重复绑定）
+      if (!_canReusePsChatDom) {
       container.querySelectorAll('.mkw-ps-del').forEach((btn) => {
         btn.addEventListener('click', async () => {
           if (isRunning) return;
@@ -4349,7 +4514,7 @@ const MKW_PresetStudioUi = (function () {
           const pickedOps = (msg?.validOps || []).filter((op) => op._selected !== false);
           if (pickedOps.length === 0) return;
           const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
-          const defName = `${curName}·改写版`;
+          const defName = `${getCurPresetName()}·改写版`;
           const newName = typeof topWin.prompt === 'function' ? topWin.prompt('输入新专版预设名称（不会改动原预设）：', defName) : defName;
           if (!newName || !newName.trim()) return;
           const res = typeof MKW_PresetManager?.applyPresetOperationsToTarget === 'function'
@@ -4363,6 +4528,7 @@ const MKW_PresetStudioUi = (function () {
           render();
         });
       });
+      }
 
       // 输入框与发送
       const inpEl = container.querySelector('#mkw_ps_input');
@@ -4473,19 +4639,23 @@ const MKW_PresetStudioUi = (function () {
           }
         });
       });
+      bindHandoffDismissEvent();
+      if (!_canReusePsChatDom) {
       container.querySelectorAll('.mkw-ps-dl-file').forEach((btn) => {
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', async () => {
           const gf = history[Number(btn.dataset.midx)]?.generatedFiles?.[Number(btn.dataset.fidx)];
           if (!gf) return;
+          await ensureGeneratedFilePayload(gf);
           if (downloadTextFile(gf.outputName, gf.afterContent)) {
             notify(`已下载《${gf.outputName}》`, 'success');
           }
         });
       });
       container.querySelectorAll('.mkw-ps-diff-file').forEach((btn) => {
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', async () => {
           const gf = history[Number(btn.dataset.midx)]?.generatedFiles?.[Number(btn.dataset.fidx)];
           if (!gf) return;
+          await ensureGeneratedFilePayload(gf);
           viewerState = { mode: 'file_diff', file: gf };
           render();
         });
@@ -4494,7 +4664,6 @@ const MKW_PresetStudioUi = (function () {
         container._psVisLimit = (Number(container._psVisLimit) || 30) + 30;
         render();
       });
-      bindHandoffDismissEvent();
       container.querySelectorAll('.mkw-handoff-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           const toDept = String(btn.dataset.handoffDept || '').trim();
@@ -4521,6 +4690,7 @@ const MKW_PresetStudioUi = (function () {
           } catch {}
         });
       });
+      }
             const sendBtn = container.querySelector('#mkw_ps_send');
       if (sendBtn) {
         let psTouchStart = null;
@@ -4606,6 +4776,7 @@ const MKW_PresetStudioUi = (function () {
         render();
       });
       MKW_EventBus.on('preset:refresh', () => {
+        if (!sessionReady && container.querySelector('#mkw_ps_chat')) return;
         render();
       });
       MKW_EventBus.on('preset:tab_shown', () => {

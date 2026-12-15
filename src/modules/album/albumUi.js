@@ -41,9 +41,11 @@ const albState = {
   lightboxZoomed: false,
   sheetPhotoId: '',
   charSuggestions: [],
+  _charSugLoadedKey: '',
   eventsBound: false,
   _cfg: null,
 };
+let _albRenderTabSeq = 0;
 
 const getLiveCfg = (fallbackCfg) => {
   if (typeof loadConfig === 'function') {
@@ -199,63 +201,64 @@ function hydrateVisibleAlbumCovers(grid, coverPhotoIds) {
   const findCoverImgs = (pid) => Array.from(grid.querySelectorAll('img[data-lazy-cover-id]'))
     .filter((el) => el.getAttribute('data-lazy-cover-id') === pid);
 
+  const waitIdleGap = (ms = 120) => new Promise((resolve) => {
+    const rIC = typeof requestIdleCallback === 'function' ? requestIdleCallback : null;
+    if (rIC) {
+      rIC(() => setTimeout(resolve, ms), { timeout: 500 });
+    } else {
+      setTimeout(resolve, ms);
+    }
+  });
+
   (async () => {
     try {
-      let hdMap = new Map();
-      let missingIds = uniqueIds;
-      if (typeof albumGetCoverThumbBlobsBatch === 'function') {
-        const res = await albumGetCoverThumbBlobsBatch(uniqueIds);
-        if (mySeq !== _albLazyCoverSeq || !grid.isConnected) return;
-        hdMap = res?.map instanceof Map ? res.map : new Map();
-        missingIds = Array.isArray(res?.missingIds) ? res.missingIds : uniqueIds.filter((id) => !hdMap.has(id));
-      }
+      // v2.1.0 性能优化：并行读取已有 cover 缓存与 512px 常规缩略图；命中任一即立刻显示，严禁首帧对原图做批量解码重绘
+      const [hdRes, thumbMap] = await Promise.all([
+        typeof albumGetCoverThumbBlobsBatch === 'function'
+          ? albumGetCoverThumbBlobsBatch(uniqueIds).catch(() => ({ map: new Map(), missingIds: uniqueIds }))
+          : Promise.resolve({ map: new Map(), missingIds: uniqueIds }),
+        typeof albumGetThumbBlobsBatch === 'function'
+          ? albumGetThumbBlobsBatch(uniqueIds).catch(() => new Map())
+          : Promise.resolve(new Map()),
+      ]);
+      if (mySeq !== _albLazyCoverSeq || !grid.isConnected) return;
 
-      for (const [pid, blob] of hdMap.entries()) {
-        const url = albSetCachedCoverUrl(pid, blob);
-        if (!url) continue;
-        for (const img of findCoverImgs(pid)) {
-          img.src = url;
-        }
-      }
+      const hdMap = hdRes?.map instanceof Map ? hdRes.map : new Map();
+      const trulyMissingIds = [];
 
-      if (missingIds.length === 0) return;
-
-      // Instant fallback placeholder from regular photo_thumbs for cards without a src yet
-      if (typeof albumGetThumbBlobsBatch === 'function') {
-        const needPlaceholderIds = missingIds.filter((pid) => findCoverImgs(pid).some((img) => !img.getAttribute('src')));
-        if (needPlaceholderIds.length > 0) {
-          const thumbMap = await albumGetThumbBlobsBatch(needPlaceholderIds).catch(() => new Map());
-          if (mySeq !== _albLazyCoverSeq || !grid.isConnected) return;
-          for (const pid of needPlaceholderIds) {
-            const tb = thumbMap?.get(pid);
-            for (const img of findCoverImgs(pid)) {
-              if (img.getAttribute('src')) continue;
-              if (tb) {
-                const tUrl = albSetCachedThumbUrl(pid, tb);
-                if (tUrl) img.src = tUrl;
-              } else {
-                const fb = img.getAttribute('data-fallback-src');
-                if (fb) img.src = fb;
-              }
-            }
+      for (const pid of uniqueIds) {
+        const hdBlob = hdMap.get(pid);
+        if (hdBlob) {
+          const url = albSetCachedCoverUrl(pid, hdBlob);
+          if (url) {
+            for (const img of findCoverImgs(pid)) img.src = url;
           }
+          continue;
         }
+        const tb = thumbMap?.get(pid);
+        if (tb) {
+          const tUrl = albSetCachedThumbUrl(pid, tb);
+          if (tUrl) {
+            for (const img of findCoverImgs(pid)) img.src = tUrl;
+          }
+          continue;
+        }
+        trulyMissingIds.push(pid);
       }
 
-      // Background lazy upgrade to 760px HD cover (1 at a time to keep UI smooth)
-      if (typeof albumEnsureHdCoverThumb !== 'function') return;
-      for (const pid of missingIds) {
+      if (trulyMissingIds.length === 0 || typeof albumEnsureHdCoverThumb !== 'function') return;
+
+      // 仅对既无高清封面也无常规缩略图的极少数缺失项，做空闲限流单队列补算
+      for (const pid of trulyMissingIds) {
         if (mySeq !== _albLazyCoverSeq || !grid.isConnected) return;
-        await new Promise((r) => setTimeout(r, 16));
+        await waitIdleGap(120);
         if (mySeq !== _albLazyCoverSeq || !grid.isConnected) return;
         const hdBlob = await albumEnsureHdCoverThumb(pid).catch(() => null);
         if (mySeq !== _albLazyCoverSeq || !grid.isConnected) return;
         if (hdBlob) {
           const hdUrl = albSetCachedCoverUrl(pid, hdBlob);
           if (hdUrl) {
-            for (const img of findCoverImgs(pid)) {
-              img.src = hdUrl;
-            }
+            for (const img of findCoverImgs(pid)) img.src = hdUrl;
           }
         } else {
           for (const img of findCoverImgs(pid)) {
@@ -931,6 +934,7 @@ function renderUploadTagPicker(modal, cfg) {
 }
 
 async function renderAlbumTab(modal, cfg, showToast, copyFn) {
+  const myTabSeq = ++_albRenderTabSeq;
   if (cfg && typeof cfg === 'object') albState._cfg = cfg;
   const liveCfg = getLiveCfg(cfg);
   if (!albState.eventsBound) {
@@ -957,15 +961,26 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
     albState.multiSelect = false;
     albState.selectedIds.clear();
     albState.searchQuery = '';
+    albState.charSuggestions = [];
+    albState._charSugLoadedKey = '';
   }
 
-  // 性能优化：先并行读取内存/轻缓存中的图库列表并立即渲染，绝不阻塞在世界书角色名扫描上
+  // 首次冷打开图库先给出轻量加载态，避免等待 IndexedDB 期间呈现空白/卡顿错觉
+  const isColdLoad = typeof _albumMemCache === 'object' && (!_albumMemCache.albumsLoaded || !_albumMemCache.photosLoaded);
+  if (isColdLoad && !albState.activeAlbumId) {
+    const shelfGrid = modal.querySelector('#tr_alb_shelf_grid');
+    if (shelfGrid && !shelfGrid.querySelector('.tr-alb-cover-card')) {
+      shelfGrid.innerHTML = '<div class="tr-muted" style="grid-column:1/-1;text-align:center;padding:28px 10px;">⏳ 正在读取本地图库…</div>';
+    }
+  }
+
+  // 性能优化：仅读取图库轻量元数据并立即渲染，彻底移除进入图库时自动扫描整本世界书的开销
   const errorPanel = modal.querySelector('#tr_alb_storage_error');
   let ratings, albums, allPhotos;
   try {
     [ratings, albums, allPhotos] = await Promise.all([albumListRatings(), albumListAll(), albumListAllPhotos()]);
   } catch (err) {
-    if (albState.cardKey !== cardKey) return;
+    if (myTabSeq !== _albRenderTabSeq || albState.cardKey !== cardKey) return;
     storageWarning('读取图库', err);
     if (errorPanel) {
       errorPanel.style.display = 'flex';
@@ -979,7 +994,7 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
     showToast('图库读取失败，请检查浏览器存储权限后重试', true);
     return;
   }
-  if (albState.cardKey !== cardKey) return;
+  if (myTabSeq !== _albRenderTabSeq || albState.cardKey !== cardKey) return;
   if (errorPanel) errorPanel.style.display = 'none';
   albState.ratings = ratings;
   albState.albums = albums;
@@ -988,16 +1003,7 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
     albState.activeAlbumId = '';
   }
 
-  renderAlbumUI(modal, getLiveCfg(liveCfg), showToast, copyFn);
-
-  // 角色名联想延后异步静默补齐，不卡切卡与开图库主线程
-  const sugCardKey = cardKey;
-  setTimeout(() => {
-    albumGetCharNameSuggestions().then((list) => {
-      if (albState.cardKey !== sugCardKey) return;
-      albState.charSuggestions = list;
-    }).catch(() => {});
-  }, 150);
+  renderAlbumUI(modal, liveCfg, showToast, copyFn);
 }
 
 /**
@@ -1066,13 +1072,28 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
   const slice = sorted.slice(start, start + SHELF_PAGE_SIZE);
 
   albRevokeThumbs();
+  const photosByAlbum = new Map();
+  for (let i = 0; i < albState.allPhotos.length; i++) {
+    const p = albState.allPhotos[i];
+    if (!p || !p.albumId) continue;
+    let arr = photosByAlbum.get(p.albumId);
+    if (!arr) {
+      arr = [];
+      photosByAlbum.set(p.albumId, arr);
+    }
+    arr.push(p);
+  }
   const lazyCoverIds = [];
   grid.innerHTML = slice.map((alb) => {
-    const photos = albState.allPhotos.filter((p) => p.albumId === alb.id);
+    const photos = photosByAlbum.get(alb.id) || [];
     const isCur = isCurrentCardAlbum(alb);
     let coverPhoto = alb.coverPhotoId ? photos.find((p) => p.id === alb.coverPhotoId) : null;
     if (!coverPhoto && photos.length > 0) {
-      coverPhoto = [...photos].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+      let latest = photos[0];
+      for (let pi = 1; pi < photos.length; pi++) {
+        if ((photos[pi].createdAt || 0) > (latest.createdAt || 0)) latest = photos[pi];
+      }
+      coverPhoto = latest;
     }
 
     const leftBadge = isCur
@@ -1702,6 +1723,15 @@ function openTouchTagAndCharEditor(modal, cfg, opts) {
     `<button id="tr_alb_pk_cancel" class="tr-btn sm sec" type="button">取消</button><button id="tr_alb_pk_ok" class="tr-btn sm" type="button">✅ 确定保存</button>`,
   );
   renderBody(pk);
+  if (showChar && albState._charSugLoadedKey !== albState.cardKey && typeof albumGetCharNameSuggestions === 'function') {
+    const reqCardKey = albState.cardKey;
+    albumGetCharNameSuggestions().then((list) => {
+      if (albState.cardKey !== reqCardKey) return;
+      albState.charSuggestions = list;
+      albState._charSugLoadedKey = reqCardKey;
+      if (pk.body && pk.body.isConnected) renderBody(pk);
+    }).catch(() => {});
+  }
   pk.foot.querySelector('#tr_alb_pk_cancel').addEventListener('click', pk.close);
   pk.foot.querySelector('#tr_alb_pk_ok').addEventListener('click', async () => {
     const inp = pk.body.querySelector('#tr_alb_ed_newtag');

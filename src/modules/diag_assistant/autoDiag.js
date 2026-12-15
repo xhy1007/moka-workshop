@@ -264,9 +264,11 @@ const MKW_AutoDiag = (function () {
     } catch {}
   }
 
+  let _mvuLegacyCleanedOnce = false;
   function syncMvuButtonsTakeover() {
-    // v1.8.18 永久取消禁用酒馆/MVU 原生按钮（重新处理变量、重新读取初始变量、重试额外模型解析）
-    // 玩家可随时点击原生按钮重新拉取/初始化状态栏，此处仅保留清理历史标记的兼容入口
+    // v1.8.18 永久取消禁用酒馆/MVU 原生按钮；仅首次启动执行一次历史兼容标记清理，避免每条消息全文档 DOM 查询
+    if (_mvuLegacyCleanedOnce) return;
+    _mvuLegacyCleanedOnce = true;
     restoreMvuButtons();
   }
 

@@ -1887,7 +1887,11 @@ const MKW_PresetAi = (function () {
     if (typeof estimateAttachmentTokens === 'function') return estimateAttachmentTokens(text);
     const s = String(text || '');
     if (!s) return 0;
-    const cjk = (s.match(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/g) || []).length;
+    let cjk = 0;
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3000 && code <= 0x303f) || (code >= 0xff00 && code <= 0xffef)) cjk++;
+    }
     const other = s.length - cjk;
     return Math.max(1, Math.round(cjk * 1.15 + other / 3.2));
   }

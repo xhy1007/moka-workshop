@@ -7,7 +7,36 @@
  */
 
 let cachedLocalKb = null;
+let _kbIdleEvictTimer = null;
+const KB_IDLE_EVICT_MS = 180000;
 const liveQueryLru = new Map();
+
+function cancelIdleUnloadLocalKb() {
+  if (_kbIdleEvictTimer !== null) {
+    try { clearTimeout(_kbIdleEvictTimer); } catch {}
+    _kbIdleEvictTimer = null;
+  }
+}
+
+function scheduleIdleUnloadLocalKb(delayMs = KB_IDLE_EVICT_MS) {
+  cancelIdleUnloadLocalKb();
+  if (!cachedLocalKb) return;
+  _kbIdleEvictTimer = setTimeout(() => {
+    _kbIdleEvictTimer = null;
+    try {
+      const topDoc = (typeof getTopWin === 'function' ? getTopWin() : window)?.document;
+      const bd = topDoc?.getElementById?.(typeof BACKDROP_ID !== 'undefined' ? BACKDROP_ID : 'trtp_wn_backdrop');
+      if (bd && bd.classList.contains('open')) return;
+      if ((typeof taopiAbortCtrl !== 'undefined' && taopiAbortCtrl) || (typeof currentAbortCtrl !== 'undefined' && currentAbortCtrl)) {
+        scheduleIdleUnloadLocalKb(60000);
+        return;
+      }
+      cachedLocalKb = null;
+      cachedKbLexicon = null;
+      cachedKbLexiconRef = null;
+    } catch {}
+  }, Math.max(10, Number(delayMs) || KB_IDLE_EVICT_MS));
+}
 const MAX_LRU_SIZE = 200;
 const KB_SCHEMA_VERSION = 3;
 const VIBE_MATURE_F = 1 << 0;

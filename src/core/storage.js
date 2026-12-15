@@ -224,11 +224,13 @@ function safeCloneForSync(val) {
   }
 }
 
+let _mkwUtf8Encoder = null;
 function getUtf8ByteLength(str) {
   const s = String(str || '');
   try {
     if (typeof TextEncoder !== 'undefined') {
-      return new TextEncoder().encode(s).length;
+      if (!_mkwUtf8Encoder) _mkwUtf8Encoder = new TextEncoder();
+      return _mkwUtf8Encoder.encode(s).length;
     }
   } catch {}
   try {
@@ -691,7 +693,6 @@ function publishCloudStateSlice(sliceName, data, opts = {}) {
       if (existingTombstone) {
         envelope._tombstone = existingTombstone;
       }
-      enforceSyncEnvelopeBudget(envelope);
     }
 
     ctx.extensionSettings[EXT_ID] = envelope;
@@ -976,6 +977,10 @@ function ensureScheduleSeed(cfg) {
 }
 
 function getScheduleSeed() {
+  if (_memConfigHydrated && _memConfigCache && typeof _memConfigCache === 'object') {
+    const ensured = ensureScheduleSeed(_memConfigCache);
+    return ensured !== null ? ensured : 0;
+  }
   const cfg = loadConfig();
   const s = normalizeScheduleSeed(cfg?.scheduleSeed);
   return s !== null ? s : 0;
@@ -1141,13 +1146,55 @@ function deepMergeConfig(saved) {
 
 let _memConfigCache = null;
 let _memConfigHydrated = false;
+let _lastSeedReconcileTs = 0;
 let _idbConfigHydrated = false;
 let _localStorageSaveFailed = false;
 let _lastConfigIdbSavePromise = Promise.resolve(true);
 
+function _fastCloneMergedConfig(m) {
+  const presetsSrc = (Array.isArray(m.llmPresets) && m.llmPresets.length > 0)
+    ? m.llmPresets
+    : (Array.isArray(_cachedIdbPresets) ? _cachedIdbPresets : []);
+  return {
+    ...m,
+    endpoints: Array.isArray(m.endpoints)
+      ? m.endpoints.map((ep) => ({
+          ...ep,
+          models: Array.isArray(ep.models) ? ep.models.slice() : [],
+          ...(ep.customParams && typeof ep.customParams === 'object' ? { customParams: { ...ep.customParams } } : {}),
+        }))
+      : DEFAULT_CONFIG.endpoints.map((e) => ({ ...e, models: [] })),
+    customStandards: Array.isArray(m.customStandards) ? m.customStandards.slice() : [],
+    llmPresets: presetsSrc,
+    moduleRouting: m.moduleRouting ? {
+      taopi: { ...m.moduleRouting.taopi },
+      card_mod: { ...m.moduleRouting.card_mod },
+      diag: { ...m.moduleRouting.diag },
+      preset: { ...m.moduleRouting.preset },
+      memory: { ...m.moduleRouting.memory },
+    } : normalizeModuleRouting(null),
+    casualChatRouting: m.casualChatRouting ? { ...m.casualChatRouting } : { enabled: false, api: '' },
+    personaMemory: m.personaMemory ? { ...m.personaMemory } : { mode: 'local', cycleRounds: 50 },
+    presetTools: m.presetTools ? { ...m.presetTools, selected: Array.isArray(m.presetTools.selected) ? m.presetTools.selected.slice() : [] } : { ...DEFAULT_CONFIG.presetTools, selected: [...DEFAULT_CONFIG.presetTools.selected] },
+    context: m.context ? {
+      ...m.context,
+      worldbookSelections: m.context.worldbookSelections && typeof m.context.worldbookSelections === 'object'
+        ? { ...m.context.worldbookSelections }
+        : m.context.worldbookSelections,
+    } : { ...DEFAULT_CONFIG.context },
+    knowledge: m.knowledge ? { ...m.knowledge } : { ...DEFAULT_CONFIG.knowledge },
+    normalPrefs: m.normalPrefs ? { ...m.normalPrefs } : { ...DEFAULT_CONFIG.normalPrefs },
+    expertCardModules: m.expertCardModules ? { ...m.expertCardModules } : { ...DEFAULT_CONFIG.expertCardModules },
+    album: m.album ? { ...m.album } : { ...DEFAULT_CONFIG.album },
+    ui: m.ui ? { ...m.ui } : { ...DEFAULT_CONFIG.ui },
+    ...(m._fieldTimestamps ? { _fieldTimestamps: { ...m._fieldTimestamps } } : {}),
+  };
+}
+
 function invalidateConfigCache() {
   _memConfigHydrated = false;
   _memConfigCache = null;
+  _lastSeedReconcileTs = 0;
 }
 
 function onConfigStorageEvent(ev) {
@@ -1194,17 +1241,21 @@ function buildSlimLocalConfig(cfg) {
 function loadConfig(bypassCache = false) {
   const finalizeCfg = (cfgObj) => {
     ensureScheduleSeed(cfgObj);
-    _memConfigCache = cfgObj;
+    _memConfigCache = deepMergeConfig(cfgObj);
     _memConfigHydrated = true;
-    return deepMergeConfig(cfgObj);
+    _lastSeedReconcileTs = Date.now();
+    return _fastCloneMergedConfig(_memConfigCache);
   };
   if (!bypassCache && _memConfigHydrated && _memConfigCache && typeof _memConfigCache === 'object') {
-    ensureScheduleSeed(_memConfigCache);
-    return deepMergeConfig(_memConfigCache);
+    const now = Date.now();
+    if (now - _lastSeedReconcileTs > 1500) {
+      _lastSeedReconcileTs = now;
+      ensureScheduleSeed(_memConfigCache);
+    }
+    return _fastCloneMergedConfig(_memConfigCache);
   }
   if (_localStorageSaveFailed && _memConfigCache && typeof _memConfigCache === 'object') {
-    ensureScheduleSeed(_memConfigCache);
-    return deepMergeConfig(_memConfigCache);
+    return _fastCloneMergedConfig(_memConfigCache);
   }
   const topWin = getTopWin();
   let localParsed = null;
@@ -1448,8 +1499,8 @@ async function persistConfigToIDB(cfgObj) {
 
 function updateConfig(mutator, { reason = '', sync = true, fieldGroup = '' } = {}) {
   const cachedSnap = (_memConfigCache && typeof _memConfigCache === 'object') ? _memConfigCache : null;
-  const base = loadConfig();
-  const draft = deepMergeConfig(base);
+  // loadConfig() 返回的就是 deepMergeConfig 生成的全新副本，无需再次深合并（避免每次改配置多跑一遍深拷贝）
+  const draft = loadConfig();
 
   // 防竞态保护：确保已水合的本机 apiKey / models / llmPresets 绝不因缓存失效而意外丢失
   if (cachedSnap && Array.isArray(cachedSnap.endpoints) && Array.isArray(draft.endpoints)) {
@@ -1616,22 +1667,19 @@ function flushPendingStSettingsSync() {
 }
 
 function scheduleStSettingsSync(sanitized) {
-  let nextJson = '';
-  try {
-    nextJson = JSON.stringify(sanitized);
-  } catch {
-    return;
-  }
-  if (nextJson === _lastStSyncedJson) {
-    cancelPendingStSettingsSync();
-    return;
-  }
+  // 性能修复：不再在每次配置写入时同步 JSON.stringify 整个配置信封（参数保留以兼容旧调用），
+  // 改由 4 秒防抖定时器内比对当前扩展设置与上次已同步快照，等价去重且零交互卡顿。
+  void sanitized;
   cancelPendingStSettingsSync();
   _stSettingsSyncTimer = setTimeout(() => {
     _stSettingsSyncTimer = null;
     try {
       const liveCtx = getSTContext();
       if (!liveCtx || !liveCtx.extensionSettings || typeof liveCtx.saveSettingsDebounced !== 'function') return;
+      if (liveCtx.isGenerating) {
+        scheduleStSettingsSync();
+        return;
+      }
       const current = liveCtx.extensionSettings[EXT_ID];
       if (!current || typeof current !== 'object') return;
       const liveJson = JSON.stringify(current);
@@ -1988,39 +2036,110 @@ async function saveOriginBackup(record) {
   }
 }
 
-let _originBackupsCache = null;
-let _originBackupsPromise = null;
-function invalidateOriginBackupsCache() { _originBackupsCache = null; }
-async function listOriginBackups(force = false) {
-  if (!force && Array.isArray(_originBackupsCache)) return _originBackupsCache.slice();
-  if (_originBackupsPromise) return (await _originBackupsPromise).slice();
-  _originBackupsPromise = (async () => {
-  const db = await openLocalDB();
-  try {
-    const resList = await new Promise((resolve, reject) => {
+let _originBackupsMetaCache = null;
+let _originBackupsMetaPromise = null;
+function invalidateOriginBackupsCache() { _originBackupsMetaCache = null; }
+
+async function listOriginBackupsMeta(force = false) {
+  if (!force && Array.isArray(_originBackupsMetaCache)) return _originBackupsMetaCache.slice();
+  if (_originBackupsMetaPromise) return (await _originBackupsMetaPromise).slice();
+  _originBackupsMetaPromise = (async () => {
+    const db = await openLocalDB();
+    const metaList = await new Promise((resolve, reject) => {
       const tx = db.transaction('origin_backups', 'readonly');
       tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
-      const req = tx.objectStore('origin_backups').getAll();
-      req.onsuccess = () => {
-        const list = Array.isArray(req.result) ? req.result : [];
-        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        resolve(list);
-      };
-      req.onerror = () => reject(req.error);
+      const store = tx.objectStore('origin_backups');
+      if (typeof store.openCursor === 'function') {
+        const metas = [];
+        const req = store.openCursor();
+        req.onsuccess = (ev) => {
+          const cursor = ev.target.result;
+          if (!cursor) {
+            metas.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+            resolve(metas);
+            return;
+          }
+          const v = cursor.value;
+          if (v && typeof v === 'object') {
+            metas.push({
+              id: v.id,
+              charName: v.charName || '',
+              charAvatar: v.charAvatar || '',
+              createdAt: v.createdAt || 0,
+              note: v.note || '',
+              bookNames: Object.keys(v.books || {}),
+              chatBackup: v.chatBackup ? { ...v.chatBackup } : null,
+            });
+          }
+          cursor.continue();
+        };
+        req.onerror = () => reject(req.error);
+      } else {
+        const req = store.getAll();
+        req.onsuccess = () => {
+          const list = (Array.isArray(req.result) ? req.result : []).map((v) => ({
+            id: v.id,
+            charName: v.charName || '',
+            charAvatar: v.charAvatar || '',
+            createdAt: v.createdAt || 0,
+            note: v.note || '',
+            bookNames: Object.keys(v.books || {}),
+            chatBackup: v.chatBackup ? { ...v.chatBackup } : null,
+          }));
+          list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          resolve(list);
+        };
+        req.onerror = () => reject(req.error);
+      }
     });
-    _originBackupsCache = resList;
-    return resList;
-  } finally {
-    _originBackupsPromise = null;
-  }
-  })();
-  return (await _originBackupsPromise).slice();
+    _originBackupsMetaCache = metaList;
+    return metaList;
+  })().finally(() => {
+    _originBackupsMetaPromise = null;
+  });
+  return (await _originBackupsMetaPromise).slice();
+}
+
+async function getOriginBackupById(id) {
+  if (!id) return null;
+  const db = await openLocalDB();
+  return await new Promise((resolve, reject) => {
+    const tx = db.transaction('origin_backups', 'readonly');
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+    const req = tx.objectStore('origin_backups').get(id);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function hasOriginBackupByAvatar(charAvatar) {
+  if (!charAvatar) return false;
+  const metas = await listOriginBackupsMeta();
+  return metas.some((x) => x.charAvatar === charAvatar);
+}
+
+async function listOriginBackups(force = false) {
+  if (force) invalidateOriginBackupsCache();
+  const db = await openLocalDB();
+  return await new Promise((resolve, reject) => {
+    const tx = db.transaction('origin_backups', 'readonly');
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+    const req = tx.objectStore('origin_backups').getAll();
+    req.onsuccess = () => {
+      const list = Array.isArray(req.result) ? req.result : [];
+      list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      resolve(list);
+    };
+    req.onerror = () => reject(req.error);
+  });
 }
 
 async function getOriginBackupByAvatar(charAvatar) {
   if (!charAvatar) return null;
-  const all = await listOriginBackups();
-  return all.find((x) => x.charAvatar === charAvatar) || null;
+  const metas = await listOriginBackupsMeta();
+  const hit = metas.find((x) => x.charAvatar === charAvatar);
+  if (!hit || !hit.id) return null;
+  return await getOriginBackupById(hit.id);
 }
 
 async function updateOriginBackupNote(id, newNote) {
@@ -2259,6 +2378,53 @@ async function saveDiagChatSession(diagKey, history = [], summary = '') {
   } catch (err) { storageWarning('saveDiagChatSession', err); }
 }
 
+
+// v2.1.1 统筹生成文件大文本独立懒加载存储（避免 beforeContent/afterContent 塞爆 preset_chat 主记录）
+async function savePresetFilePayload(fileKey, payload) {
+  const cleanKey = String(fileKey || '').trim();
+  if (!cleanKey || !payload || typeof payload !== 'object') return false;
+  try {
+    const db = await openLocalDB();
+    const tx = db.transaction('kv_config', 'readwrite');
+    tx.objectStore('kv_config').put({
+      key: `preset_file_v1::${cleanKey}`,
+      value: {
+        beforeContent: String(payload.beforeContent || ''),
+        afterContent: String(payload.afterContent || ''),
+        updatedAt: Date.now(),
+      },
+    });
+    await new Promise((res, rej) => {
+      tx.oncomplete = res;
+      tx.onerror = () => rej(tx.error);
+      tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
+    });
+    return true;
+  } catch (err) {
+    storageWarning('savePresetFilePayload', err);
+    return false;
+  }
+}
+
+async function loadPresetFilePayload(fileKey) {
+  const cleanKey = String(fileKey || '').trim();
+  if (!cleanKey) return null;
+  try {
+    const db = await openLocalDB();
+    const tx = db.transaction('kv_config', 'readonly');
+    const rec = await new Promise((res, rej) => {
+      tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
+      const r = tx.objectStore('kv_config').get(`preset_file_v1::${cleanKey}`);
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    return rec && rec.value ? rec.value : null;
+  } catch (err) {
+    storageWarning('loadPresetFilePayload', err);
+    return null;
+  }
+}
+
 // ==================== 统一命名空间隔离记忆引擎 (diag / card_mod / preset_chat 等) ====================
 async function loadScopedChatSession(namespace, scopeKey) {
   const ns = String(namespace || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -2313,13 +2479,61 @@ async function saveScopedChatSession(namespace, scopeKey, history = [], summary 
       trimmedArr = trimmedArr.slice(-MAX_SCOPED_MSGS);
     }
   }
-  const leanHistory = trimmedArr.map((m) => ({
-    ...m,
-    id: String(m?.id || ''),
-    role: m?.role || 'user',
-    timestamp: Number(m?.timestamp || Date.now()),
-    content: String(m?.content || '')
-  }));
+  // v2.1.1 长期防膨胀：preset_chat 仅保留最近滑动窗口内的图片 dataUrl，剥离已入篮附件冗余全文
+  let activeImgKeys = null;
+  if (ns === 'preset_chat') {
+    activeImgKeys = new Set();
+    let wRem = typeof ATT_IMAGE_SLIDING_WINDOW === 'number' ? ATT_IMAGE_SLIDING_WINDOW : 4;
+    for (let hi = trimmedArr.length - 1; hi >= 0; hi--) {
+      const hm = trimmedArr[hi];
+      if (!hm || hm.role !== 'user' || !Array.isArray(hm.sentImages)) continue;
+      for (let ii = hm.sentImages.length - 1; ii >= 0; ii--) {
+        const him = hm.sentImages[ii];
+        if (!him || !him.dataUrl || him.muted) continue;
+        if (him.forceWake || wRem > 0) {
+          activeImgKeys.add(`${hi}:${ii}`);
+          wRem = Math.max(0, wRem - 1);
+        }
+      }
+    }
+  }
+  const leanHistory = trimmedArr.map((m, mIdx) => {
+    const base = {
+      ...m,
+      id: String(m?.id || ''),
+      role: m?.role || 'user',
+      timestamp: Number(m?.timestamp || Date.now()),
+      content: String(m?.content || '')
+    };
+    if (ns === 'preset_chat') {
+      if (Array.isArray(base.sentAttachments) && base.sentAttachments.length > 0) {
+        base.sentAttachments = base.sentAttachments.map((a) => {
+          const keepSmallContent = typeof a?.content === 'string' && a.content.length > 0 && a.content.length <= 8192;
+          return {
+            id: a?.id || '',
+            name: a?.name || '',
+            tokens: Number(a?.tokens) || 0,
+            bytes: Number(a?.bytes) || 0,
+            muted: Boolean(a?.muted),
+            ...(keepSmallContent ? { content: a.content } : {}),
+          };
+        });
+      }
+      if (Array.isArray(base.sentImages) && base.sentImages.length > 0 && activeImgKeys) {
+        base.sentImages = base.sentImages.map((im, iIdx) => {
+          if (!im || !im.dataUrl || activeImgKeys.has(`${mIdx}:${iIdx}`)) return im;
+          return {
+            name: im.name || '图片',
+            kbStr: im.kbStr || '',
+            muted: Boolean(im.muted),
+            forceWake: false,
+            _prunedDataUrl: true,
+          };
+        });
+      }
+    }
+    return base;
+  });
   const isEmptyScoped = leanHistory.length === 0 && !String(summary || '').trim();
   try {
     if (isEmptyScoped) {

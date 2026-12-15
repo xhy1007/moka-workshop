@@ -15,6 +15,8 @@ let sealDelayTimer = null;
 let sealIdleId = null;
 let firstWatchTimer = null;
 let obsTimeoutTimer = null;
+let visWakeSyncTimer = null;
+let bootObsThrottleTimer = null;
 let lastWatchedAvatar = '';
 const hostCleanupFns = [];
 const lifecycleVisDocs = [];
@@ -175,8 +177,13 @@ function onWorkshopVisibilityChange(ev) {
     if (doc.visibilityState === 'hidden') {
       if (typeof flushPendingStSettingsSync === 'function') flushPendingStSettingsSync();
     } else if (doc.visibilityState === 'visible') {
-      if (typeof syncAllCloudStateFromHost === 'function') {
-        const res = syncAllCloudStateFromHost();
+      if (visWakeSyncTimer) clearTimeout(visWakeSyncTimer);
+      visWakeSyncTimer = setTimeout(() => {
+        visWakeSyncTimer = null;
+        if (disposed) return;
+        try {
+          if (typeof syncAllCloudStateFromHost === 'function') {
+            const res = syncAllCloudStateFromHost();
         if (res?.tombstoneApplied) {
           if (typeof loadConfig === 'function') cfg = loadConfig();
           if (typeof MKW_EventBus !== 'undefined') {
@@ -201,6 +208,8 @@ function onWorkshopVisibilityChange(ev) {
           }
         }
       }
+        } catch (err) { storageWarning('onWorkshopVisibilityChange', err); }
+      }, 320);
     }
   } catch (err) { storageWarning('onWorkshopVisibilityChange', err); }
 }
@@ -243,6 +252,8 @@ function disposeWorkshop() {
   if (sealIdleId !== null) { try { getTopWin()?.cancelIdleCallback?.(sealIdleId); } catch {} sealIdleId = null; }
   if (firstWatchTimer) { clearTimeout(firstWatchTimer); firstWatchTimer = null; }
   if (obsTimeoutTimer) { clearTimeout(obsTimeoutTimer); obsTimeoutTimer = null; }
+  if (visWakeSyncTimer) { clearTimeout(visWakeSyncTimer); visWakeSyncTimer = null; }
+  if (bootObsThrottleTimer) { clearTimeout(bootObsThrottleTimer); bootObsThrottleTimer = null; }
   if (typeof orbResizeCleanup === 'function') { try { orbResizeCleanup(); } catch {} orbResizeCleanup = null; }
   while (lifecycleVisDocs.length > 0) {
     const d = lifecycleVisDocs.pop();
@@ -267,6 +278,7 @@ function disposeWorkshop() {
   }
   try { if (typeof unbindConfigStorageListener === 'function') unbindConfigStorageListener(); } catch {}
   try { if (typeof cancelIdlePersonaHydration === 'function') cancelIdlePersonaHydration(); } catch {}
+  try { if (typeof cancelIdleUnloadLocalKb === 'function') cancelIdleUnloadLocalKb(); } catch {}
   try { if (typeof MKW_Updater !== 'undefined') MKW_Updater.dispose?.(); } catch {}
   try { if (typeof MKW_Personas !== 'undefined') MKW_Personas.dispose?.(); } catch {}
   try { if (typeof disposeWorkbenchListeners === 'function') disposeWorkbenchListeners(); } catch {}
@@ -599,14 +611,22 @@ function finishBoot() {
   try {
     const topDoc = getTopWin().document;
     bootObs = new MutationObserver(() => {
-      if (disposed || syncWorkshopEntries()) {
+      if (disposed) {
         if (bootObs) { bootObs.disconnect(); bootObs = null; }
+        return;
       }
+      if (bootObsThrottleTimer) return;
+      bootObsThrottleTimer = setTimeout(() => {
+        bootObsThrottleTimer = null;
+        if (disposed || syncWorkshopEntries()) {
+          if (bootObs) { bootObs.disconnect(); bootObs = null; }
+        }
+      }, 150);
     });
     if (topDoc.body) {
       bootObs.observe(topDoc.body, { childList: true, subtree: true });
       if (obsTimeoutTimer) clearTimeout(obsTimeoutTimer);
-      obsTimeoutTimer = setTimeout(() => { obsTimeoutTimer = null; if (bootObs) { bootObs.disconnect(); bootObs = null; } }, 20000);
+      obsTimeoutTimer = setTimeout(() => { obsTimeoutTimer = null; if (bootObsThrottleTimer) { clearTimeout(bootObsThrottleTimer); bootObsThrottleTimer = null; } if (bootObs) { bootObs.disconnect(); bootObs = null; } }, 8000);
     }
   } catch {}
 }
