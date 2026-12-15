@@ -588,6 +588,18 @@ function maybeNotifyOrRecheckUpdateOnOpen() {
   } catch {}
 }
 
+function getLiveShiftSigForTab(tab) {
+  if (typeof MKW_Personas === 'undefined' || typeof MKW_Personas.getCurrentShiftSlotKey !== 'function') return '';
+  try {
+    if (tab === 'chat') return MKW_Personas.getCurrentShiftSlotKey(Date.now(), 'chat');
+    if (tab === 'preset') return MKW_Personas.getCurrentShiftSlotKey(Date.now(), 'preset');
+    if (tab === 'diag') return MKW_Personas.getCurrentShiftSlotKey(Date.now(), 'diag');
+    return MKW_Personas.getCurrentShiftSlotKey(Date.now());
+  } catch {
+    return '';
+  }
+}
+
 function openModal() {
   const _t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   ensureModalMounted();
@@ -605,7 +617,8 @@ function openModal() {
 
   const curCardKey = getChatSessionCardKey();
   const activeTabPane = md.querySelector('.tr-pane.active')?.getAttribute('data-pane') || 'preset';
-  const curSig = `${curCardKey}|${activeTabPane}|${_modalDirtyRev}`;
+  const openShiftSig = getLiveShiftSigForTab(activeTabPane);
+  const curSig = `${curCardKey}|${activeTabPane}|${_modalDirtyRev}|${openShiftSig}`;
   const isWarmReopen = Boolean(_lastModalRefreshSig && _lastModalRefreshSig === curSig && chatSessionLoaded);
 
   if (!isWarmReopen) {
@@ -635,9 +648,12 @@ function openModal() {
   } catch {}
   if (!isWarmReopen) {
     if (activeTabPane === 'diag') ensureDiagMounted(md);
+    if (activeTabPane === 'preset') {
+      try { if (typeof MKW_EventBus !== 'undefined') MKW_EventBus.emit('preset:refresh'); } catch {}
+    }
     refreshAllViews();
-    _lastModalRefreshSig = `${curCardKey}|${activeTabPane}|${_modalDirtyRev}`;
-    _tabRenderedSig[activeTabPane] = `${curCardKey}|${_modalDirtyRev}`;
+    _lastModalRefreshSig = `${curCardKey}|${activeTabPane}|${_modalDirtyRev}|${openShiftSig}`;
+    _tabRenderedSig[activeTabPane] = `${curCardKey}|${_modalDirtyRev}|${openShiftSig}`;
   }
   if (activeTabPane === 'diag') {
     ensureDiagMounted(md);
@@ -3000,10 +3016,11 @@ function bindModalEvents(modal) {
       if (_modalTabSwitchTimer) { clearTimeout(_modalTabSwitchTimer); _modalTabSwitchTimer = null; }
       if (tabSwitchRaf) { cancelNextFrame(tabSwitchRaf); tabSwitchRaf = 0; }
       const curCardKeyNow = getChatSessionCardKey();
-      const tabSig = `${curCardKeyNow}|${_modalDirtyRev}`;
-      // v1.9.34 全六部门统一走脏签名秒切，消除切部门卡顿与无谓全量重绘
+      const tabShiftSig = getLiveShiftSigForTab(tab);
+      const tabSig = `${curCardKeyNow}|${_modalDirtyRev}|${tabShiftSig}`;
+      // v1.9.34 全六部门统一走脏签名秒切，v2.0.8 并入实时班次键防跨班次缓存不刷新
       if (_tabRenderedSig[tab] === tabSig) {
-        _lastModalRefreshSig = `${curCardKeyNow}|${tab}|${_modalDirtyRev}`;
+        _lastModalRefreshSig = `${curCardKeyNow}|${tab}|${_modalDirtyRev}|${tabShiftSig}`;
         if (tab === 'chat') renderChatHandoffBanner(modal);
         if (tab === 'chat' || tab === 'preset' || tab === 'diag') scrollActiveDialogChatToBottom(modal, tab);
         return;
@@ -3031,6 +3048,7 @@ function bindModalEvents(modal) {
               renderExpertCardPicker(modal);
             });
           } else if (tab === 'preset') {
+            try { if (typeof MKW_EventBus !== 'undefined') MKW_EventBus.emit('preset:refresh'); } catch {}
             scrollActiveDialogChatToBottom(modal, 'preset');
           } else if (tab === 'diag') {
             ensureDiagMounted(modal);
@@ -3047,8 +3065,9 @@ function bindModalEvents(modal) {
             refreshAllViews();
           }
           const latestKey = getChatSessionCardKey();
-          _tabRenderedSig[tab] = `${latestKey}|${_modalDirtyRev}`;
-          _lastModalRefreshSig = `${latestKey}|${tab}|${_modalDirtyRev}`;
+          const latestShiftSig = getLiveShiftSigForTab(tab);
+          _tabRenderedSig[tab] = `${latestKey}|${_modalDirtyRev}|${latestShiftSig}`;
+          _lastModalRefreshSig = `${latestKey}|${tab}|${_modalDirtyRev}|${latestShiftSig}`;
         };
         doRenderTab();
       });

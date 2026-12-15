@@ -1854,29 +1854,32 @@ const MKW_Personas = (() => {
     const chatIds = ['W1', 'W2', 'W3', 'W4'];
     const mod = (n, k) => ((n % k) + k) % k;
 
+    // v2.0.8 顺时针科学排班：
+    // - 策划(4人)：早(08-16) → 次日晚(16-24) → 次日公休 → 后天夜(00-08) → 再后天早(08-16)，每两班严格间隔 24 小时，零16小时连班、零晚接早
+    // - 统筹/质检(3人)：早(08-16) → 次日远程夜(00-08)+晚(16-24) → 次日全天公休(连休32小时)，零16小时连班、晚班后必公休
     const depts = {
       preset: {
         label: '总编室/统筹',
-        early: presetIds[mod(0 + effDay, 3)],
-        evening: presetIds[mod(1 + effDay, 3)],
-        night: presetIds[mod(1 + effDay, 3)],
-        rest: presetIds[mod(2 + effDay, 3)],
+        early: presetIds[mod(0 - effDay, 3)],
+        evening: presetIds[mod(1 - effDay, 3)],
+        night: presetIds[mod(1 - effDay, 3)],
+        rest: presetIds[mod(2 - effDay, 3)],
         nightRemote: true,
       },
       diag: {
         label: '测试组/质检',
-        early: diagIds[mod(1 + effDay, 3)],
-        evening: diagIds[mod(2 + effDay, 3)],
-        night: diagIds[mod(2 + effDay, 3)],
-        rest: diagIds[mod(0 + effDay, 3)],
+        early: diagIds[mod(1 - effDay, 3)],
+        evening: diagIds[mod(2 - effDay, 3)],
+        night: diagIds[mod(2 - effDay, 3)],
+        rest: diagIds[mod(0 - effDay, 3)],
         nightRemote: true,
       },
       chat: {
         label: '剧本组/策划',
-        early: chatIds[mod(0 + effDay, 4)],
-        evening: chatIds[mod(1 + effDay, 4)],
-        night: chatIds[mod(2 + effDay, 4)],
-        rest: chatIds[mod(3 + effDay, 4)],
+        early: chatIds[mod(0 - effDay, 4)],
+        evening: chatIds[mod(1 - effDay, 4)],
+        rest: chatIds[mod(2 - effDay, 4)],
+        night: chatIds[mod(3 - effDay, 4)],
         nightRemote: false,
       },
     };

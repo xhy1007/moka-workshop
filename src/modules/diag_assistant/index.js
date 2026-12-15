@@ -200,7 +200,10 @@ function registerDiagAssistantPlugin() {
         const activePreset = typeof MKW_PresetManager !== 'undefined'
           ? (MKW_PresetManager.listPresets().find((p) => p.isActive)?.name || '')
           : '';
-        const sig = `${ctx?.characterId ?? ''}::${ctx?.chatId ?? ''}::${activePreset}`;
+        const diagShiftSig = (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.getCurrentShiftSlotKey === 'function')
+          ? MKW_Personas.getCurrentShiftSlotKey(Date.now(), 'diag')
+          : '';
+        const sig = `${ctx?.characterId ?? ''}::${ctx?.chatId ?? ''}::${activePreset}::${diagShiftSig}`;
         const hasPending = pendingCardRefresh || autoDiagUiDirty || presetSyncDirty;
         if (!force && !hasPending && sig === lastHostSig) return;
         const cardChanged = sig !== lastHostSig;
