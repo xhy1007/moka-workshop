@@ -10,11 +10,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 
-const VERSION = '2.1.8';
+const VERSION = '2.1.9';
 const REPO_OWNER = 'xhy1007';
 const REPO_NAME = 'moka-workshop';
 
 const CHANGELOG = [
+  '2.1.9：三部门世界书搜索统一（书名/标题/主次关键词/正文，命中自动展开、按需加载、稳定排序）、触摸勾选统一（点框或点名称都可勾选，展开用独立按钮）',
+  '策划页新增常驻参考书（仅策划、跨卡、全局配置），勾选过程不再实时重排；质检手动勾选改为追加自动规则而不是替换；统筹搜索工具补次关键词与跨书扫描',
+  '图库采集默认勾选隐藏/轮播备选图；手机端策划页世界书搜索框与新建书区域收紧；交接单按角色优先策划/质检移交策划、软硬交接提示与职责文案统一',
   '2.1.8：修复策划页闲聊必定报 ReferenceError（lastWbAi 作用域错误），补齐策划闲聊消息组装回归测试',
   '2.1.7：预设多格式识别与未命中收口——支持 prompts 标准预设、entries 条目预设、单键包装（如 预设名.entries）、entries 对象映射与 prompts/entries 混用变体',
   '预设操作：fileOperations preset_ops 自动定位真实条目容器并适配 id/identifier 与 triggerMode/triggerWords/andTriggerWords 字段，绝不凭空创建顶层 prompts，写入后复核结构并展示未命中明细',
@@ -53,7 +56,7 @@ const tavernJson = {
   enabled: true,
   name: `幕后工坊${VERSION}`,
   id: 'st-waneng-assistant-137',
-  info: `幕后工坊 ${VERSION}（2.1.8 修复策划页闲聊 lastWbAi 作用域错误；含 2.1.7 多格式预设识别、preset_ops 写入复核与未命中分流补强；原版功能、提示词与内置破限 100% 兼容保留）`,
+  info: `幕后工坊 ${VERSION}（三部门世界书搜索/触摸勾选统一，策划常驻参考书与稳定排序，质检手动勾选追加自动规则，图库采集默认隐藏图，交接单软硬引导优化；原版功能、提示词与内置破限 100% 兼容保留）`,
   button: {
     enabled: true,
     buttons: [{ name: '幕后工坊', visible: true }]

@@ -222,13 +222,13 @@ function ensureModalMounted() {
           <details id="tr_wb_card" class="tr-mini-fold">
             <summary id="tr_wb_summary">📚 世界书勾选与新建</summary>
             <div class="tr-mini-fold-body">
-              <div class="tr-row" style="gap:5px;flex-wrap:nowrap;">
-                <input id="tr_wb_search" class="tr-input" type="text" placeholder="🔍 搜索世界书或已展开条目..." style="flex:1;min-width:0;padding:4px 7px;font-size:11.5px;" />
-                <button id="tr_wb_scan_btn" class="tr-btn xs" type="button" style="padding:3px 7px;font-size:11px;">🔄 扫描</button>
+              <div class="tr-row" style="gap:4px;flex-wrap:nowrap;">
+                <input id="tr_wb_search" class="tr-input" type="text" placeholder="🔍 搜索书名/条目名/关键词/正文..." style="flex:1;min-width:0;height:26px;min-height:26px;padding:0 6px;font-size:11px;box-sizing:border-box;" />
+                <button id="tr_wb_scan_btn" class="tr-btn xs" type="button" style="height:26px;min-height:26px;padding:0 6px;font-size:10.5px;box-sizing:border-box;">🔄 扫描</button>
               </div>
-              <div class="tr-row" style="gap:5px;flex-wrap:nowrap;">
-                <input id="tr_target_book" class="tr-input" type="text" placeholder="输入新世界书名称..." style="flex:1;min-width:0;padding:4px 7px;font-size:11.5px;" />
-                <button id="tr_ensure_book_btn" class="tr-btn xs ok" type="button" style="padding:3px 7px;font-size:11px;">＋ 新建书</button>
+              <div class="tr-row" style="gap:4px;flex-wrap:nowrap;">
+                <input id="tr_target_book" class="tr-input" type="text" placeholder="输入新世界书名称..." style="flex:1;min-width:0;height:26px;min-height:26px;padding:0 6px;font-size:11px;box-sizing:border-box;" />
+                <button id="tr_ensure_book_btn" class="tr-btn xs ok" type="button" style="height:26px;min-height:26px;padding:0 6px;font-size:10.5px;box-sizing:border-box;">＋ 新建书</button>
               </div>
               <div class="tr-row" style="gap:4px;">
                 <span id="tr_wb_stat" class="tr-muted" style="font-size:11px;">尚未扫描</span>

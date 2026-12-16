@@ -85,6 +85,11 @@ const MKW_PresetStudioUi = (function () {
     const extPresetPageLimits = new Map(); // 正在加载条目的世界书名称
     const wbEntriesCache = new Map(); // bookName -> entries[]
     let wbSearch = ''; // 单搜索框同时过滤书名与已展开条目
+    let wbSearchAutoExpanded = new Set();
+    let wbSearchAutoSuppressed = new Set();
+    let wbSearchPreloadGen = 0;
+    let wbSearchPreloadActive = false;
+    const wbSearchPreloadInflight = new Set();
     const wbSelectedMap = new Map(); // `${book}::${uid}` -> { book, uid, name, keys, content, enabled }
     let wbLoading = false;
 
@@ -730,9 +735,15 @@ const MKW_PresetStudioUi = (function () {
         const allNames = typeof listWorldbookNames === 'function' ? await listWorldbookNames() : [];
         const _cInfo = typeof getCurrentCharInfo === 'function' ? getCurrentCharInfo() : null;
       const bound = _cInfo?.boundBook || _cInfo?.boundWorldbook || '';
+        const selectedBooks = new Set(Array.from(wbSelectedMap.values()).map((v) => String(v.book || '')));
         const sortedOthers = (Array.isArray(allNames) ? allNames : [])
           .filter((n) => n && n !== bound)
-          .sort((a, b) => a.localeCompare(b, 'zh-CN'));
+          .sort((a, b) => {
+            const sa = selectedBooks.has(a);
+            const sb = selectedBooks.has(b);
+            if (sa !== sb) return sa ? -1 : 1;
+            return a.localeCompare(b, 'zh-CN');
+          });
         const uniq = Array.from(new Set([...(bound ? [bound] : []), ...sortedOthers].filter(Boolean)));
         wbBooks = uniq.map((n) => ({ name: n, isBound: Boolean(bound && n === bound) }));
       } catch {
@@ -752,6 +763,7 @@ const MKW_PresetStudioUi = (function () {
           index: idx + 1,
           name: String(e?.comment || e?.name || (Array.isArray(e?.key) && e.key[0]) || `条目 #${idx + 1}`).trim(),
           keys: Array.isArray(e?.key) ? e.key : [],
+          keysecondary: Array.isArray(e?.keysecondary) ? e.keysecondary : [],
           content: String(e?.content || ''),
           enabled: !e?.disable,
         }));
@@ -760,6 +772,43 @@ const MKW_PresetStudioUi = (function () {
       } catch {
         wbEntriesCache.set(bookName, []);
         return [];
+      }
+    }
+
+    function matchPresetWbEntry(e, q) {
+      if (!q || !e) return true;
+      if (String(e.name || e.comment || '').toLowerCase().includes(q)) return true;
+      if (Array.isArray(e.keys) && e.keys.some((k) => String(k || '').toLowerCase().includes(q))) return true;
+      if (Array.isArray(e.keysecondary) && e.keysecondary.some((k) => String(k || '').toLowerCase().includes(q))) return true;
+      if (String(e.content || '').toLowerCase().includes(q)) return true;
+      return false;
+    }
+
+    async function preloadPresetWbSearchEntries(rawQ) {
+      const q = String(rawQ || '').trim().toLowerCase();
+      if (q.length < 2 || wbSearchPreloadActive) return;
+      const names = wbBooks.map((b) => b.name).filter((n) => !wbEntriesCache.has(n) && !wbSearchPreloadInflight.has(n));
+      if (names.length === 0) return;
+      wbSearchPreloadActive = true;
+      const myGen = ++wbSearchPreloadGen;
+      let idx = 0;
+      const worker = async () => {
+        while (idx < names.length && myGen === wbSearchPreloadGen) {
+          const n = names[idx++];
+          wbSearchPreloadInflight.add(n);
+          try {
+            await loadWbEntriesForBook(n);
+          } catch {
+          } finally {
+            wbSearchPreloadInflight.delete(n);
+          }
+          if (myGen === wbSearchPreloadGen && wbSearch.trim()) render();
+        }
+      };
+      try {
+        await Promise.all(Array.from({ length: Math.min(4, names.length) }, () => worker()));
+      } finally {
+        if (myGen === wbSearchPreloadGen) wbSearchPreloadActive = false;
       }
     }
 
@@ -1034,6 +1083,24 @@ const MKW_PresetStudioUi = (function () {
     }
 
     function renderWbDrawerHtml() {
+      const qNow = wbSearch.trim().toLowerCase();
+      if (qNow) {
+        if (qNow.length >= 2) void preloadPresetWbSearchEntries(qNow);
+        wbBooks.forEach((b) => {
+          if (!b || !b.name) return;
+          const cached = wbEntriesCache.get(b.name);
+          if (!Array.isArray(cached)) return;
+          const hit = cached.some((e) => matchPresetWbEntry(e, qNow));
+          if (hit && !wbExpandedBooks.has(b.name) && !wbSearchAutoSuppressed.has(b.name)) {
+            wbExpandedBooks.add(b.name);
+            wbSearchAutoExpanded.add(b.name);
+            if (!wbBookPageLimits.has(b.name)) wbBookPageLimits.set(b.name, 150);
+          }
+        });
+      } else if (wbSearchAutoExpanded.size > 0) {
+        wbSearchAutoExpanded.forEach((bn) => wbExpandedBooks.delete(bn));
+        wbSearchAutoExpanded.clear();
+      }
       return MKW_PresetStudioTemplates.renderWbDrawerHtml({
         wbSearch, wbBooks, wbEntriesCache, wbSelectedMap, wbLoading,
         wbExpandedBooks, wbLoadingBooks, wbBookPageLimits,
@@ -1359,7 +1426,7 @@ const MKW_PresetStudioUi = (function () {
             const toDept = String(hObj?.toDept || '').trim();
             const handoffDeptMap = {
               chat: { label: '策划', duty: '（改卡/世界书）' },
-              diag: { label: '质检', duty: '（查病/套皮）' },
+              diag: { label: '质检', duty: '（状态栏/变量）' },
               album: { label: '图库', duty: '（配图/相册）' },
               atlas: { label: '选角', duty: '（同人图鉴）' },
             };
@@ -3772,6 +3839,11 @@ const MKW_PresetStudioUi = (function () {
       // 绑定独立只读世界书折叠书单事件（与改卡完全独立、互不干涉）
       container.querySelector('#mkw_ps_wb_refresh')?.addEventListener('click', async () => {
         wbEntriesCache.clear();
+        wbSearchPreloadGen++;
+        wbSearchPreloadActive = false;
+        wbSearchPreloadInflight.clear();
+        wbSearchAutoExpanded.clear();
+        wbSearchAutoSuppressed.clear();
         await loadWbBookList();
         for (const bn of Array.from(wbExpandedBooks)) {
           await loadWbEntriesForBook(bn);
@@ -3784,6 +3856,8 @@ const MKW_PresetStudioUi = (function () {
         let t = null;
         let comp = false;
         const apply = (val) => {
+          const nextQ = String(val || '').trim().toLowerCase();
+          if (nextQ !== wbSearch.trim().toLowerCase()) wbSearchAutoSuppressed.clear();
           wbSearch = val;
           render();
           const el = container.querySelector('#mkw_ps_wb_search');
@@ -3801,12 +3875,16 @@ const MKW_PresetStudioUi = (function () {
         btn.addEventListener('click', async () => {
           const book = btn.dataset.book;
           if (!book) return;
+          const searchQ = wbSearch.trim();
           if (wbExpandedBooks.has(book)) {
             wbExpandedBooks.delete(book);
+            if (searchQ) wbSearchAutoSuppressed.add(book);
+            wbSearchAutoExpanded.delete(book);
             render();
             return;
           }
           wbExpandedBooks.add(book);
+          wbSearchAutoSuppressed.delete(book);
           if (!wbEntriesCache.has(book)) {
             wbLoadingBooks.add(book);
             render();
@@ -3846,6 +3924,7 @@ const MKW_PresetStudioUi = (function () {
               wbLoadingBooks.delete(book);
             }
             (list || []).forEach((ent) => {
+              if (!ent.enabled) return;
               wbSelectedMap.set(`${book}::${ent.uid}`, { book, uid: ent.uid, name: ent.name, keys: ent.keys, content: ent.content, enabled: ent.enabled, tokens: estTok(ent.content) });
             });
           } else {

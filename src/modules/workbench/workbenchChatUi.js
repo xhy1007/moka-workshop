@@ -45,6 +45,15 @@ const WB_HANDOFF_DEPT_LABELS = {
   album: '图库',
   settings: '运维',
 };
+const WB_HANDOFF_DUTY = {
+  preset: '（预设/正则/文件）',
+  chat: '（改卡/世界书）',
+  diag: '（状态栏/变量）',
+  atlas: '（同人图鉴）',
+  taopi: '（同人图鉴）',
+  album: '（相册）',
+  settings: '（运维）',
+};
 
 function parseWbHandoffDirective(rawText) {
   const src = String(rawText ?? '');
@@ -72,7 +81,8 @@ function buildWbHandoffBtnHtml(handoff, speaker) {
   const deptName = String(handoff.toDeptLabel || handoff.deptLabel || WB_HANDOFF_DEPT_LABELS[toDept] || toDept);
   const summary = String(handoff.summary || '').trim();
   const shortSum = summary.length > 18 ? `${summary.slice(0, 18)}…` : summary;
-  const btnText = String(handoff.buttonLabel || (shortSum ? `➡️ 转交${deptName}部：${shortSum}` : `➡️ 转交${deptName}部...`));
+  const duty = String(WB_HANDOFF_DUTY[toDept] || '');
+  const btnText = String(handoff.buttonLabel || (shortSum ? `➡️ 转交${deptName}${duty}：${shortSum}` : `➡️ 转交${deptName}${duty}`));
   const fromPersonaName = String(speaker?.name || '').trim();
   return `<div class="mkw-handoff-row"><button type="button" class="tr-btn xs sec mkw-handoff-btn" data-to-dept="${esc(toDept)}" data-summary="${esc(summary)}" data-from-persona="${esc(fromPersonaName)}" title="${esc(summary || `转交至${deptName}部`)}">${esc(btnText)}</button></div>`;
 }

@@ -1180,18 +1180,20 @@ const MKW_AutoDiag = (function () {
       }
     }
 
-    // 世界书：玩家手动勾选优先全量发送；未手动勾选则自动走四层漏斗（含默认禁用的变量规则白名单）
+    // 世界书：自动漏斗始终生效（变量规则白名单/蓝灯/本轮命中），玩家手动勾选作为追加项，不替换自动规则
     const wbMap = getSelectedWbMap();
     const manualBooks = Object.keys(wbMap).filter((k) => Array.isArray(wbMap[k]) && wbMap[k].length > 0);
+    const manualKeySet = new Set();
+    const pickedTexts = [];
     if (manualBooks.length > 0) {
-      const pickedTexts = [];
       for (const bName of manualBooks) {
         const uids = new Set(wbMap[bName].map(String));
         try {
           const entries = await loadDiagWorldbookEntries(bName);
           for (const e of entries) {
             if (uids.has(String(e.uid))) {
-              pickedTexts.push(`[${bName} · ${e.comment}]\n${String(e.content || '')}`);
+              manualKeySet.add(`${bName}::${String(e.uid)}`);
+              pickedTexts.push(`[${bName} · ${e.comment}${e.disable ? ' · 已禁用/未生效' : ''}]\n${String(e.content || '')}`);
             }
           }
         } catch {}
@@ -1199,10 +1201,12 @@ const MKW_AutoDiag = (function () {
       if (pickedTexts.length > 0) {
         pushPart('wb', `=== 玩家手动勾选的世界书参考（共 ${pickedTexts.length} 条） ===\n${pickedTexts.join('\n\n')}`);
       }
-    } else if (runVar || runMsg) {
+    }
+    if (runVar || runMsg) {
       const autoPicked = await autoPickWorldbookEntries(scanTexts.join('\n'));
-      if (autoPicked.length > 0) {
-        pushPart('wb', `=== 自动精准筛选的世界书规则与本轮命中设定（共 ${autoPicked.length} 条） ===\n${autoPicked.map((x) => `[${x.layer} · ${x.book} · ${x.entry.comment}]\n${x.entry.content}`).join('\n\n')}`);
+      const autoFiltered = autoPicked.filter((x) => !manualKeySet.has(`${x.book}::${String(x.entry.uid)}`));
+      if (autoFiltered.length > 0) {
+        pushPart('wb', `=== 自动精准筛选的世界书规则与本轮命中设定（共 ${autoFiltered.length} 条） ===\n${autoFiltered.map((x) => `[${x.layer} · ${x.book} · ${x.entry.comment}${x.entry.disable ? ' · 已禁用/未生效' : ''}]\n${x.entry.content}`).join('\n\n')}`);
       }
     }
 

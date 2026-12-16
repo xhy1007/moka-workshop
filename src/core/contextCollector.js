@@ -371,7 +371,8 @@ async function collectFullContext(cfg) {
             traitsText: formatTraitsSummary(traits),
           });
         }
-        return `[uid:${e.uid}] 标题:${e.comment || ''} | 关键词:${keys}\n${eContent}`;
+        const disabledTag = e.disable ? ' | 状态:已禁用/未生效' : '';
+        return `[uid:${e.uid}] 标题:${e.comment || ''} | 关键词:${keys}${disabledTag}\n${eContent}`;
       });
       sections.push(`<已勾选世界书 name="${item.name}" 条目数="${pickedEntries.length}">\n${entryBlocks.join('\n---\n')}\n</已勾选世界书>`);
     }

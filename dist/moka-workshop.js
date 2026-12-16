@@ -1,5 +1,5 @@
 /**
- * 幕后工坊 2.1.8（完全兼容旧版数据与备份）
+ * 幕后工坊 2.1.9（完全兼容旧版数据与备份）
  * 兼容：TT酒馆（安卓/iOS/桌面）与 SillyTavern 1.19+
  */
 (() => {
@@ -69,7 +69,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.1.8';
+const EXT_VERSION = '2.1.9';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -215,6 +215,7 @@ const DEFAULT_CONFIG = {
     includeCharCard: true,
     includeSourceBooks: true,
     worldbookSelections: null,
+    presetPinnedWorldbooks: [],
     floorMode: 'none',
     recentFloors: 6,
     rangeStart: 1,
@@ -8795,12 +8796,30 @@ const MKW_Personas = (() => {
   function buildHandoffGuideBlock(currentDept = 'preset') {
     const cur = String(currentDept || 'preset').trim().toLowerCase();
     const curLabel = HANDOFF_DEPT_LABELS[cur] || cur;
-    return [
+    const common = [
       `【跨部门分工与转交指引（你当前所在：${curLabel}）】`,
-      '- 部门分工：统筹(preset)=预设精修/插件排雷/文件篮；策划(chat)=角色卡/开场白/世界书创作与修改；质检(diag)=楼层报错/状态栏/变量实时修复；选角(atlas)=同人图鉴；图库(album)=本地相册。',
-      '- 仅当老板明确提出属于其他部门职责的工作请求时，按你本人性格自然回应并提示转交，同时在整条回复最末尾另起一行附加唯一标记：[[HANDOFF:dept=<target>|summary=<50字内核心要点>]]。',
+      '- 部门分工：统筹(preset)=预设精修/插件排雷/文件篮/世界书与文件；策划(chat)=角色卡本体/开场白/角色人设/世界书创作与修改；质检(diag)=楼层报错/状态栏/变量实时修复；选角(atlas)=同人图鉴；图库(album)=本地相册。',
+      '- 只有确实不在本部门能力范围的请求才必须转交，按你本人性格自然回应并提示转交，同时在整条回复最末尾另起一行附加唯一标记：[[HANDOFF:dept=<target>|summary=<50字内核心要点>]]。转交摘要要写清对象（卡名/世界书名）+ 要做什么 + 约束或已完成内容。',
       '- 若属于本部门职责或纯闲聊，正常回复即可，严禁输出 HANDOFF 标记，也不要在正文中向老板解释该标记。',
-    ].join('\n');
+      '- 同一任务只提示一次转交；玩家忽略、拒绝或坚持在当前部门处理时，不再重复引导，按本部门能力继续处理能做的部分（不要拒答）。',
+    ];
+    if (cur === 'preset') {
+      common.push(
+        '- 统筹收到角色卡本体字段、开场白、角色人设、新增角色或世界书角色创作类请求：第一轮优先建议“转交策划”，并附上转交标记；玩家不转或坚持留在统筹时，继续处理统筹能做的世界书条目/预设/文件部分，不再反复劝，并提示角色卡本体仍需策划。',
+        '- 预设、正则、脚本、独立文件、文件篮与普通世界书条目仍由统筹直接处理；实时楼层/状态栏/变量问题引导质检。',
+      );
+    } else if (cur === 'chat') {
+      common.push(
+        '- 世界书与角色卡本部门直接处理，多书操作按每条操作的 book 字段路由；多本书同时处理时按玩家勾选的世界书为准。',
+        '- 预设、正则、脚本、全局改动、独立文件 → 引导统筹；实时楼层/状态栏/变量修复 → 引导质检。',
+      );
+    } else if (cur === 'diag') {
+      common.push(
+        '- 遇到改角色、角色卡本体字段、新增/改写世界书角色条目等需求：主要移交策划（优先转交策划，不再转统筹，除非明确是预设/正则/脚本问题）。',
+        '- 玩家不转交时，质检只做现象分析、规则对照与修复建议，不写世界书/角色卡。正文、状态栏、变量修复仍本部门直接处理。',
+      );
+    }
+    return common.join('\n');
   }
 
   const PERSONA_MEMORY_INJECTION_WARN_TOKENS = 100000;
@@ -17340,8 +17359,9 @@ const MKW_PresetTools = (() => {
           if (!e || typeof e !== 'object') return;
           const comment = String(e.comment || e.name || '');
           const keys = normalizeKeyList(e.key !== undefined ? e.key : e.keys);
+          const keysSecondary = normalizeKeyList(e.keysecondary !== undefined ? e.keysecondary : e.secondary_keys);
           const content = String(e.content || '');
-          const txt = `${comment}\n${keys.join(',')}\n${content}`.toLowerCase();
+          const txt = `${comment}\n${keys.join(',')}\n${keysSecondary.join(',')}\n${content}`.toLowerCase();
           if (!kw || txt.includes(kw)) {
             const enabled = e.enabled !== undefined ? Boolean(e.enabled) : !e.disable;
             hits.push({
@@ -17349,6 +17369,7 @@ const MKW_PresetTools = (() => {
               uid: e.uid,
               comment,
               key: keys,
+              keysecondary: keysSecondary,
               enabled,
               snippet: content.slice(0, snippetCap),
             });
@@ -17383,7 +17404,7 @@ const MKW_PresetTools = (() => {
           }
           if (hits.length === 0 && typeof listWorldbookNames === 'function' && typeof loadWorldbookData === 'function') {
             const names = await listWorldbookNames();
-            for (const bn of names.slice(0, 12)) {
+            for (const bn of names) {
               try {
                 const data = await loadWorldbookData(bn);
                 for (const e of Object.values(data?.entries || {})) {
@@ -19559,7 +19580,8 @@ async function collectFullContext(cfg) {
             traitsText: formatTraitsSummary(traits),
           });
         }
-        return `[uid:${e.uid}] 标题:${e.comment || ''} | 关键词:${keys}\n${eContent}`;
+        const disabledTag = e.disable ? ' | 状态:已禁用/未生效' : '';
+        return `[uid:${e.uid}] 标题:${e.comment || ''} | 关键词:${keys}${disabledTag}\n${eContent}`;
       });
       sections.push(`<已勾选世界书 name="${item.name}" 条目数="${pickedEntries.length}">\n${entryBlocks.join('\n---\n')}\n</已勾选世界书>`);
     }
@@ -22313,7 +22335,7 @@ function getAlbumPaneHtml() {
             </select>
           </label>
           <label class="tr-chk" style="font-size:12px;">
-            <input id="tr_alb_collect_hidden" type="checkbox" /> 同时收录同楼层隐藏/轮播备选图（不含已删图）
+            <input id="tr_alb_collect_hidden" type="checkbox" checked /> 同时收录同楼层隐藏/轮播备选图（不含已删图）
           </label>
           <label class="tr-label">NSFW 模糊遮罩判别方式
             <select id="tr_alb_collect_rating" class="tr-select">
@@ -23999,6 +24021,8 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
 
   const closeCollect = () => modal.querySelector('#tr_alb_collect_mask')?.classList.remove('open');
   modal.querySelector('#tr_alb_collect_btn')?.addEventListener('click', () => {
+    const hiddenChk = modal.querySelector('#tr_alb_collect_hidden');
+    if (hiddenChk) hiddenChk.checked = true;
     updateCollectStatusHint();
     modal.querySelector('#tr_alb_collect_mask')?.classList.add('open');
   });
@@ -28056,18 +28080,20 @@ const MKW_AutoDiag = (function () {
       }
     }
 
-    // 世界书：玩家手动勾选优先全量发送；未手动勾选则自动走四层漏斗（含默认禁用的变量规则白名单）
+    // 世界书：自动漏斗始终生效（变量规则白名单/蓝灯/本轮命中），玩家手动勾选作为追加项，不替换自动规则
     const wbMap = getSelectedWbMap();
     const manualBooks = Object.keys(wbMap).filter((k) => Array.isArray(wbMap[k]) && wbMap[k].length > 0);
+    const manualKeySet = new Set();
+    const pickedTexts = [];
     if (manualBooks.length > 0) {
-      const pickedTexts = [];
       for (const bName of manualBooks) {
         const uids = new Set(wbMap[bName].map(String));
         try {
           const entries = await loadDiagWorldbookEntries(bName);
           for (const e of entries) {
             if (uids.has(String(e.uid))) {
-              pickedTexts.push(`[${bName} · ${e.comment}]\n${String(e.content || '')}`);
+              manualKeySet.add(`${bName}::${String(e.uid)}`);
+              pickedTexts.push(`[${bName} · ${e.comment}${e.disable ? ' · 已禁用/未生效' : ''}]\n${String(e.content || '')}`);
             }
           }
         } catch {}
@@ -28075,10 +28101,12 @@ const MKW_AutoDiag = (function () {
       if (pickedTexts.length > 0) {
         pushPart('wb', `=== 玩家手动勾选的世界书参考（共 ${pickedTexts.length} 条） ===\n${pickedTexts.join('\n\n')}`);
       }
-    } else if (runVar || runMsg) {
+    }
+    if (runVar || runMsg) {
       const autoPicked = await autoPickWorldbookEntries(scanTexts.join('\n'));
-      if (autoPicked.length > 0) {
-        pushPart('wb', `=== 自动精准筛选的世界书规则与本轮命中设定（共 ${autoPicked.length} 条） ===\n${autoPicked.map((x) => `[${x.layer} · ${x.book} · ${x.entry.comment}]\n${x.entry.content}`).join('\n\n')}`);
+      const autoFiltered = autoPicked.filter((x) => !manualKeySet.has(`${x.book}::${String(x.entry.uid)}`));
+      if (autoFiltered.length > 0) {
+        pushPart('wb', `=== 自动精准筛选的世界书规则与本轮命中设定（共 ${autoFiltered.length} 条） ===\n${autoFiltered.map((x) => `[${x.layer} · ${x.book} · ${x.entry.comment}${x.entry.disable ? ' · 已禁用/未生效' : ''}]\n${x.entry.content}`).join('\n\n')}`);
       }
     }
 
@@ -29954,6 +29982,9 @@ const MKW_AutoDiagUi = (function () {
   let scrollRafIds = [];
   let expandedWbBook = '';
   let wbBooksCache = null;
+  let diagWbOrderNames = null;
+  let diagWbPreloadGen = 0;
+  const diagWbPreloadInflight = new Set();
   const wbEntriesCache = new Map();
 
   function clearScrollHandles() {
@@ -29999,6 +30030,15 @@ const MKW_AutoDiagUi = (function () {
     album: '图库',
     settings: '运维',
   };
+  const AD_HANDOFF_DUTY = {
+    preset: '（预设/正则/文件）',
+    chat: '（改卡/世界书）',
+    diag: '（状态栏/变量）',
+    atlas: '（同人图鉴）',
+    taopi: '（同人图鉴）',
+    album: '（相册）',
+    settings: '（运维）',
+  };
 
   let handoffUpdatedCleanup = null;
   let disposed = false;
@@ -30030,7 +30070,8 @@ const MKW_AutoDiagUi = (function () {
     const deptName = String(handoff.toDeptLabel || handoff.deptLabel || AD_HANDOFF_DEPT_LABELS[toDept] || toDept);
     const summary = String(handoff.summary || '').trim();
     const shortSum = summary.length > 18 ? `${summary.slice(0, 18)}…` : summary;
-    const btnText = String(handoff.buttonLabel || (shortSum ? `➡️ 转交${deptName}部：${shortSum}` : `➡️ 转交${deptName}部...`));
+    const duty = String(AD_HANDOFF_DUTY[toDept] || '');
+    const btnText = String(handoff.buttonLabel || (shortSum ? `➡️ 转交${deptName}${duty}：${shortSum}` : `➡️ 转交${deptName}${duty}`));
     const fromPersonaName = String(speaker?.name || '').trim();
     return `<div class="mkw-handoff-row"><button type="button" class="mkw-btn mkw-handoff-btn" data-to-dept="${escFn(toDept)}" data-summary="${escFn(summary)}" data-from-persona="${escFn(fromPersonaName)}" title="${escFn(summary || `转交至${deptName}部`)}">${escFn(btnText)}</button></div>`;
   }
@@ -30061,7 +30102,7 @@ const MKW_AutoDiagUi = (function () {
     activeSyncAutoBtn = null;
   }
 
-  function resetWbCache() { wbBooksCache = null; wbEntriesCache.clear(); expandedWbBook = ''; }
+  function resetWbCache() { wbBooksCache = null; wbEntriesCache.clear(); expandedWbBook = ''; diagWbOrderNames = null; diagWbPreloadGen++; diagWbPreloadInflight.clear(); }
 
   let editingDiagMsgId = '';
   async function render(body, { notify, esc, SVG, formatTs, copyText, scrollBottom = true } = {}) {
@@ -30335,6 +30376,58 @@ const MKW_AutoDiagUi = (function () {
           adMemStatEl.title = txt;
         }
 
+        function matchDiagWbEntryQuery(e, q) {
+          if (!q || !e) return true;
+          if (String(e.comment || e.name || '').toLowerCase().includes(q)) return true;
+          if (Array.isArray(e.key) && e.key.some((k) => String(k || '').toLowerCase().includes(q))) return true;
+          if (Array.isArray(e.keysecondary) && e.keysecondary.some((k) => String(k || '').toLowerCase().includes(q))) return true;
+          if (String(e.content || '').toLowerCase().includes(q)) return true;
+          return false;
+        }
+
+        function ensureDiagWbOrder() {
+          if (!Array.isArray(wbBooksCache) || wbBooksCache.length === 0) {
+            diagWbOrderNames = null;
+            return;
+          }
+          if (Array.isArray(diagWbOrderNames) && diagWbOrderNames.length === wbBooksCache.length) return;
+          const selMap = MKW_AutoDiag.getSelectedWbMap ? (MKW_AutoDiag.getSelectedWbMap() || {}) : {};
+          const isSel = (name) => Array.isArray(selMap[name]) && selMap[name].length > 0;
+          const sorted = wbBooksCache.slice().sort((a, b) => {
+            if (a.isBound !== b.isBound) return a.isBound ? -1 : 1;
+            const sa = isSel(a.name);
+            const sb = isSel(b.name);
+            if (sa !== sb) return sa ? -1 : 1;
+            return a.name.localeCompare(b.name, 'zh-CN');
+          });
+          diagWbOrderNames = sorted.map((b) => b.name);
+        }
+
+        async function preloadDiagWbEntriesForSearch(rawQ) {
+          const q = String(rawQ || '').trim().toLowerCase();
+          if (q.length < 2) return;
+          const books = Array.isArray(wbBooksCache) ? wbBooksCache : [];
+          const names = books.map((b) => b.name).filter((n) => !wbEntriesCache.has(n) && !diagWbPreloadInflight.has(n));
+          if (names.length === 0) return;
+          const myGen = ++diagWbPreloadGen;
+          let idx = 0;
+          const worker = async () => {
+            while (idx < names.length && myGen === diagWbPreloadGen && !disposed) {
+              const n = names[idx++];
+              diagWbPreloadInflight.add(n);
+              try {
+                const entries = await MKW_AutoDiag.loadDiagWorldbookEntries(n);
+                if (myGen !== diagWbPreloadGen || disposed) return;
+                wbEntriesCache.set(n, entries);
+              } catch {} finally {
+                diagWbPreloadInflight.delete(n);
+              }
+              if (myGen === diagWbPreloadGen && autoWbFilter.trim()) renderCfgCard();
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(4, names.length) }, () => worker()));
+        }
+
         function renderCfgCard() {
           const cfgCard = body.querySelector('#mkw_ad_cfg_card');
           if (!cfgCard) return;
@@ -30368,6 +30461,19 @@ const MKW_AutoDiagUi = (function () {
           const wbSum = formatWbHeaderSummary();
           const books = Array.isArray(wbBooksCache) ? wbBooksCache : [];
           const q = autoWbFilter.trim().toLowerCase();
+          ensureDiagWbOrder();
+          // 搜索时自动展开第一条有缓存命中条目的书（不因勾选状态改排序）
+          if (q) {
+            const curCached = expandedWbBook ? wbEntriesCache.get(expandedWbBook) : null;
+            const curMatches = Boolean(curCached && curCached.some((e) => matchDiagWbEntryQuery(e, q)));
+            if (!curMatches) {
+              const hitBook = books.find((b) => {
+                const c = wbEntriesCache.get(b.name);
+                return Array.isArray(c) && c.some((e) => matchDiagWbEntryQuery(e, q));
+              });
+              if (hitBook) expandedWbBook = hitBook.name;
+            }
+          }
           const filteredBooks = books
             .filter((b) => {
               const selCnt = Array.isArray(wbMap[b.name]) ? wbMap[b.name].length : 0;
@@ -30375,12 +30481,14 @@ const MKW_AutoDiagUi = (function () {
               if (!q) return true;
               if (b.name.toLowerCase().includes(q)) return true;
               const cached = wbEntriesCache.get(b.name);
-              return Boolean(cached && cached.some((e) => e.comment.toLowerCase().includes(q)));
+              return Boolean(cached && cached.some((e) => matchDiagWbEntryQuery(e, q)));
             })
             .sort((a, b) => {
-              const sa = Array.isArray(wbMap[a.name]) && wbMap[a.name].length > 0 ? 1 : 0;
-              const sb = Array.isArray(wbMap[b.name]) && wbMap[b.name].length > 0 ? 1 : 0;
-              if (sa !== sb) return sb - sa;
+              if (Array.isArray(diagWbOrderNames)) {
+                const ia = diagWbOrderNames.indexOf(a.name);
+                const ib = diagWbOrderNames.indexOf(b.name);
+                if (ia !== ib) return (ia < 0 ? 99999 : ia) - (ib < 0 ? 99999 : ib);
+              }
               if (a.isBound !== b.isBound) return a.isBound ? -1 : 1;
               return a.name.localeCompare(b.name, 'zh-CN');
             });
@@ -30405,10 +30513,11 @@ const MKW_AutoDiagUi = (function () {
                   <div class="mkw-ad-wb-book">
                     <div class="mkw-ad-wb-book-head">
                       <input type="checkbox" class="mkw-ad-wb-book-chk" data-book="${esc(b.name)}" ${isBookChecked ? 'checked' : ''} />
-                      <button type="button" class="mkw-ad-wb-book-btn" data-book="${esc(b.name)}">
-                        <span>${isExp ? '▾' : '▸'} ${esc(b.name)}</span>
+                      <label class="mkw-ad-wb-book-name" style="cursor:pointer;flex:1;min-width:0;display:flex;align-items:center;gap:4px;">
+                        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(b.name)}</span>
                         <span class="mkw-muted-xs mkw-ad-wb-book-stat" data-book="${esc(b.name)}" data-bound="${b.isBound ? '1' : '0'}" data-total="${cachedEntries ? cachedEntries.length : ''}">${statLabel}</span>
-                      </button>
+                      </label>
+                      <button type="button" class="mkw-ad-wb-book-btn" data-book="${esc(b.name)}" style="flex-shrink:0;min-width:28px;">${isExp ? '▾' : '▸'}</button>
                     </div>
                     ${isExp ? `
                       <div class="mkw-ad-wb-entries">
@@ -30416,7 +30525,7 @@ const MKW_AutoDiagUi = (function () {
                           ? '<div class="mkw-muted-xs" style="padding:4px 6px;">加载条目中...</div>'
                           : cachedEntries.length === 0
                             ? '<div class="mkw-muted-xs" style="padding:4px 6px;">该世界书暂无条目</div>'
-                            : cachedEntries.filter((e) => !q || e.comment.toLowerCase().includes(q) || b.name.toLowerCase().includes(q)).slice(0, 120).map((e) => {
+                            : cachedEntries.filter((e) => !q || matchDiagWbEntryQuery(e, q)).slice(0, 120).map((e) => {
                                 const eTok = MKW_AutoDiag.estimateTokens(`${e.comment || ''} ${e.content || ''}`);
                                 return `
                                   <label class="mkw-ad-wb-entry">
@@ -30480,7 +30589,7 @@ const MKW_AutoDiagUi = (function () {
                 ${autoWbOpen ? `
                 <div class="mkw-ad-subbody">
                   <div style="display:flex;gap:5px;align-items:center;">
-                    <input type="text" id="mkw_ad_wb_q" class="mkw-input" placeholder="筛选世界书或条目..." value="${esc(autoWbFilter)}" style="flex:1;min-width:0;padding:4px 8px;font-size:11.5px;" />
+                    <input type="text" id="mkw_ad_wb_q" class="mkw-input" placeholder="筛选世界书、条目标题/关键词/正文..." value="${esc(autoWbFilter)}" style="flex:1;min-width:0;padding:4px 8px;font-size:11.5px;" />
                     <button type="button" class="mkw-btn ${autoWbOnlySelected ? 'mkw-btn-primary' : ''}" id="mkw_ad_wb_only_sel" style="padding:4px 7px;font-size:11px;flex-shrink:0;">仅看已选</button>
                     <button type="button" class="mkw-btn" id="mkw_ad_wb_clear_all" style="padding:4px 7px;font-size:11px;flex-shrink:0;">清空勾选</button>
                     <button type="button" class="mkw-btn" id="mkw_ad_wb_refresh" style="padding:4px 7px;font-size:11px;flex-shrink:0;" title="重新扫描世界书">🔄</button>
@@ -30619,7 +30728,9 @@ const MKW_AutoDiagUi = (function () {
             if (autoWbOpen && !wbBooksCache) {
               wbBooksCache = await MKW_AutoDiag.listDiagWorldbooks();
               if (disposed || myEpoch !== renderEpoch) return;
+              diagWbOrderNames = null;
               renderCfgCard();
+              if (autoWbFilter.trim().length >= 2) void preloadDiagWbEntriesForSearch(autoWbFilter);
             }
           });
           cfgCard.querySelector('#mkw_ad_wb_only_sel')?.addEventListener('click', () => {
@@ -30641,10 +30752,14 @@ const MKW_AutoDiagUi = (function () {
           cfgCard.querySelector('#mkw_ad_wb_refresh')?.addEventListener('click', async () => {
             wbBooksCache = null;
             wbEntriesCache.clear();
+            diagWbOrderNames = null;
+            diagWbPreloadGen++;
+            diagWbPreloadInflight.clear();
             renderCfgCard();
             wbBooksCache = await MKW_AutoDiag.listDiagWorldbooks();
             if (disposed || myEpoch !== renderEpoch) return;
             renderCfgCard();
+            if (autoWbFilter.trim().length >= 2) void preloadDiagWbEntriesForSearch(autoWbFilter);
           });
           (() => {
             const qInp = cfgCard.querySelector('#mkw_ad_wb_q');
@@ -30655,6 +30770,7 @@ const MKW_AutoDiagUi = (function () {
               renderCfgCard();
               const qEl = cfgCard.querySelector('#mkw_ad_wb_q');
               if (qEl) { qEl.focus(); qEl.setSelectionRange?.(qEl.value.length, qEl.value.length); }
+              if (autoWbFilter.trim().length >= 2) void preloadDiagWbEntriesForSearch(autoWbFilter);
             };
             const scheduleQ = (val) => {
               if (wbFilterTimer) clearTimeout(wbFilterTimer);
@@ -30689,9 +30805,11 @@ const MKW_AutoDiagUi = (function () {
                 if (disposed || myEpoch !== renderEpoch) return;
                 wbEntriesCache.set(bName, entries);
               }
-              MKW_AutoDiag.toggleWholeWorldbook(bName, entries.map((e) => e.uid), chk.checked);
+              const enabledUids = entries.filter((e) => !e.disable).map((e) => e.uid);
+              MKW_AutoDiag.toggleWholeWorldbook(bName, enabledUids, chk.checked);
+              const enabledUidSet = new Set(enabledUids.map(String));
               cfgCard.querySelectorAll('.mkw-ad-wb-entry-chk').forEach((eChk) => {
-                if (eChk.dataset.book === bName) eChk.checked = chk.checked;
+                if (eChk.dataset.book === bName && enabledUidSet.has(String(eChk.value))) eChk.checked = chk.checked;
               });
               syncWbCountersInPlace(bName);
               refreshDiagCtxTokenBadge();
@@ -32746,7 +32864,8 @@ const MKW_PresetAi = (function () {
     if (Array.isArray(wbItems) && wbItems.length > 0) {
       const wbBlocks = wbItems.map((w) => {
         const keys = Array.isArray(w.keys) ? w.keys.join(', ') : '';
-        return `### [世界书:${w.book} | uid:${w.uid}] ${w.name}${keys ? ` | 关键词:${keys}` : ''}\n${String(w.content || '')}`;
+        const disTag = w.enabled === false ? ' | 状态:已禁用/未生效' : '';
+        return `### [世界书:${w.book} | uid:${w.uid}] ${w.name}${keys ? ` | 关键词:${keys}` : ''}${disTag}\n${String(w.content || '')}`;
       });
       sections.push(`<勾选的世界书条目（已开放 worldbookOperations 确认式修改） 共="${wbItems.length}条">\n${wbBlocks.join('\n---\n')}\n</勾选的世界书条目>`);
     }
@@ -35543,6 +35662,15 @@ const MKW_PresetStudioTemplates = (function () {
     `;
   }
 
+  function matchPresetWbEntry(e, q) {
+    if (!q || !e) return true;
+    if (String(e.name || e.comment || '').toLowerCase().includes(q)) return true;
+    if (Array.isArray(e.keys) && e.keys.some((k) => String(k || '').toLowerCase().includes(q))) return true;
+    if (Array.isArray(e.keysecondary) && e.keysecondary.some((k) => String(k || '').toLowerCase().includes(q))) return true;
+    if (String(e.content || '').toLowerCase().includes(q)) return true;
+    return false;
+  }
+
   function renderWbDrawerHtml(state) {
     const { wbSearch, wbBooks, wbEntriesCache, wbSelectedMap, wbLoading, wbExpandedBooks, wbLoadingBooks, wbBookPageLimits } = state || {};
     const q = wbSearch.trim().toLowerCase();
@@ -35550,10 +35678,7 @@ const MKW_PresetStudioTemplates = (function () {
       if (!q) return true;
       if (b.name.toLowerCase().includes(q)) return true;
       const cached = wbEntriesCache.get(b.name);
-      if (Array.isArray(cached)) {
-        return cached.some((e) => e.name.toLowerCase().includes(q) || e.content.toLowerCase().includes(q) || e.keys.some((k) => String(k).toLowerCase().includes(q)));
-      }
-      return false;
+      return Array.isArray(cached) && cached.some((e) => matchPresetWbEntry(e, q));
     });
 
     return `
@@ -35563,7 +35688,7 @@ const MKW_PresetStudioTemplates = (function () {
           <button type="button" class="tr-btn xs sec" id="mkw_ps_close_drawer" style="height:26px;min-height:26px;padding:0 8px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">收起</button>
         </div>
         <div style="display:flex;gap:5px;align-items:center;flex-shrink:0;">
-          <input id="mkw_ps_wb_search" class="tr-input" type="text" value="${esc(wbSearch)}" placeholder="🔍 搜索世界书名或已展开条目..." style="flex:1;min-width:0;height:26px;min-height:26px;padding:0 7px;font-size:11.5px;box-sizing:border-box;" />
+          <input id="mkw_ps_wb_search" class="tr-input" type="text" value="${esc(wbSearch)}" placeholder="🔍 搜索书名/条目名/关键词/正文..." style="flex:1;min-width:0;height:26px;min-height:26px;padding:0 7px;font-size:11.5px;box-sizing:border-box;" />
           <button type="button" class="tr-btn xs sec" id="mkw_ps_wb_refresh" style="height:26px;min-height:26px;padding:0 8px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">刷新</button>
           <button type="button" class="tr-btn xs sec" id="mkw_ps_wb_clear" style="height:26px;min-height:26px;padding:0 8px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">清空(${wbSelectedMap.size})</button>
         </div>
@@ -35579,21 +35704,22 @@ const MKW_PresetStudioTemplates = (function () {
                   let selInBook = 0;
                   wbSelectedMap.forEach((v) => { if (v.book === b.name) selInBook++; });
                   const totalInBook = Array.isArray(cached) ? cached.length : 0;
-                  const allChecked = totalInBook > 0 ? selInBook >= totalInBook : (selInBook > 0);
-                  const someChecked = totalInBook > 0 && selInBook > 0 && selInBook < totalInBook;
-                  const bookMatchesName = !q || b.name.toLowerCase().includes(q);
+                  const selectableInBook = Array.isArray(cached) ? cached.filter((e) => e.enabled).length : 0;
+                  const allChecked = selectableInBook > 0 ? selInBook >= selectableInBook : (selInBook > 0);
+                  const someChecked = selectableInBook > 0 && selInBook > 0 && selInBook < selectableInBook;
                   const visibleEntries = Array.isArray(cached)
-                    ? cached.filter((e) => bookMatchesName || e.name.toLowerCase().includes(q) || e.content.toLowerCase().includes(q) || e.keys.some((k) => String(k).toLowerCase().includes(q)))
+                    ? cached.filter((e) => matchPresetWbEntry(e, q))
                     : [];
                   const wbLim = wbBookPageLimits.get(b.name) || 150;
                   return `
                     <div style="border:1px solid var(--tr-bd);border-radius:8px;background:var(--tr-bg);overflow:hidden;margin-bottom:4px;">
-                      <div style="display:flex;align-items:center;gap:5px;padding:5px 7px;background:var(--tr-card);">
-                        <input type="checkbox" class="mkw-ps-wb-book-chk" data-book="${esc(b.name)}" data-indeterminate="${someChecked ? '1' : '0'}" ${allChecked ? 'checked' : ''} style="margin:0;flex-shrink:0;" />
-                        <button type="button" class="mkw-ps-wb-book-toggle" data-book="${esc(b.name)}" style="flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:5px;border:none;background:transparent;color:var(--tr-tx);padding:0;cursor:pointer;text-align:left;font-size:11.5px;font-weight:700;">
-                          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${isExp ? '▼' : '▶'} ${b.isBound ? '<span style="color:var(--tr-accent,#285446);">[当前卡]</span> ' : ''}${esc(b.name)}</span>
+                      <div style="display:flex;align-items:center;gap:5px;padding:4px 7px;background:var(--tr-card);">
+                        <label class="mkw-ps-wb-book-name" style="flex:1;min-width:0;display:flex;align-items:center;gap:5px;cursor:pointer;">
+                          <input type="checkbox" class="mkw-ps-wb-book-chk" data-book="${esc(b.name)}" data-indeterminate="${someChecked ? '1' : '0'}" ${allChecked ? 'checked' : ''} style="margin:0;flex-shrink:0;" />
+                          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;font-weight:700;">${b.isBound ? '<span style="color:var(--tr-accent,#285446);">[当前卡]</span> ' : ''}${esc(b.name)}</span>
                           <span class="tr-muted" style="font-size:10.5px;font-weight:500;flex-shrink:0;">${selInBook > 0 ? `已选 ${selInBook}` : (cached ? `${cached.length}条` : '展开')}</span>
-                        </button>
+                        </label>
+                        <button type="button" class="tr-btn xs sec mkw-ps-wb-book-toggle" data-book="${esc(b.name)}" title="${isExp ? '收起条目' : '展开条目'}" style="flex-shrink:0;min-width:28px;height:24px;min-height:24px;padding:0 6px;font-size:10.5px;box-sizing:border-box;">${isExp ? '▾' : '▸'}</button>
                       </div>
                       ${isExp ? `
                         <div style="padding:4px 6px 6px 14px;display:flex;flex-direction:column;gap:3px;border-top:1px solid var(--tr-bd);">
@@ -35606,12 +35732,14 @@ const MKW_PresetStudioTemplates = (function () {
                                   const checked = wbSelectedMap.has(key);
                                   return `
                                     <div style="display:flex;align-items:center;gap:5px;padding:3px 5px;border-radius:6px;border:1px solid var(--tr-bd);background:var(--tr-card);">
-                                      <input type="checkbox" class="mkw-ps-wb-chk" data-book="${esc(b.name)}" data-uid="${esc(e.uid)}" ${checked ? 'checked' : ''} style="margin:0;flex-shrink:0;" />
-                                      <span class="tr-muted" style="font-size:10.5px;min-width:20px;flex-shrink:0;">${e.index || ''}.</span>
-                                      <div style="flex:1;min-width:0;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-                                        ${esc(e.name)}
-                                        ${!e.enabled ? '<span style="font-size:10px;padding:0 4px;border-radius:4px;background:rgba(120,120,140,0.16);color:var(--tr-muted);margin-left:3px;">已关闭</span>' : ''}
-                                      </div>
+                                      <label style="flex:1;min-width:0;display:flex;align-items:center;gap:5px;cursor:pointer;">
+                                        <input type="checkbox" class="mkw-ps-wb-chk" data-book="${esc(b.name)}" data-uid="${esc(e.uid)}" ${checked ? 'checked' : ''} style="margin:0;flex-shrink:0;" />
+                                        <span class="tr-muted" style="font-size:10.5px;min-width:20px;flex-shrink:0;">${e.index || ''}.</span>
+                                        <span style="flex:1;min-width:0;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                                          ${esc(e.name)}
+                                          ${!e.enabled ? '<span style="font-size:10px;padding:0 4px;border-radius:4px;background:rgba(120,120,140,0.16);color:var(--tr-muted);margin-left:3px;">已关闭</span>' : ''}
+                                        </span>
+                                      </label>
                                       <button type="button" class="tr-btn xs sec mkw-ps-wb-peek" data-book="${esc(b.name)}" data-uid="${esc(e.uid)}" style="padding:2px 6px;font-size:10.5px;flex-shrink:0;">查看</button>
                                     </div>
                                   `;
@@ -36028,6 +36156,11 @@ const MKW_PresetStudioUi = (function () {
     const extPresetPageLimits = new Map(); // 正在加载条目的世界书名称
     const wbEntriesCache = new Map(); // bookName -> entries[]
     let wbSearch = ''; // 单搜索框同时过滤书名与已展开条目
+    let wbSearchAutoExpanded = new Set();
+    let wbSearchAutoSuppressed = new Set();
+    let wbSearchPreloadGen = 0;
+    let wbSearchPreloadActive = false;
+    const wbSearchPreloadInflight = new Set();
     const wbSelectedMap = new Map(); // `${book}::${uid}` -> { book, uid, name, keys, content, enabled }
     let wbLoading = false;
 
@@ -36673,9 +36806,15 @@ const MKW_PresetStudioUi = (function () {
         const allNames = typeof listWorldbookNames === 'function' ? await listWorldbookNames() : [];
         const _cInfo = typeof getCurrentCharInfo === 'function' ? getCurrentCharInfo() : null;
       const bound = _cInfo?.boundBook || _cInfo?.boundWorldbook || '';
+        const selectedBooks = new Set(Array.from(wbSelectedMap.values()).map((v) => String(v.book || '')));
         const sortedOthers = (Array.isArray(allNames) ? allNames : [])
           .filter((n) => n && n !== bound)
-          .sort((a, b) => a.localeCompare(b, 'zh-CN'));
+          .sort((a, b) => {
+            const sa = selectedBooks.has(a);
+            const sb = selectedBooks.has(b);
+            if (sa !== sb) return sa ? -1 : 1;
+            return a.localeCompare(b, 'zh-CN');
+          });
         const uniq = Array.from(new Set([...(bound ? [bound] : []), ...sortedOthers].filter(Boolean)));
         wbBooks = uniq.map((n) => ({ name: n, isBound: Boolean(bound && n === bound) }));
       } catch {
@@ -36695,6 +36834,7 @@ const MKW_PresetStudioUi = (function () {
           index: idx + 1,
           name: String(e?.comment || e?.name || (Array.isArray(e?.key) && e.key[0]) || `条目 #${idx + 1}`).trim(),
           keys: Array.isArray(e?.key) ? e.key : [],
+          keysecondary: Array.isArray(e?.keysecondary) ? e.keysecondary : [],
           content: String(e?.content || ''),
           enabled: !e?.disable,
         }));
@@ -36703,6 +36843,43 @@ const MKW_PresetStudioUi = (function () {
       } catch {
         wbEntriesCache.set(bookName, []);
         return [];
+      }
+    }
+
+    function matchPresetWbEntry(e, q) {
+      if (!q || !e) return true;
+      if (String(e.name || e.comment || '').toLowerCase().includes(q)) return true;
+      if (Array.isArray(e.keys) && e.keys.some((k) => String(k || '').toLowerCase().includes(q))) return true;
+      if (Array.isArray(e.keysecondary) && e.keysecondary.some((k) => String(k || '').toLowerCase().includes(q))) return true;
+      if (String(e.content || '').toLowerCase().includes(q)) return true;
+      return false;
+    }
+
+    async function preloadPresetWbSearchEntries(rawQ) {
+      const q = String(rawQ || '').trim().toLowerCase();
+      if (q.length < 2 || wbSearchPreloadActive) return;
+      const names = wbBooks.map((b) => b.name).filter((n) => !wbEntriesCache.has(n) && !wbSearchPreloadInflight.has(n));
+      if (names.length === 0) return;
+      wbSearchPreloadActive = true;
+      const myGen = ++wbSearchPreloadGen;
+      let idx = 0;
+      const worker = async () => {
+        while (idx < names.length && myGen === wbSearchPreloadGen) {
+          const n = names[idx++];
+          wbSearchPreloadInflight.add(n);
+          try {
+            await loadWbEntriesForBook(n);
+          } catch {
+          } finally {
+            wbSearchPreloadInflight.delete(n);
+          }
+          if (myGen === wbSearchPreloadGen && wbSearch.trim()) render();
+        }
+      };
+      try {
+        await Promise.all(Array.from({ length: Math.min(4, names.length) }, () => worker()));
+      } finally {
+        if (myGen === wbSearchPreloadGen) wbSearchPreloadActive = false;
       }
     }
 
@@ -36977,6 +37154,24 @@ const MKW_PresetStudioUi = (function () {
     }
 
     function renderWbDrawerHtml() {
+      const qNow = wbSearch.trim().toLowerCase();
+      if (qNow) {
+        if (qNow.length >= 2) void preloadPresetWbSearchEntries(qNow);
+        wbBooks.forEach((b) => {
+          if (!b || !b.name) return;
+          const cached = wbEntriesCache.get(b.name);
+          if (!Array.isArray(cached)) return;
+          const hit = cached.some((e) => matchPresetWbEntry(e, qNow));
+          if (hit && !wbExpandedBooks.has(b.name) && !wbSearchAutoSuppressed.has(b.name)) {
+            wbExpandedBooks.add(b.name);
+            wbSearchAutoExpanded.add(b.name);
+            if (!wbBookPageLimits.has(b.name)) wbBookPageLimits.set(b.name, 150);
+          }
+        });
+      } else if (wbSearchAutoExpanded.size > 0) {
+        wbSearchAutoExpanded.forEach((bn) => wbExpandedBooks.delete(bn));
+        wbSearchAutoExpanded.clear();
+      }
       return MKW_PresetStudioTemplates.renderWbDrawerHtml({
         wbSearch, wbBooks, wbEntriesCache, wbSelectedMap, wbLoading,
         wbExpandedBooks, wbLoadingBooks, wbBookPageLimits,
@@ -37302,7 +37497,7 @@ const MKW_PresetStudioUi = (function () {
             const toDept = String(hObj?.toDept || '').trim();
             const handoffDeptMap = {
               chat: { label: '策划', duty: '（改卡/世界书）' },
-              diag: { label: '质检', duty: '（查病/套皮）' },
+              diag: { label: '质检', duty: '（状态栏/变量）' },
               album: { label: '图库', duty: '（配图/相册）' },
               atlas: { label: '选角', duty: '（同人图鉴）' },
             };
@@ -39715,6 +39910,11 @@ const MKW_PresetStudioUi = (function () {
       // 绑定独立只读世界书折叠书单事件（与改卡完全独立、互不干涉）
       container.querySelector('#mkw_ps_wb_refresh')?.addEventListener('click', async () => {
         wbEntriesCache.clear();
+        wbSearchPreloadGen++;
+        wbSearchPreloadActive = false;
+        wbSearchPreloadInflight.clear();
+        wbSearchAutoExpanded.clear();
+        wbSearchAutoSuppressed.clear();
         await loadWbBookList();
         for (const bn of Array.from(wbExpandedBooks)) {
           await loadWbEntriesForBook(bn);
@@ -39727,6 +39927,8 @@ const MKW_PresetStudioUi = (function () {
         let t = null;
         let comp = false;
         const apply = (val) => {
+          const nextQ = String(val || '').trim().toLowerCase();
+          if (nextQ !== wbSearch.trim().toLowerCase()) wbSearchAutoSuppressed.clear();
           wbSearch = val;
           render();
           const el = container.querySelector('#mkw_ps_wb_search');
@@ -39744,12 +39946,16 @@ const MKW_PresetStudioUi = (function () {
         btn.addEventListener('click', async () => {
           const book = btn.dataset.book;
           if (!book) return;
+          const searchQ = wbSearch.trim();
           if (wbExpandedBooks.has(book)) {
             wbExpandedBooks.delete(book);
+            if (searchQ) wbSearchAutoSuppressed.add(book);
+            wbSearchAutoExpanded.delete(book);
             render();
             return;
           }
           wbExpandedBooks.add(book);
+          wbSearchAutoSuppressed.delete(book);
           if (!wbEntriesCache.has(book)) {
             wbLoadingBooks.add(book);
             render();
@@ -39789,6 +39995,7 @@ const MKW_PresetStudioUi = (function () {
               wbLoadingBooks.delete(book);
             }
             (list || []).forEach((ent) => {
+              if (!ent.enabled) return;
               wbSelectedMap.set(`${book}::${ent.uid}`, { book, uid: ent.uid, name: ent.name, keys: ent.keys, content: ent.content, enabled: ent.enabled, tokens: estTok(ent.content) });
             });
           } else {
@@ -40826,20 +41033,95 @@ function getLiveShiftSigForTab(tab) {
 
 let scannedBookNames = [];
 let lastSyncedCharKey = null;
+let wbPickerOrder = [];
+let wbSearchAutoExpanded = new Set();
+let wbSearchAutoSuppressed = new Set();
+let wbLastSearchQ = '';
+let wbSearchPreloadGen = 0;
+let wbSearchPreloadActive = false;
+const wbSearchPreloadInflight = new Set();
 const wbEntriesCache = new Map();
 const expandedBooks = new Set();
 // 工作台世界书展开列表按需渲染（每次 150 行，滚到底部自动续载，UI 与全量渲染一致）
 const WB_ENTRY_RENDER_PAGE = 150;
 const wbEntryRenderLimits = new Map();
+function matchWbEntryQuery(e, q) {
+  if (!q || !e) return true;
+  if (String(e.comment || e.name || '').toLowerCase().includes(q)) return true;
+  if (Array.isArray(e.key) && e.key.some((k) => String(k || '').toLowerCase().includes(q))) return true;
+  if (Array.isArray(e.keysecondary) && e.keysecondary.some((k) => String(k || '').toLowerCase().includes(q))) return true;
+  if (String(e.content || '').toLowerCase().includes(q)) return true;
+  return false;
+}
 function getWbExpandedVisibleEntries(bName, cached, q) {
   if (!Array.isArray(cached)) return [];
-  if (q && !String(bName || '').toLowerCase().includes(q)) {
-    return cached.filter((e) =>
-      String(e.comment || '').toLowerCase().includes(q)
-      || (Array.isArray(e.key) && e.key.some((k) => String(k).toLowerCase().includes(q))),
-    );
+  if (!q) return cached;
+  return cached.filter((e) => matchWbEntryQuery(e, q));
+}
+function getPresetPinnedBooks() {
+  const raw = cfg?.context?.presetPinnedWorldbooks;
+  return Array.isArray(raw) ? raw.map((x) => String(x || '').trim()).filter(Boolean) : [];
+}
+function ensurePinnedBooksSelected() {
+  const pinned = getPresetPinnedBooks();
+  if (pinned.length === 0) return false;
+  const cur = cfg?.context?.worldbookSelections && typeof cfg.context.worldbookSelections === 'object' ? cfg.context.worldbookSelections : {};
+  const need = pinned.some((bn) => !cur[bn] || !cur[bn].all);
+  if (!need) return false;
+  cfg = updateConfig((draft) => {
+    if (!draft.context || typeof draft.context !== 'object') draft.context = {};
+    if (!draft.context.worldbookSelections || typeof draft.context.worldbookSelections !== 'object') draft.context.worldbookSelections = {};
+    pinned.forEach((bn) => { draft.context.worldbookSelections[bn] = { all: true, uids: [] }; });
+  }, { fieldGroup: 'context' });
+  return true;
+}
+function rebuildWbPickerOrder(boundBook = '') {
+  const sel = cfg?.context?.worldbookSelections && typeof cfg.context.worldbookSelections === 'object' ? cfg.context.worldbookSelections : {};
+  const pinnedSet = new Set(getPresetPinnedBooks());
+  const isSelected = (n) => Boolean(sel[n] && (sel[n].all || (Array.isArray(sel[n].uids) && sel[n].uids.length > 0)));
+  wbPickerOrder = scannedBookNames.slice().sort((a, b) => {
+    const pa = pinnedSet.has(a);
+    const pb = pinnedSet.has(b);
+    if (pa !== pb) return pa ? -1 : 1;
+    if ((a === boundBook) !== (b === boundBook)) return a === boundBook ? -1 : 1;
+    const sa = isSelected(a);
+    const sb = isSelected(b);
+    if (sa !== sb) return sa ? -1 : 1;
+    return a.localeCompare(b, 'zh-CN');
+  });
+}
+async function preloadWbSearchEntries(modal, rawQ) {
+  const q = String(rawQ || '').trim().toLowerCase();
+  if (q.length < 2 || wbSearchPreloadActive) return;
+  const names = scannedBookNames.filter((n) => !wbEntriesCache.has(n) && !wbSearchPreloadInflight.has(n));
+  if (names.length === 0) return;
+  wbSearchPreloadActive = true;
+  const myGen = ++wbSearchPreloadGen;
+  let idx = 0;
+  const worker = async () => {
+    while (idx < names.length && myGen === wbSearchPreloadGen) {
+      const n = names[idx++];
+      wbSearchPreloadInflight.add(n);
+      try {
+        const data = await loadWorldbookData(n);
+        const arr = sortEntriesInHostOrder(data.entries);
+        if (myGen !== wbSearchPreloadGen) return;
+        wbEntriesCache.set(n, arr);
+      } catch {
+        if (myGen !== wbSearchPreloadGen) return;
+        wbEntriesCache.set(n, []);
+      } finally {
+        wbSearchPreloadInflight.delete(n);
+      }
+      const curQ = (modal?.querySelector?.('#tr_wb_search')?.value || '').trim().toLowerCase();
+      if (myGen === wbSearchPreloadGen && curQ) renderWorldbookPicker(modal);
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(4, names.length) }, () => worker()));
+  } finally {
+    if (myGen === wbSearchPreloadGen) wbSearchPreloadActive = false;
   }
-  return cached;
 }
 function maybeLoadMoreWbEntries(modal) {
   let changed = false;
@@ -41003,6 +41285,10 @@ async function scanAllWorldbooks(modal, notify = false) {
     }
   }
 
+  // 常驻参考书（仅策划）始终并入本次勾选；排序只在扫描/打开/切卡时计算一次
+  if (ensurePinnedBooksSelected()) needPickerRender = true;
+  rebuildWbPickerOrder(boundBook);
+
   const wbListEl = modal?.querySelector?.('#tr_wb_list');
   if (needPickerRender || !wbListEl || !wbListEl.querySelector('.tr-wb-item')) {
     renderWorldbookPicker(modal);
@@ -41162,30 +41448,43 @@ function renderWorldbookPicker(modal) {
     listEl.innerHTML = '<div class="tr-muted" style="padding:6px;">点击「🔄 扫描」列出所有世界书。</div>';
     return;
   }
+  if (!Array.isArray(wbPickerOrder) || wbPickerOrder.length === 0) rebuildWbPickerOrder(boundBook);
+
+  // 搜索态：对未缓存世界书按需后台加载；条目命中自动展开对应书；清空搜索时收起自动展开的书
+  if (q !== wbLastSearchQ) {
+    wbLastSearchQ = q;
+    wbSearchAutoSuppressed.clear();
+  }
+  if (q) {
+    if (q.length >= 2) void preloadWbSearchEntries(modal, q);
+    scannedBookNames.forEach((bName) => {
+      const cached = wbEntriesCache.get(bName);
+      if (!Array.isArray(cached)) return;
+      const hit = cached.some((e) => matchWbEntryQuery(e, q));
+      if (hit && !expandedBooks.has(bName) && !wbSearchAutoSuppressed.has(bName)) {
+        expandedBooks.add(bName);
+        wbSearchAutoExpanded.add(bName);
+        if (!wbEntryRenderLimits.has(bName)) wbEntryRenderLimits.set(bName, WB_ENTRY_RENDER_PAGE);
+      }
+    });
+  } else if (wbSearchAutoExpanded.size > 0) {
+    wbSearchAutoExpanded.forEach((bn) => expandedBooks.delete(bn));
+    wbSearchAutoExpanded.clear();
+  }
 
   const matchedBooks = scannedBookNames.filter((bName) => {
     if (!q) return true;
     if (bName.toLowerCase().includes(q)) return true;
     const entries = wbEntriesCache.get(bName);
-    if (entries) {
-      return entries.some((e) =>
-        String(e.comment || '').toLowerCase().includes(q)
-        || (Array.isArray(e.key) && e.key.some((k) => String(k).toLowerCase().includes(q))),
-      );
-    }
-    return false;
+    return Array.isArray(entries) && entries.some((e) => matchWbEntryQuery(e, q));
   });
 
-  // 排序优先级：当前绑定书置顶 -> 已勾选的世界书置顶 -> 其余按名称排序
-  const isBookSelected = (name) => {
-    const s = selMap[name];
-    return Boolean(s && (s.all || (Array.isArray(s.uids) && s.uids.length > 0)));
-  };
+  // 本次打开顺序固定（打开/扫描时已算好）：常驻 -> 绑定书 -> 上次勾选 -> 名称；勾选变化不再动态重排
+  const orderIndex = new Map(wbPickerOrder.map((n, i) => [n, i]));
   matchedBooks.sort((a, b) => {
-    if ((a === boundBook) !== (b === boundBook)) return a === boundBook ? -1 : 1;
-    const aSel = isBookSelected(a);
-    const bSel = isBookSelected(b);
-    if (aSel !== bSel) return aSel ? -1 : 1;
+    const ia = orderIndex.has(a) ? orderIndex.get(a) : 99999;
+    const ib = orderIndex.has(b) ? orderIndex.get(b) : 99999;
+    if (ia !== ib) return ia - ib;
     return a.localeCompare(b, 'zh-CN');
   });
 
@@ -41200,6 +41499,7 @@ function renderWorldbookPicker(modal) {
     const isExp = expandedBooks.has(bName);
     const cached = wbEntriesCache.get(bName);
     const badge = computeWorldbookBadgeText(bName, s, cached);
+    const isPinned = getPresetPinnedBooks().includes(bName);
 
     let entriesHtml = '';
     if (isExp) {
@@ -41255,6 +41555,7 @@ function renderWorldbookPicker(modal) {
           </label>
           <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
             <span class="tr-pill tr-wb-badge ${isChecked ? 'ok' : ''}" style="${badge ? '' : 'display:none;'}">${esc(badge)}</span>
+            <button type="button" class="tr-btn xs sec tr-wb-pin-btn" data-book="${esc(bName)}" title="${isPinned ? '取消常驻参考书' : '设为常驻参考书（任意卡都自动勾选）'}" style="padding:1px 5px;font-size:11px;min-width:26px;">${isPinned ? '📌' : '📍'}</button>
             <button type="button" class="tr-btn xs sec tr-wb-exp-btn" data-book="${esc(bName)}">${isExp ? '收起▴' : '展开▾'}</button>
           </div>
         </div>
@@ -41279,13 +41580,16 @@ function renderWorldbookPicker(modal) {
   listEl.querySelectorAll('.tr-wb-exp-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const bName = btn.getAttribute('data-book');
+      const searchQ = (modal.querySelector('#tr_wb_search')?.value || '').trim();
       if (expandedBooks.has(bName)) {
         expandedBooks.delete(bName);
+        if (searchQ) wbSearchAutoSuppressed.add(bName);
         wbEntryRenderLimits.delete(bName);
         renderWorldbookPicker(modal);
         return;
       }
       expandedBooks.add(bName);
+      wbSearchAutoSuppressed.delete(bName);
       wbEntryRenderLimits.set(bName, WB_ENTRY_RENDER_PAGE);
       renderWorldbookPicker(modal);
       if (!wbEntriesCache.has(bName)) {
@@ -41351,9 +41655,23 @@ function renderWorldbookPicker(modal) {
   listEl.querySelectorAll('.tr-wb-all-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const bName = btn.getAttribute('data-book');
+      const qNow = (modal.querySelector('#tr_wb_search')?.value || '').trim().toLowerCase();
+      const cached = wbEntriesCache.get(bName) || [];
       cfg = updateConfig((draft) => {
         const sel = ensureWbSelectionsObj(draft);
-        sel[bName] = { all: true, uids: [] };
+        if (qNow) {
+          const visibleUids = getWbExpandedVisibleEntries(bName, cached, qNow).map((e) => Number(e.uid));
+          const cur = sel[bName];
+          const uidSet = cur && cur.all
+            ? new Set(cached.filter((x) => !x.disable).map((x) => Number(x.uid)))
+            : new Set((cur && Array.isArray(cur.uids) ? cur.uids : []).map(Number));
+          visibleUids.forEach((u) => uidSet.add(u));
+          const enabledUids = cached.filter((x) => !x.disable).map((x) => Number(x.uid));
+          const isExactAllEnabled = enabledUids.length > 0 && uidSet.size === enabledUids.length && enabledUids.every((u) => uidSet.has(u));
+          sel[bName] = isExactAllEnabled ? { all: true, uids: [] } : { all: false, uids: Array.from(uidSet).sort((a, b) => a - b) };
+        } else {
+          sel[bName] = { all: true, uids: [] };
+        }
       }, { fieldGroup: 'context' });
       syncWorldbookItemDom(modal, bName, true);
       updateWbBudgetBadge(modal);
@@ -41362,11 +41680,48 @@ function renderWorldbookPicker(modal) {
   listEl.querySelectorAll('.tr-wb-none-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const bName = btn.getAttribute('data-book');
+      const qNow = (modal.querySelector('#tr_wb_search')?.value || '').trim().toLowerCase();
+      const cached = wbEntriesCache.get(bName) || [];
       cfg = updateConfig((draft) => {
         const sel = ensureWbSelectionsObj(draft);
-        delete sel[bName];
+        if (qNow) {
+          const visibleUids = new Set(getWbExpandedVisibleEntries(bName, cached, qNow).map((e) => Number(e.uid)));
+          const cur = sel[bName];
+          const uidSet = cur && cur.all
+            ? new Set(cached.filter((x) => !x.disable).map((x) => Number(x.uid)))
+            : new Set((cur && Array.isArray(cur.uids) ? cur.uids : []).map(Number));
+          visibleUids.forEach((u) => uidSet.delete(u));
+          if (uidSet.size === 0) delete sel[bName];
+          else sel[bName] = { all: false, uids: Array.from(uidSet).sort((a, b) => a - b) };
+        } else {
+          delete sel[bName];
+        }
       }, { fieldGroup: 'context' });
       syncWorldbookItemDom(modal, bName, true);
+      updateWbBudgetBadge(modal);
+    });
+  });
+  listEl.querySelectorAll('.tr-wb-pin-btn').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const bName = btn.getAttribute('data-book');
+      let nowPinned = false;
+      cfg = updateConfig((draft) => {
+        if (!draft.context || typeof draft.context !== 'object') draft.context = {};
+        const cur = Array.isArray(draft.context.presetPinnedWorldbooks) ? draft.context.presetPinnedWorldbooks.slice() : [];
+        const idx = cur.indexOf(bName);
+        if (idx >= 0) cur.splice(idx, 1);
+        else { cur.push(bName); nowPinned = true; }
+        draft.context.presetPinnedWorldbooks = cur;
+        if (nowPinned) {
+          if (!draft.context.worldbookSelections || typeof draft.context.worldbookSelections !== 'object') draft.context.worldbookSelections = {};
+          draft.context.worldbookSelections[bName] = { all: true, uids: [] };
+        }
+      }, { fieldGroup: 'context' });
+      ensurePinnedBooksSelected();
+      rebuildWbPickerOrder(boundBook);
+      renderWorldbookPicker(modal);
       updateWbBudgetBadge(modal);
     });
   });
@@ -41523,6 +41878,15 @@ const WB_HANDOFF_DEPT_LABELS = {
   album: '图库',
   settings: '运维',
 };
+const WB_HANDOFF_DUTY = {
+  preset: '（预设/正则/文件）',
+  chat: '（改卡/世界书）',
+  diag: '（状态栏/变量）',
+  atlas: '（同人图鉴）',
+  taopi: '（同人图鉴）',
+  album: '（相册）',
+  settings: '（运维）',
+};
 
 function parseWbHandoffDirective(rawText) {
   const src = String(rawText ?? '');
@@ -41550,7 +41914,8 @@ function buildWbHandoffBtnHtml(handoff, speaker) {
   const deptName = String(handoff.toDeptLabel || handoff.deptLabel || WB_HANDOFF_DEPT_LABELS[toDept] || toDept);
   const summary = String(handoff.summary || '').trim();
   const shortSum = summary.length > 18 ? `${summary.slice(0, 18)}…` : summary;
-  const btnText = String(handoff.buttonLabel || (shortSum ? `➡️ 转交${deptName}部：${shortSum}` : `➡️ 转交${deptName}部...`));
+  const duty = String(WB_HANDOFF_DUTY[toDept] || '');
+  const btnText = String(handoff.buttonLabel || (shortSum ? `➡️ 转交${deptName}${duty}：${shortSum}` : `➡️ 转交${deptName}${duty}`));
   const fromPersonaName = String(speaker?.name || '').trim();
   return `<div class="mkw-handoff-row"><button type="button" class="tr-btn xs sec mkw-handoff-btn" data-to-dept="${esc(toDept)}" data-summary="${esc(summary)}" data-from-persona="${esc(fromPersonaName)}" title="${esc(summary || `转交至${deptName}部`)}">${esc(btnText)}</button></div>`;
 }
@@ -45015,13 +45380,13 @@ function ensureModalMounted() {
           <details id="tr_wb_card" class="tr-mini-fold">
             <summary id="tr_wb_summary">📚 世界书勾选与新建</summary>
             <div class="tr-mini-fold-body">
-              <div class="tr-row" style="gap:5px;flex-wrap:nowrap;">
-                <input id="tr_wb_search" class="tr-input" type="text" placeholder="🔍 搜索世界书或已展开条目..." style="flex:1;min-width:0;padding:4px 7px;font-size:11.5px;" />
-                <button id="tr_wb_scan_btn" class="tr-btn xs" type="button" style="padding:3px 7px;font-size:11px;">🔄 扫描</button>
+              <div class="tr-row" style="gap:4px;flex-wrap:nowrap;">
+                <input id="tr_wb_search" class="tr-input" type="text" placeholder="🔍 搜索书名/条目名/关键词/正文..." style="flex:1;min-width:0;height:26px;min-height:26px;padding:0 6px;font-size:11px;box-sizing:border-box;" />
+                <button id="tr_wb_scan_btn" class="tr-btn xs" type="button" style="height:26px;min-height:26px;padding:0 6px;font-size:10.5px;box-sizing:border-box;">🔄 扫描</button>
               </div>
-              <div class="tr-row" style="gap:5px;flex-wrap:nowrap;">
-                <input id="tr_target_book" class="tr-input" type="text" placeholder="输入新世界书名称..." style="flex:1;min-width:0;padding:4px 7px;font-size:11.5px;" />
-                <button id="tr_ensure_book_btn" class="tr-btn xs ok" type="button" style="padding:3px 7px;font-size:11px;">＋ 新建书</button>
+              <div class="tr-row" style="gap:4px;flex-wrap:nowrap;">
+                <input id="tr_target_book" class="tr-input" type="text" placeholder="输入新世界书名称..." style="flex:1;min-width:0;height:26px;min-height:26px;padding:0 6px;font-size:11px;box-sizing:border-box;" />
+                <button id="tr_ensure_book_btn" class="tr-btn xs ok" type="button" style="height:26px;min-height:26px;padding:0 6px;font-size:10.5px;box-sizing:border-box;">＋ 新建书</button>
               </div>
               <div class="tr-row" style="gap:4px;">
                 <span id="tr_wb_stat" class="tr-muted" style="font-size:11px;">尚未扫描</span>
@@ -46581,24 +46946,30 @@ function bindWorldbookAndContextEvents(modal) {
     wbSearchEl.addEventListener('input', () => { if (!wbComposing) triggerWbSearch(); });
   })();
   modal.querySelector('#tr_wb_clear_sel_btn')?.addEventListener('click', () => {
+    const pinnedNow = typeof getPresetPinnedBooks === 'function' ? getPresetPinnedBooks() : [];
     cfg = updateConfig((draft) => {
       if (!draft.context || typeof draft.context !== 'object') draft.context = {};
-      draft.context.worldbookSelections = {};
+      const nextSel = {};
+      pinnedNow.forEach((bn) => { nextSel[bn] = { all: true, uids: [] }; });
+      draft.context.worldbookSelections = nextSel;
     }, { fieldGroup: 'context' });
     renderWorldbookPicker(modal);
     updateWbBudgetBadge(modal);
-    showToast('已清空所有世界书勾选');
+    showToast(pinnedNow.length > 0 ? '已清空普通勾选（常驻参考书保留）' : '已清空所有世界书勾选');
   });
   modal.querySelector('#tr_wb_sel_bound_btn')?.addEventListener('click', () => {
     const { boundBook } = getCurrentCharInfo();
+    const pinnedNow = typeof getPresetPinnedBooks === 'function' ? getPresetPinnedBooks() : [];
     cfg = updateConfig((draft) => {
       if (!draft.context || typeof draft.context !== 'object') draft.context = {};
-      draft.context.worldbookSelections = {};
-      if (boundBook) draft.context.worldbookSelections[boundBook] = { all: true, uids: [] };
+      const nextSel = {};
+      pinnedNow.forEach((bn) => { nextSel[bn] = { all: true, uids: [] }; });
+      if (boundBook) nextSel[boundBook] = { all: true, uids: [] };
+      draft.context.worldbookSelections = nextSel;
     }, { fieldGroup: 'context' });
     renderWorldbookPicker(modal);
     updateWbBudgetBadge(modal);
-    showToast(boundBook ? `已仅勾选《${boundBook}》（全部条目）` : '当前角色卡未绑定世界书');
+    showToast(boundBook ? `已仅勾选《${boundBook}》（全部条目）${pinnedNow.length ? '，常驻参考书保留' : ''}` : '当前角色卡未绑定世界书');
   });
 
   // 角色卡改造：立即手动封存 / 更新封存当前角色卡原始元文件

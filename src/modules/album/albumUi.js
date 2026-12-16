@@ -147,7 +147,7 @@ function getAlbumPaneHtml() {
             </select>
           </label>
           <label class="tr-chk" style="font-size:12px;">
-            <input id="tr_alb_collect_hidden" type="checkbox" /> 同时收录同楼层隐藏/轮播备选图（不含已删图）
+            <input id="tr_alb_collect_hidden" type="checkbox" checked /> 同时收录同楼层隐藏/轮播备选图（不含已删图）
           </label>
           <label class="tr-label">NSFW 模糊遮罩判别方式
             <select id="tr_alb_collect_rating" class="tr-select">
@@ -1833,6 +1833,8 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
 
   const closeCollect = () => modal.querySelector('#tr_alb_collect_mask')?.classList.remove('open');
   modal.querySelector('#tr_alb_collect_btn')?.addEventListener('click', () => {
+    const hiddenChk = modal.querySelector('#tr_alb_collect_hidden');
+    if (hiddenChk) hiddenChk.checked = true;
     updateCollectStatusHint();
     modal.querySelector('#tr_alb_collect_mask')?.classList.add('open');
   });

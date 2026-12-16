@@ -431,6 +431,15 @@ const MKW_PresetStudioTemplates = (function () {
     `;
   }
 
+  function matchPresetWbEntry(e, q) {
+    if (!q || !e) return true;
+    if (String(e.name || e.comment || '').toLowerCase().includes(q)) return true;
+    if (Array.isArray(e.keys) && e.keys.some((k) => String(k || '').toLowerCase().includes(q))) return true;
+    if (Array.isArray(e.keysecondary) && e.keysecondary.some((k) => String(k || '').toLowerCase().includes(q))) return true;
+    if (String(e.content || '').toLowerCase().includes(q)) return true;
+    return false;
+  }
+
   function renderWbDrawerHtml(state) {
     const { wbSearch, wbBooks, wbEntriesCache, wbSelectedMap, wbLoading, wbExpandedBooks, wbLoadingBooks, wbBookPageLimits } = state || {};
     const q = wbSearch.trim().toLowerCase();
@@ -438,10 +447,7 @@ const MKW_PresetStudioTemplates = (function () {
       if (!q) return true;
       if (b.name.toLowerCase().includes(q)) return true;
       const cached = wbEntriesCache.get(b.name);
-      if (Array.isArray(cached)) {
-        return cached.some((e) => e.name.toLowerCase().includes(q) || e.content.toLowerCase().includes(q) || e.keys.some((k) => String(k).toLowerCase().includes(q)));
-      }
-      return false;
+      return Array.isArray(cached) && cached.some((e) => matchPresetWbEntry(e, q));
     });
 
     return `
@@ -451,7 +457,7 @@ const MKW_PresetStudioTemplates = (function () {
           <button type="button" class="tr-btn xs sec" id="mkw_ps_close_drawer" style="height:26px;min-height:26px;padding:0 8px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">收起</button>
         </div>
         <div style="display:flex;gap:5px;align-items:center;flex-shrink:0;">
-          <input id="mkw_ps_wb_search" class="tr-input" type="text" value="${esc(wbSearch)}" placeholder="🔍 搜索世界书名或已展开条目..." style="flex:1;min-width:0;height:26px;min-height:26px;padding:0 7px;font-size:11.5px;box-sizing:border-box;" />
+          <input id="mkw_ps_wb_search" class="tr-input" type="text" value="${esc(wbSearch)}" placeholder="🔍 搜索书名/条目名/关键词/正文..." style="flex:1;min-width:0;height:26px;min-height:26px;padding:0 7px;font-size:11.5px;box-sizing:border-box;" />
           <button type="button" class="tr-btn xs sec" id="mkw_ps_wb_refresh" style="height:26px;min-height:26px;padding:0 8px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">刷新</button>
           <button type="button" class="tr-btn xs sec" id="mkw_ps_wb_clear" style="height:26px;min-height:26px;padding:0 8px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">清空(${wbSelectedMap.size})</button>
         </div>
@@ -467,21 +473,22 @@ const MKW_PresetStudioTemplates = (function () {
                   let selInBook = 0;
                   wbSelectedMap.forEach((v) => { if (v.book === b.name) selInBook++; });
                   const totalInBook = Array.isArray(cached) ? cached.length : 0;
-                  const allChecked = totalInBook > 0 ? selInBook >= totalInBook : (selInBook > 0);
-                  const someChecked = totalInBook > 0 && selInBook > 0 && selInBook < totalInBook;
-                  const bookMatchesName = !q || b.name.toLowerCase().includes(q);
+                  const selectableInBook = Array.isArray(cached) ? cached.filter((e) => e.enabled).length : 0;
+                  const allChecked = selectableInBook > 0 ? selInBook >= selectableInBook : (selInBook > 0);
+                  const someChecked = selectableInBook > 0 && selInBook > 0 && selInBook < selectableInBook;
                   const visibleEntries = Array.isArray(cached)
-                    ? cached.filter((e) => bookMatchesName || e.name.toLowerCase().includes(q) || e.content.toLowerCase().includes(q) || e.keys.some((k) => String(k).toLowerCase().includes(q)))
+                    ? cached.filter((e) => matchPresetWbEntry(e, q))
                     : [];
                   const wbLim = wbBookPageLimits.get(b.name) || 150;
                   return `
                     <div style="border:1px solid var(--tr-bd);border-radius:8px;background:var(--tr-bg);overflow:hidden;margin-bottom:4px;">
-                      <div style="display:flex;align-items:center;gap:5px;padding:5px 7px;background:var(--tr-card);">
-                        <input type="checkbox" class="mkw-ps-wb-book-chk" data-book="${esc(b.name)}" data-indeterminate="${someChecked ? '1' : '0'}" ${allChecked ? 'checked' : ''} style="margin:0;flex-shrink:0;" />
-                        <button type="button" class="mkw-ps-wb-book-toggle" data-book="${esc(b.name)}" style="flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:5px;border:none;background:transparent;color:var(--tr-tx);padding:0;cursor:pointer;text-align:left;font-size:11.5px;font-weight:700;">
-                          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${isExp ? '▼' : '▶'} ${b.isBound ? '<span style="color:var(--tr-accent,#285446);">[当前卡]</span> ' : ''}${esc(b.name)}</span>
+                      <div style="display:flex;align-items:center;gap:5px;padding:4px 7px;background:var(--tr-card);">
+                        <label class="mkw-ps-wb-book-name" style="flex:1;min-width:0;display:flex;align-items:center;gap:5px;cursor:pointer;">
+                          <input type="checkbox" class="mkw-ps-wb-book-chk" data-book="${esc(b.name)}" data-indeterminate="${someChecked ? '1' : '0'}" ${allChecked ? 'checked' : ''} style="margin:0;flex-shrink:0;" />
+                          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;font-weight:700;">${b.isBound ? '<span style="color:var(--tr-accent,#285446);">[当前卡]</span> ' : ''}${esc(b.name)}</span>
                           <span class="tr-muted" style="font-size:10.5px;font-weight:500;flex-shrink:0;">${selInBook > 0 ? `已选 ${selInBook}` : (cached ? `${cached.length}条` : '展开')}</span>
-                        </button>
+                        </label>
+                        <button type="button" class="tr-btn xs sec mkw-ps-wb-book-toggle" data-book="${esc(b.name)}" title="${isExp ? '收起条目' : '展开条目'}" style="flex-shrink:0;min-width:28px;height:24px;min-height:24px;padding:0 6px;font-size:10.5px;box-sizing:border-box;">${isExp ? '▾' : '▸'}</button>
                       </div>
                       ${isExp ? `
                         <div style="padding:4px 6px 6px 14px;display:flex;flex-direction:column;gap:3px;border-top:1px solid var(--tr-bd);">
@@ -494,12 +501,14 @@ const MKW_PresetStudioTemplates = (function () {
                                   const checked = wbSelectedMap.has(key);
                                   return `
                                     <div style="display:flex;align-items:center;gap:5px;padding:3px 5px;border-radius:6px;border:1px solid var(--tr-bd);background:var(--tr-card);">
-                                      <input type="checkbox" class="mkw-ps-wb-chk" data-book="${esc(b.name)}" data-uid="${esc(e.uid)}" ${checked ? 'checked' : ''} style="margin:0;flex-shrink:0;" />
-                                      <span class="tr-muted" style="font-size:10.5px;min-width:20px;flex-shrink:0;">${e.index || ''}.</span>
-                                      <div style="flex:1;min-width:0;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-                                        ${esc(e.name)}
-                                        ${!e.enabled ? '<span style="font-size:10px;padding:0 4px;border-radius:4px;background:rgba(120,120,140,0.16);color:var(--tr-muted);margin-left:3px;">已关闭</span>' : ''}
-                                      </div>
+                                      <label style="flex:1;min-width:0;display:flex;align-items:center;gap:5px;cursor:pointer;">
+                                        <input type="checkbox" class="mkw-ps-wb-chk" data-book="${esc(b.name)}" data-uid="${esc(e.uid)}" ${checked ? 'checked' : ''} style="margin:0;flex-shrink:0;" />
+                                        <span class="tr-muted" style="font-size:10.5px;min-width:20px;flex-shrink:0;">${e.index || ''}.</span>
+                                        <span style="flex:1;min-width:0;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                                          ${esc(e.name)}
+                                          ${!e.enabled ? '<span style="font-size:10px;padding:0 4px;border-radius:4px;background:rgba(120,120,140,0.16);color:var(--tr-muted);margin-left:3px;">已关闭</span>' : ''}
+                                        </span>
+                                      </label>
                                       <button type="button" class="tr-btn xs sec mkw-ps-wb-peek" data-book="${esc(b.name)}" data-uid="${esc(e.uid)}" style="padding:2px 6px;font-size:10.5px;flex-shrink:0;">查看</button>
                                     </div>
                                   `;

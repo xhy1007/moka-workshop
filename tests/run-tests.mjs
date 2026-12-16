@@ -812,8 +812,8 @@ assert.ok(probeApi, '探针应成功挂载');
 
     assert.equal(wbListEl.scrollTop, 180, '勾选世界书后列表 scrollTop 必须保持不变，绝不能跳回顶部');
     assert.equal(cfgBodyEl.scrollTop, 120, '勾选世界书后设置面板 scrollTop 必须保持不变');
-    assert.ok(diagMount.querySelector('#mkw_ad_wb_title')?.textContent.includes('4 条') && diagMount.querySelector('#mkw_ad_wb_title')?.textContent.includes('token'), '勾选后标题必须原地同步更新条数与 token 估算');
-    assert.equal(probeApi.MKW_AutoDiag.countSelectedWbEntries(), 4);
+    assert.ok(diagMount.querySelector('#mkw_ad_wb_title')?.textContent.includes('3 条') && diagMount.querySelector('#mkw_ad_wb_title')?.textContent.includes('token'), '勾选后标题必须原地同步更新条数与 token 估算');
+    assert.equal(probeApi.MKW_AutoDiag.countSelectedWbEntries(), 3, '整本勾选默认只收启用条目（禁用条目需手动精确勾选）');
 
     diagMount.querySelector('#mkw_ad_wb_clear_all')?.click();
     assert.equal(probeApi.MKW_AutoDiag.countSelectedWbEntries(), 0, '清空勾选后计数必须归零');
@@ -2769,7 +2769,7 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(!JSON.stringify(created22).includes('套皮角色库_开始标签'), 'L22: 普通新建世界书绝不能包含套皮蓝灯开始/结束标签');
       sandbox.TavernHelper = prevTh22;
 
-      assert.ok(wbUiSrc.includes('const aSel = isBookSelected(a);') && wbUiSrc.includes('if (aSel !== bSel) return aSel ? -1 : 1;'), 'L22: 改卡世界书列表必须将已勾选的世界书置顶显示');
+      assert.ok(wbUiSrc.includes('function rebuildWbPickerOrder') && wbUiSrc.includes('const sa = isSelected(a);') && wbUiSrc.includes('const sb = isSelected(b);'), 'L22: 改卡世界书列表打开/扫描时应将上次勾选的世界书置顶（本次勾选过程中不得动态重排）');
 
       // L23 实测：打开或切换至三大对话框（改卡 / 预设 / 诊断）时聊天记录保持在最近底部，绝不跳回第一轮
       const psUiSrc23 = readPresetUiSource(ROOT);
@@ -4845,6 +4845,36 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   const wbSysMiss = (wbTurnWithMiss.messages.find((m) => m.role === 'system') || {}).content || '';
   assert.ok(wbSysMiss.includes('上轮工作交接提醒') && wbSysMiss.includes('未命中'), 'QA6-2: 上轮文件补丁未命中时策划闲聊应附带交接提醒');
   assert.ok(wbSysMiss.includes('[MKW_ESCALATE_WORK]'), 'QA6-2: 交接提醒必须要求输出升级标记');
+}
+
+// QA 第七批：三部门世界书搜索/排序/触摸勾选/常驻参考书/质检规则追加/交接单优化
+{
+  const fsSrc = fs.readFileSync.bind(fs);
+  const srcWbUi = fsSrc(path.join(ROOT, 'src/modules/workbench/workbenchWorldbookUi.js'), 'utf8');
+  const srcPsUi = fsSrc(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+  const srcPsTpl = fsSrc(path.join(ROOT, 'src/modules/preset_studio/presetStudioTemplates.js'), 'utf8');
+  const srcAdUi = fsSrc(path.join(ROOT, 'src/modules/diag_assistant/autoDiagUi.js'), 'utf8');
+  const srcAd = fsSrc(path.join(ROOT, 'src/modules/diag_assistant/autoDiag.js'), 'utf8');
+  const srcAlbum = fsSrc(path.join(ROOT, 'src/modules/album/albumUi.js'), 'utf8');
+  const srcPersonas = fsSrc(path.join(ROOT, 'src/core/personas.js'), 'utf8');
+
+  assert.ok(srcAlbum.includes('id="tr_alb_collect_hidden" type="checkbox" checked'), 'QA7-1: 同时收录隐藏/轮播备选图必须默认勾选');
+  assert.ok(srcAlbum.includes('hiddenChk.checked = true'), 'QA7-1: 每次打开采集弹窗默认恢复勾选');
+  assert.ok(srcWbUi.includes('function matchWbEntryQuery') && srcWbUi.includes('keysecondary') && srcWbUi.includes('e.content'), 'QA7-2: 策划世界书搜索必须匹配标题/主次关键词/正文');
+  assert.ok(srcWbUi.includes('function preloadWbSearchEntries') && srcWbUi.includes('wbPickerOrder'), 'QA7-2: 策划搜索必须支持按需加载与打开时稳定排序');
+  assert.ok(srcWbUi.includes('presetPinnedWorldbooks') && srcWbUi.includes('tr-wb-pin-btn'), 'QA7-2: 常驻参考书只应出现在策划页');
+  assert.ok(srcPsTpl.includes('mkw-ps-wb-book-name') && srcPsTpl.includes('mkw-ps-wb-book-toggle'), 'QA7-3: 统筹书名必须可点勾选，展开用独立按钮');
+  assert.ok(srcPsTpl.includes('matchPresetWbEntry') && srcPsTpl.includes('keysecondary') && srcPsTpl.includes('e.content'), 'QA7-3: 统筹世界书搜索必须统一匹配字段');
+  assert.ok(srcPsUi.includes('preloadPresetWbSearchEntries') && srcPsUi.includes('wbSearchAutoExpanded'), 'QA7-3: 统筹搜索必须支持按需加载与命中自动展开');
+  assert.ok(srcAdUi.includes('mkw-ad-wb-book-name') && srcAdUi.includes('matchDiagWbEntryQuery') && srcAdUi.includes('keysecondary'), 'QA7-4: 质检书名可点勾选且搜索统一字段');
+  assert.ok(srcAd.includes('manualKeySet.has') && !srcAd.includes('} else if (runVar || runMsg) {\n      const autoPicked'), 'QA7-5: 质检手动勾选必须追加而非替换自动规则');
+  assert.ok(srcAd.includes('已禁用/未生效'), 'QA7-5: 质检上下文必须标注已禁用条目');
+  assert.ok(srcPersonas.includes('第一轮优先建议“转交策划”') && srcPersonas.includes('主要移交策划'), 'QA7-6: 交接指引必须体现角色优先策划、质检移交策划');
+  const guidePreset = probeApi.MKW_Personas.buildHandoffGuideBlock('preset');
+  const guideDiag = probeApi.MKW_Personas.buildHandoffGuideBlock('diag');
+  assert.ok(guidePreset.includes('转交策划') && guidePreset.includes('不再重复'), 'QA7-6: 统筹第一轮引导策划且不重复催促');
+  assert.ok(guideDiag.includes('策划') && guideDiag.includes('状态栏/变量'), 'QA7-6: 质检角色类移交策划、状态栏变量自行处理');
+  assert.ok(guidePreset.includes('[[HANDOFF:dept=') && guideDiag.includes('[[HANDOFF:dept='), 'QA7-6: 交接标记协议必须保留');
 }
 
 console.log('电脑端沙盒全量自检通过: 30个模块 + 6栏2字导航(统筹→策划→质检→选角→图库→运维) + 全员幕后群像 + 独立预设工作台(AI/手工) + 菜单挂载 + 销毁清理全部正常!');

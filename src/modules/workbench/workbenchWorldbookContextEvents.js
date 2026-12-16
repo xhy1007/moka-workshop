@@ -39,24 +39,30 @@ function bindWorldbookAndContextEvents(modal) {
     wbSearchEl.addEventListener('input', () => { if (!wbComposing) triggerWbSearch(); });
   })();
   modal.querySelector('#tr_wb_clear_sel_btn')?.addEventListener('click', () => {
+    const pinnedNow = typeof getPresetPinnedBooks === 'function' ? getPresetPinnedBooks() : [];
     cfg = updateConfig((draft) => {
       if (!draft.context || typeof draft.context !== 'object') draft.context = {};
-      draft.context.worldbookSelections = {};
+      const nextSel = {};
+      pinnedNow.forEach((bn) => { nextSel[bn] = { all: true, uids: [] }; });
+      draft.context.worldbookSelections = nextSel;
     }, { fieldGroup: 'context' });
     renderWorldbookPicker(modal);
     updateWbBudgetBadge(modal);
-    showToast('已清空所有世界书勾选');
+    showToast(pinnedNow.length > 0 ? '已清空普通勾选（常驻参考书保留）' : '已清空所有世界书勾选');
   });
   modal.querySelector('#tr_wb_sel_bound_btn')?.addEventListener('click', () => {
     const { boundBook } = getCurrentCharInfo();
+    const pinnedNow = typeof getPresetPinnedBooks === 'function' ? getPresetPinnedBooks() : [];
     cfg = updateConfig((draft) => {
       if (!draft.context || typeof draft.context !== 'object') draft.context = {};
-      draft.context.worldbookSelections = {};
-      if (boundBook) draft.context.worldbookSelections[boundBook] = { all: true, uids: [] };
+      const nextSel = {};
+      pinnedNow.forEach((bn) => { nextSel[bn] = { all: true, uids: [] }; });
+      if (boundBook) nextSel[boundBook] = { all: true, uids: [] };
+      draft.context.worldbookSelections = nextSel;
     }, { fieldGroup: 'context' });
     renderWorldbookPicker(modal);
     updateWbBudgetBadge(modal);
-    showToast(boundBook ? `已仅勾选《${boundBook}》（全部条目）` : '当前角色卡未绑定世界书');
+    showToast(boundBook ? `已仅勾选《${boundBook}》（全部条目）${pinnedNow.length ? '，常驻参考书保留' : ''}` : '当前角色卡未绑定世界书');
   });
 
   // 角色卡改造：立即手动封存 / 更新封存当前角色卡原始元文件

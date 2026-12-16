@@ -1068,8 +1068,9 @@ const MKW_PresetTools = (() => {
           if (!e || typeof e !== 'object') return;
           const comment = String(e.comment || e.name || '');
           const keys = normalizeKeyList(e.key !== undefined ? e.key : e.keys);
+          const keysSecondary = normalizeKeyList(e.keysecondary !== undefined ? e.keysecondary : e.secondary_keys);
           const content = String(e.content || '');
-          const txt = `${comment}\n${keys.join(',')}\n${content}`.toLowerCase();
+          const txt = `${comment}\n${keys.join(',')}\n${keysSecondary.join(',')}\n${content}`.toLowerCase();
           if (!kw || txt.includes(kw)) {
             const enabled = e.enabled !== undefined ? Boolean(e.enabled) : !e.disable;
             hits.push({
@@ -1077,6 +1078,7 @@ const MKW_PresetTools = (() => {
               uid: e.uid,
               comment,
               key: keys,
+              keysecondary: keysSecondary,
               enabled,
               snippet: content.slice(0, snippetCap),
             });
@@ -1111,7 +1113,7 @@ const MKW_PresetTools = (() => {
           }
           if (hits.length === 0 && typeof listWorldbookNames === 'function' && typeof loadWorldbookData === 'function') {
             const names = await listWorldbookNames();
-            for (const bn of names.slice(0, 12)) {
+            for (const bn of names) {
               try {
                 const data = await loadWorldbookData(bn);
                 for (const e of Object.values(data?.entries || {})) {

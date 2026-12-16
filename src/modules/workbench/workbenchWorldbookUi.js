@@ -3,20 +3,95 @@
 
 let scannedBookNames = [];
 let lastSyncedCharKey = null;
+let wbPickerOrder = [];
+let wbSearchAutoExpanded = new Set();
+let wbSearchAutoSuppressed = new Set();
+let wbLastSearchQ = '';
+let wbSearchPreloadGen = 0;
+let wbSearchPreloadActive = false;
+const wbSearchPreloadInflight = new Set();
 const wbEntriesCache = new Map();
 const expandedBooks = new Set();
 // 工作台世界书展开列表按需渲染（每次 150 行，滚到底部自动续载，UI 与全量渲染一致）
 const WB_ENTRY_RENDER_PAGE = 150;
 const wbEntryRenderLimits = new Map();
+function matchWbEntryQuery(e, q) {
+  if (!q || !e) return true;
+  if (String(e.comment || e.name || '').toLowerCase().includes(q)) return true;
+  if (Array.isArray(e.key) && e.key.some((k) => String(k || '').toLowerCase().includes(q))) return true;
+  if (Array.isArray(e.keysecondary) && e.keysecondary.some((k) => String(k || '').toLowerCase().includes(q))) return true;
+  if (String(e.content || '').toLowerCase().includes(q)) return true;
+  return false;
+}
 function getWbExpandedVisibleEntries(bName, cached, q) {
   if (!Array.isArray(cached)) return [];
-  if (q && !String(bName || '').toLowerCase().includes(q)) {
-    return cached.filter((e) =>
-      String(e.comment || '').toLowerCase().includes(q)
-      || (Array.isArray(e.key) && e.key.some((k) => String(k).toLowerCase().includes(q))),
-    );
+  if (!q) return cached;
+  return cached.filter((e) => matchWbEntryQuery(e, q));
+}
+function getPresetPinnedBooks() {
+  const raw = cfg?.context?.presetPinnedWorldbooks;
+  return Array.isArray(raw) ? raw.map((x) => String(x || '').trim()).filter(Boolean) : [];
+}
+function ensurePinnedBooksSelected() {
+  const pinned = getPresetPinnedBooks();
+  if (pinned.length === 0) return false;
+  const cur = cfg?.context?.worldbookSelections && typeof cfg.context.worldbookSelections === 'object' ? cfg.context.worldbookSelections : {};
+  const need = pinned.some((bn) => !cur[bn] || !cur[bn].all);
+  if (!need) return false;
+  cfg = updateConfig((draft) => {
+    if (!draft.context || typeof draft.context !== 'object') draft.context = {};
+    if (!draft.context.worldbookSelections || typeof draft.context.worldbookSelections !== 'object') draft.context.worldbookSelections = {};
+    pinned.forEach((bn) => { draft.context.worldbookSelections[bn] = { all: true, uids: [] }; });
+  }, { fieldGroup: 'context' });
+  return true;
+}
+function rebuildWbPickerOrder(boundBook = '') {
+  const sel = cfg?.context?.worldbookSelections && typeof cfg.context.worldbookSelections === 'object' ? cfg.context.worldbookSelections : {};
+  const pinnedSet = new Set(getPresetPinnedBooks());
+  const isSelected = (n) => Boolean(sel[n] && (sel[n].all || (Array.isArray(sel[n].uids) && sel[n].uids.length > 0)));
+  wbPickerOrder = scannedBookNames.slice().sort((a, b) => {
+    const pa = pinnedSet.has(a);
+    const pb = pinnedSet.has(b);
+    if (pa !== pb) return pa ? -1 : 1;
+    if ((a === boundBook) !== (b === boundBook)) return a === boundBook ? -1 : 1;
+    const sa = isSelected(a);
+    const sb = isSelected(b);
+    if (sa !== sb) return sa ? -1 : 1;
+    return a.localeCompare(b, 'zh-CN');
+  });
+}
+async function preloadWbSearchEntries(modal, rawQ) {
+  const q = String(rawQ || '').trim().toLowerCase();
+  if (q.length < 2 || wbSearchPreloadActive) return;
+  const names = scannedBookNames.filter((n) => !wbEntriesCache.has(n) && !wbSearchPreloadInflight.has(n));
+  if (names.length === 0) return;
+  wbSearchPreloadActive = true;
+  const myGen = ++wbSearchPreloadGen;
+  let idx = 0;
+  const worker = async () => {
+    while (idx < names.length && myGen === wbSearchPreloadGen) {
+      const n = names[idx++];
+      wbSearchPreloadInflight.add(n);
+      try {
+        const data = await loadWorldbookData(n);
+        const arr = sortEntriesInHostOrder(data.entries);
+        if (myGen !== wbSearchPreloadGen) return;
+        wbEntriesCache.set(n, arr);
+      } catch {
+        if (myGen !== wbSearchPreloadGen) return;
+        wbEntriesCache.set(n, []);
+      } finally {
+        wbSearchPreloadInflight.delete(n);
+      }
+      const curQ = (modal?.querySelector?.('#tr_wb_search')?.value || '').trim().toLowerCase();
+      if (myGen === wbSearchPreloadGen && curQ) renderWorldbookPicker(modal);
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(4, names.length) }, () => worker()));
+  } finally {
+    if (myGen === wbSearchPreloadGen) wbSearchPreloadActive = false;
   }
-  return cached;
 }
 function maybeLoadMoreWbEntries(modal) {
   let changed = false;
@@ -180,6 +255,10 @@ async function scanAllWorldbooks(modal, notify = false) {
     }
   }
 
+  // 常驻参考书（仅策划）始终并入本次勾选；排序只在扫描/打开/切卡时计算一次
+  if (ensurePinnedBooksSelected()) needPickerRender = true;
+  rebuildWbPickerOrder(boundBook);
+
   const wbListEl = modal?.querySelector?.('#tr_wb_list');
   if (needPickerRender || !wbListEl || !wbListEl.querySelector('.tr-wb-item')) {
     renderWorldbookPicker(modal);
@@ -339,30 +418,43 @@ function renderWorldbookPicker(modal) {
     listEl.innerHTML = '<div class="tr-muted" style="padding:6px;">点击「🔄 扫描」列出所有世界书。</div>';
     return;
   }
+  if (!Array.isArray(wbPickerOrder) || wbPickerOrder.length === 0) rebuildWbPickerOrder(boundBook);
+
+  // 搜索态：对未缓存世界书按需后台加载；条目命中自动展开对应书；清空搜索时收起自动展开的书
+  if (q !== wbLastSearchQ) {
+    wbLastSearchQ = q;
+    wbSearchAutoSuppressed.clear();
+  }
+  if (q) {
+    if (q.length >= 2) void preloadWbSearchEntries(modal, q);
+    scannedBookNames.forEach((bName) => {
+      const cached = wbEntriesCache.get(bName);
+      if (!Array.isArray(cached)) return;
+      const hit = cached.some((e) => matchWbEntryQuery(e, q));
+      if (hit && !expandedBooks.has(bName) && !wbSearchAutoSuppressed.has(bName)) {
+        expandedBooks.add(bName);
+        wbSearchAutoExpanded.add(bName);
+        if (!wbEntryRenderLimits.has(bName)) wbEntryRenderLimits.set(bName, WB_ENTRY_RENDER_PAGE);
+      }
+    });
+  } else if (wbSearchAutoExpanded.size > 0) {
+    wbSearchAutoExpanded.forEach((bn) => expandedBooks.delete(bn));
+    wbSearchAutoExpanded.clear();
+  }
 
   const matchedBooks = scannedBookNames.filter((bName) => {
     if (!q) return true;
     if (bName.toLowerCase().includes(q)) return true;
     const entries = wbEntriesCache.get(bName);
-    if (entries) {
-      return entries.some((e) =>
-        String(e.comment || '').toLowerCase().includes(q)
-        || (Array.isArray(e.key) && e.key.some((k) => String(k).toLowerCase().includes(q))),
-      );
-    }
-    return false;
+    return Array.isArray(entries) && entries.some((e) => matchWbEntryQuery(e, q));
   });
 
-  // 排序优先级：当前绑定书置顶 -> 已勾选的世界书置顶 -> 其余按名称排序
-  const isBookSelected = (name) => {
-    const s = selMap[name];
-    return Boolean(s && (s.all || (Array.isArray(s.uids) && s.uids.length > 0)));
-  };
+  // 本次打开顺序固定（打开/扫描时已算好）：常驻 -> 绑定书 -> 上次勾选 -> 名称；勾选变化不再动态重排
+  const orderIndex = new Map(wbPickerOrder.map((n, i) => [n, i]));
   matchedBooks.sort((a, b) => {
-    if ((a === boundBook) !== (b === boundBook)) return a === boundBook ? -1 : 1;
-    const aSel = isBookSelected(a);
-    const bSel = isBookSelected(b);
-    if (aSel !== bSel) return aSel ? -1 : 1;
+    const ia = orderIndex.has(a) ? orderIndex.get(a) : 99999;
+    const ib = orderIndex.has(b) ? orderIndex.get(b) : 99999;
+    if (ia !== ib) return ia - ib;
     return a.localeCompare(b, 'zh-CN');
   });
 
@@ -377,6 +469,7 @@ function renderWorldbookPicker(modal) {
     const isExp = expandedBooks.has(bName);
     const cached = wbEntriesCache.get(bName);
     const badge = computeWorldbookBadgeText(bName, s, cached);
+    const isPinned = getPresetPinnedBooks().includes(bName);
 
     let entriesHtml = '';
     if (isExp) {
@@ -432,6 +525,7 @@ function renderWorldbookPicker(modal) {
           </label>
           <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
             <span class="tr-pill tr-wb-badge ${isChecked ? 'ok' : ''}" style="${badge ? '' : 'display:none;'}">${esc(badge)}</span>
+            <button type="button" class="tr-btn xs sec tr-wb-pin-btn" data-book="${esc(bName)}" title="${isPinned ? '取消常驻参考书' : '设为常驻参考书（任意卡都自动勾选）'}" style="padding:1px 5px;font-size:11px;min-width:26px;">${isPinned ? '📌' : '📍'}</button>
             <button type="button" class="tr-btn xs sec tr-wb-exp-btn" data-book="${esc(bName)}">${isExp ? '收起▴' : '展开▾'}</button>
           </div>
         </div>
@@ -456,13 +550,16 @@ function renderWorldbookPicker(modal) {
   listEl.querySelectorAll('.tr-wb-exp-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const bName = btn.getAttribute('data-book');
+      const searchQ = (modal.querySelector('#tr_wb_search')?.value || '').trim();
       if (expandedBooks.has(bName)) {
         expandedBooks.delete(bName);
+        if (searchQ) wbSearchAutoSuppressed.add(bName);
         wbEntryRenderLimits.delete(bName);
         renderWorldbookPicker(modal);
         return;
       }
       expandedBooks.add(bName);
+      wbSearchAutoSuppressed.delete(bName);
       wbEntryRenderLimits.set(bName, WB_ENTRY_RENDER_PAGE);
       renderWorldbookPicker(modal);
       if (!wbEntriesCache.has(bName)) {
@@ -528,9 +625,23 @@ function renderWorldbookPicker(modal) {
   listEl.querySelectorAll('.tr-wb-all-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const bName = btn.getAttribute('data-book');
+      const qNow = (modal.querySelector('#tr_wb_search')?.value || '').trim().toLowerCase();
+      const cached = wbEntriesCache.get(bName) || [];
       cfg = updateConfig((draft) => {
         const sel = ensureWbSelectionsObj(draft);
-        sel[bName] = { all: true, uids: [] };
+        if (qNow) {
+          const visibleUids = getWbExpandedVisibleEntries(bName, cached, qNow).map((e) => Number(e.uid));
+          const cur = sel[bName];
+          const uidSet = cur && cur.all
+            ? new Set(cached.filter((x) => !x.disable).map((x) => Number(x.uid)))
+            : new Set((cur && Array.isArray(cur.uids) ? cur.uids : []).map(Number));
+          visibleUids.forEach((u) => uidSet.add(u));
+          const enabledUids = cached.filter((x) => !x.disable).map((x) => Number(x.uid));
+          const isExactAllEnabled = enabledUids.length > 0 && uidSet.size === enabledUids.length && enabledUids.every((u) => uidSet.has(u));
+          sel[bName] = isExactAllEnabled ? { all: true, uids: [] } : { all: false, uids: Array.from(uidSet).sort((a, b) => a - b) };
+        } else {
+          sel[bName] = { all: true, uids: [] };
+        }
       }, { fieldGroup: 'context' });
       syncWorldbookItemDom(modal, bName, true);
       updateWbBudgetBadge(modal);
@@ -539,11 +650,48 @@ function renderWorldbookPicker(modal) {
   listEl.querySelectorAll('.tr-wb-none-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const bName = btn.getAttribute('data-book');
+      const qNow = (modal.querySelector('#tr_wb_search')?.value || '').trim().toLowerCase();
+      const cached = wbEntriesCache.get(bName) || [];
       cfg = updateConfig((draft) => {
         const sel = ensureWbSelectionsObj(draft);
-        delete sel[bName];
+        if (qNow) {
+          const visibleUids = new Set(getWbExpandedVisibleEntries(bName, cached, qNow).map((e) => Number(e.uid)));
+          const cur = sel[bName];
+          const uidSet = cur && cur.all
+            ? new Set(cached.filter((x) => !x.disable).map((x) => Number(x.uid)))
+            : new Set((cur && Array.isArray(cur.uids) ? cur.uids : []).map(Number));
+          visibleUids.forEach((u) => uidSet.delete(u));
+          if (uidSet.size === 0) delete sel[bName];
+          else sel[bName] = { all: false, uids: Array.from(uidSet).sort((a, b) => a - b) };
+        } else {
+          delete sel[bName];
+        }
       }, { fieldGroup: 'context' });
       syncWorldbookItemDom(modal, bName, true);
+      updateWbBudgetBadge(modal);
+    });
+  });
+  listEl.querySelectorAll('.tr-wb-pin-btn').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const bName = btn.getAttribute('data-book');
+      let nowPinned = false;
+      cfg = updateConfig((draft) => {
+        if (!draft.context || typeof draft.context !== 'object') draft.context = {};
+        const cur = Array.isArray(draft.context.presetPinnedWorldbooks) ? draft.context.presetPinnedWorldbooks.slice() : [];
+        const idx = cur.indexOf(bName);
+        if (idx >= 0) cur.splice(idx, 1);
+        else { cur.push(bName); nowPinned = true; }
+        draft.context.presetPinnedWorldbooks = cur;
+        if (nowPinned) {
+          if (!draft.context.worldbookSelections || typeof draft.context.worldbookSelections !== 'object') draft.context.worldbookSelections = {};
+          draft.context.worldbookSelections[bName] = { all: true, uids: [] };
+        }
+      }, { fieldGroup: 'context' });
+      ensurePinnedBooksSelected();
+      rebuildWbPickerOrder(boundBook);
+      renderWorldbookPicker(modal);
       updateWbBudgetBadge(modal);
     });
   });

@@ -642,7 +642,8 @@ const MKW_PresetAi = (function () {
     if (Array.isArray(wbItems) && wbItems.length > 0) {
       const wbBlocks = wbItems.map((w) => {
         const keys = Array.isArray(w.keys) ? w.keys.join(', ') : '';
-        return `### [世界书:${w.book} | uid:${w.uid}] ${w.name}${keys ? ` | 关键词:${keys}` : ''}\n${String(w.content || '')}`;
+        const disTag = w.enabled === false ? ' | 状态:已禁用/未生效' : '';
+        return `### [世界书:${w.book} | uid:${w.uid}] ${w.name}${keys ? ` | 关键词:${keys}` : ''}${disTag}\n${String(w.content || '')}`;
       });
       sections.push(`<勾选的世界书条目（已开放 worldbookOperations 确认式修改） 共="${wbItems.length}条">\n${wbBlocks.join('\n---\n')}\n</勾选的世界书条目>`);
     }
