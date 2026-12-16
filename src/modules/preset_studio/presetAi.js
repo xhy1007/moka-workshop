@@ -176,7 +176,11 @@ const MKW_PresetAi = (function () {
 
 4. 【补丁策略与安全校验】
    - 附件：
-     * 若修改文件篮里的【酒馆预设 JSON】（含 prompts/prompt_order），一律优先使用 fileOperations 的 action="preset_ops"（按条目 identifier/name 结构化增删改排并自动同步 prompt_order 与正则），严禁绕路编写 .html 缝合器或脚本让用户手动合并，也不要对大体积预设 JSON 使用整文件 rewrite 或易失配的原始 JSON 字符串 patch；
+     * 若修改文件篮里的【预设 JSON】，一律优先使用 fileOperations 的 action="preset_ops"（按条目 id/identifier/name 结构化增删改排并自动同步 prompt_order 与正则）。程序会自动识别下列预设结构，严禁自行假设条目只有顶层 prompts，也不要往不存在的顶层 prompts 新建条目：
+       - 标准酒馆 Chat Completion 预设：顶层 prompts 数组 + prompt_order（条目字段 identifier/name/role/content/enabled/injection_*）
+       - entries 条目预设：顶层或单键包装内的 entries 数组/对象映射（条目字段 id/name/role/content/enabled/triggerMode/triggerWords/andTriggerWords），例如 {"预设名":{"entries":[...]}}
+       - 其他变体：键名 prompts/entries 的嵌套包装、id 与 identifier 混用、prompt_order 缺失
+       修改后请以 misses 与「实际改动」为准如实汇报；若未命中或未识别到条目容器，明确说明目标路径/条目与原因，不得声称已完成。严禁绕路编写 .html 缝合器或脚本让用户手动合并，也不要对大体积预设 JSON 使用整文件 rewrite 或易失配的原始 JSON 字符串 patch；
      * 其他大文本文件优先 patch（确认每个 find 为原文逐字存在且唯一的片段），普通 JSON 改键值优先 json_set，小文件或整体重构用 rewrite，从零生成用 create；严禁使用省略号截断内容。
    - 主预设：确认非 add 操作的 id 均来自当前主预设骨架（未误填参考预设 id），未对 12 个系统保护锚点（main, worldInfoBefore, personaDescription, charDescription, charPersonality, scenario, worldInfoAfter, dialogueExamples, chatHistory, jailbreak, nsfw, enhanceDefinitions）执行 delete；确认 role（system/user/assistant）、injection_position（0=相对顺序，1=聊天内深度）、injection_depth 与 anchorId 准确合理。
 
@@ -192,7 +196,7 @@ const MKW_PresetAi = (function () {
     * 局部补丁：{"action":"patch","id":"条目identifier","patches":[{"find":"精确原片段","replace":"替换片段"}],"reason":"说明"}
     * 整条改写/启停/移动/删除：{"action":"update","id":"identifier","content":"新正文"} / {"action":"toggle","id":"identifier","enabled":false} / {"action":"move","id":"identifier","insertMode":"after","anchorId":"锚点identifier"} / {"action":"delete","id":"identifier"}
   - 附件修改或从零新建文件写入 "fileOperations": [...]：
-    * 【改附件预设 JSON 首选】结构化预设条目操作（自动同步 prompts 与 prompt_order）：
+    * 【改附件预设 JSON 首选】结构化预设条目操作（自动识别 prompts/prompt_order 或 entries 结构，entries 预设新增条目会生成 id/name/role/content/enabled/triggerMode/triggerWords/andTriggerWords，prompts 预设自动同步 prompt_order）：
       {"action":"preset_ops","filename":"原预设文件名.json","outputName":"可选新文件名.json","ops":[{"action":"add","name":"条目名","role":"system|user|assistant","enabled":true,"content":"正文","afterId":"锚点identifier或条目名","position":"top|bottom|after|before"},{"action":"update","id":"identifier或条目名","name":"可选新名","role":"可选","enabled":true,"content":"新正文"},{"action":"patch","id":"identifier或条目名","find":"条目正文内精确片段","replace":"替换后片段"},{"action":"toggle","id":"identifier或条目名","enabled":false},{"action":"move","id":"identifier或条目名","afterId":"锚点identifier或条目名","position":"top|bottom|after|before"},{"action":"delete","id":"identifier或条目名"},{"action":"add_regex","scriptName":"正则名","findRegex":"/pattern/g","replaceString":"","placement":[2],"disabled":false},{"action":"delete_regex","scriptName":"正则名或id"},{"action":"set_field","path":"name","value":"新预设名"}],"reason":"说明"}
     * 从零新建文件：{"action":"create","outputName":"文件名.ext","content":"完整文件内容","reason":"说明"}
     * 非预设文本局部精确替换：{"action":"patch","filename":"原文件名","outputName":"可选新文件名","patches":[{"find":"原文本精确片段","replace":"替换后片段"}],"reason":"说明"}
@@ -216,32 +220,204 @@ const MKW_PresetAi = (function () {
 \`\`\`
 - 若仅做通用问答、查资料或体检分析，直接输出 <preset_cot> 与中文回答，不要输出 \`\`\`json 代码块。`;
 
+  function isPresetPlainObject(v) {
+    return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  }
+
+  function looksLikePresetEntryItem(entry) {
+    if (!isPresetPlainObject(entry)) return false;
+    if (Array.isArray(entry.keys) || Array.isArray(entry.key) || entry.keysecondary !== undefined || Array.isArray(entry.secondary_keys)) return false;
+    if (entry.triggerMode !== undefined || entry.triggerWords !== undefined || entry.andTriggerWords !== undefined) return true;
+    if (entry.identifier !== undefined) return true;
+    if (entry.injection_position !== undefined || entry.injection_depth !== undefined || entry.injection_order !== undefined || entry.marker !== undefined || entry.system_prompt !== undefined) return true;
+    if (!Object.prototype.hasOwnProperty.call(entry, 'content')) return false;
+    if (entry.role !== undefined && (entry.id !== undefined || entry.name !== undefined || entry.enabled !== undefined)) return true;
+    return false;
+  }
+
+  function inspectPresetEntryCollection(container) {
+    if (Array.isArray(container)) {
+      const objs = container.filter(isPresetPlainObject);
+      if (container.length > 0 && objs.length === 0) return null;
+      const hit = objs.filter(looksLikePresetEntryItem).length;
+      if (container.length > 0 && hit === 0) return null;
+      return { entries: container, isMap: false, mapKeys: null, hit };
+    }
+    if (isPresetPlainObject(container)) {
+      const keys = Object.keys(container);
+      if (keys.length === 0) return null;
+      const vals = keys.map((k) => container[k]);
+      const objs = vals.filter(isPresetPlainObject);
+      if (objs.length === 0) return null;
+      const hit = objs.filter(looksLikePresetEntryItem).length;
+      if (hit === 0) return null;
+      return { entries: vals, isMap: true, mapKeys: keys, hit };
+    }
+    return null;
+  }
+
+  function detectPresetSchema(obj, opts = {}) {
+    const candidates = [];
+    const seenPaths = new Set();
+    const addCandidate = (pathParts, kind, wrapperKey, container, displayName) => {
+      const path = pathParts.join('.');
+      if (seenPaths.has(path)) return;
+      seenPaths.add(path);
+      const info = inspectPresetEntryCollection(container);
+      if (!info) return;
+      const entries = info.entries;
+      const objs = entries.filter(isPresetPlainObject);
+      const withIdentifier = objs.filter((x) => x.identifier !== undefined).length;
+      const withId = objs.filter((x) => x.id !== undefined).length;
+      let idField = 'identifier';
+      if (withId > withIdentifier) idField = 'id';
+      else if (withIdentifier === 0 && withId > 0) idField = 'id';
+      else if (withIdentifier === 0 && kind === 'entries') idField = 'id';
+      let mapKeyByEntry = null;
+      if (info.isMap && info.mapKeys) {
+        mapKeyByEntry = new Map();
+        info.mapKeys.forEach((k) => {
+          const v = container[k];
+          if (v && typeof v === 'object') mapKeyByEntry.set(v, k);
+        });
+      }
+      candidates.push({
+        path,
+        pathParts: pathParts.slice(),
+        kind,
+        wrapperKey: wrapperKey || '',
+        displayName: String(displayName || wrapperKey || ''),
+        container,
+        entries,
+        objs,
+        isMap: info.isMap,
+        mapKeys: info.mapKeys ? info.mapKeys.slice() : null,
+        mapKeyByEntry,
+        idField,
+        hit: info.hit,
+      });
+    };
+
+    if (Array.isArray(obj)) {
+      const info = inspectPresetEntryCollection(obj);
+      const rootPath = [];
+      if (info && info.hit > 0) {
+        addCandidate(rootPath, 'entries', '', obj, '');
+        const cand = candidates[0];
+        return { ok: true, rootIsArray: true, ...cand, schemaLabel: '条目数组(entries)' };
+      }
+      return { ok: false, reason: 'JSON 根节点不是有效的预设对象（需要 prompts/entries 条目结构）' };
+    }
+    if (!isPresetPlainObject(obj)) {
+      return { ok: false, reason: 'JSON 根节点不是有效的预设对象' };
+    }
+
+    if (obj.prompts !== undefined) addCandidate(['prompts'], 'prompts', '', obj.prompts, String(obj.name || ''));
+    if (obj.entries !== undefined) addCandidate(['entries'], 'entries', '', obj.entries, String(obj.name || ''));
+
+    const reserved = new Set(['prompts', 'entries', 'prompt_order', 'extensions', 'presets']);
+    for (const k of Object.keys(obj)) {
+      if (reserved.has(k)) continue;
+      const v = obj[k];
+      if (isPresetPlainObject(v)) {
+        if (v.prompts !== undefined) addCandidate([k, 'prompts'], 'prompts', k, v.prompts, String(v.name || k));
+        if (v.entries !== undefined) addCandidate([k, 'entries'], 'entries', k, v.entries, String(v.name || k));
+      } else if (Array.isArray(v)) {
+        addCandidate([k], 'entries', k, v, k);
+      }
+    }
+    if (isPresetPlainObject(obj.presets)) {
+      for (const k of Object.keys(obj.presets)) {
+        const v = obj.presets[k];
+        if (!isPresetPlainObject(v)) continue;
+        if (v.prompts !== undefined) addCandidate(['presets', k, 'prompts'], 'prompts', k, v.prompts, String(v.name || k));
+        if (v.entries !== undefined) addCandidate(['presets', k, 'entries'], 'entries', k, v.entries, String(v.name || k));
+      }
+    }
+
+    if (candidates.length === 0) {
+      return { ok: false, reason: '未找到预设条目结构（支持 prompts 数组、entries 数组，或「预设名: { entries: [...] }」单键包装；世界书/角色卡 JSON 不是预设）' };
+    }
+
+    const cleanHint = String(opts.fileName || opts.name || '').replace(/\.json$/i, '').trim();
+    const normalize = (s) => String(s || '').trim();
+    let chosen = null;
+    if (cleanHint) {
+      const exact = candidates.filter((c) => normalize(c.wrapperKey) === cleanHint || normalize(c.displayName) === cleanHint);
+      if (exact.length === 1) chosen = exact[0];
+    }
+    if (!chosen) {
+      const directRoot = candidates.filter((c) => c.path === 'prompts' || c.path === 'entries');
+      if (directRoot.length > 0) chosen = directRoot[0];
+      else if (candidates.length === 1) chosen = candidates[0];
+    }
+    if (!chosen) {
+      const names = candidates.map((c) => c.wrapperKey || c.path || '(root)').slice(0, 8).join('、');
+      return { ok: false, reason: `文件包含多个预设（${names}），请导出单个预设或重命名文件以匹配其中一个预设名` };
+    }
+
+    const schemaLabel = chosen.kind === 'prompts'
+      ? (chosen.path === 'prompts' ? '标准 prompts/prompt_order' : `${chosen.path} (prompts)`)
+      : (chosen.path === 'entries' ? 'entries 条目数组' : `${chosen.path} (entries)`);
+    return {
+      ok: true,
+      rootIsArray: false,
+      path: chosen.path,
+      pathParts: chosen.pathParts,
+      kind: chosen.kind,
+      wrapperKey: chosen.wrapperKey,
+      name: chosen.displayName,
+      displayName: chosen.displayName,
+      container: chosen.container,
+      entries: chosen.entries,
+      objs: chosen.objs,
+      isMap: chosen.isMap,
+      mapKeys: chosen.mapKeys,
+      mapKeyByEntry: chosen.mapKeyByEntry,
+      idField: chosen.idField,
+      schemaLabel,
+      candidates: candidates.map((c) => ({ path: c.path, wrapperKey: c.wrapperKey, kind: c.kind, count: c.entries.length })),
+    };
+  }
+
   function parseExternalPresetJson(jsonText, fileName = '外部预设.json') {
     try {
       const obj = typeof jsonText === 'string' ? JSON.parse(jsonText) : jsonText;
       if (!obj || typeof obj !== 'object') {
         return { ok: false, reason: 'JSON 根节点不是有效对象' };
       }
-      const rawPrompts = Array.isArray(obj.prompts) ? obj.prompts : [];
-      if (rawPrompts.length === 0) {
-        return { ok: false, reason: '未在 JSON 中找到有效的 prompts 数组（请确认是酒馆 OpenAI 预设文件）' };
+      const det = detectPresetSchema(obj, { fileName });
+      if (!det.ok) {
+        return { ok: false, reason: det.reason || '未找到有效的预设条目' };
       }
+      const rawEntries = Array.isArray(det.entries) ? det.entries : [];
+      if (rawEntries.length === 0) {
+        return { ok: false, reason: '未找到有效的预设条目（支持 prompts 数组、entries 数组或「预设名.entries」结构）' };
+      }
+      const idField = det.idField || 'identifier';
       const byId = new Map();
-      rawPrompts.forEach((p, idx) => {
+      rawEntries.forEach((p, idx) => {
         if (!p || typeof p !== 'object') return;
-        const id = String(p.identifier || `ext_p_${idx}`);
+        const rawId = idField === 'id' ? (p.id ?? p.identifier) : (p.identifier ?? p.id);
+        const id = String(rawId || `ext_p_${idx}`);
         byId.set(id, p);
       });
 
       let orderList = [];
-      if (Array.isArray(obj.prompt_order) && obj.prompt_order.length > 0) {
-        if (Array.isArray(obj.prompt_order[0]?.order)) {
-          const blk = obj.prompt_order.find((b) => String(b?.character_id) === '100001')
-            || obj.prompt_order.find((b) => String(b?.character_id) === '100000')
-            || obj.prompt_order[obj.prompt_order.length - 1];
-          orderList = Array.isArray(blk?.order) ? blk.order : [];
-        } else {
-          orderList = obj.prompt_order;
+      if (det.kind === 'prompts') {
+        let orderSrc = obj.prompt_order;
+        if (!Array.isArray(orderSrc) && det.wrapperKey && obj[det.wrapperKey] && Array.isArray(obj[det.wrapperKey].prompt_order)) {
+          orderSrc = obj[det.wrapperKey].prompt_order;
+        }
+        if (Array.isArray(orderSrc) && orderSrc.length > 0) {
+          if (Array.isArray(orderSrc[0]?.order)) {
+            const blk = orderSrc.find((b) => String(b?.character_id) === '100001')
+              || orderSrc.find((b) => String(b?.character_id) === '100000')
+              || orderSrc[orderSrc.length - 1];
+            orderList = Array.isArray(blk?.order) ? blk.order : [];
+          } else {
+            orderList = orderSrc;
+          }
         }
       }
 
@@ -251,7 +427,7 @@ const MKW_PresetAi = (function () {
         if (!p || seen.has(id)) return;
         seen.add(id);
         const content = String(p.content || '');
-        const enabled = enabledOverride !== undefined ? Boolean(enabledOverride) : (p.enabled !== false);
+        const enabled = enabledOverride !== undefined ? Boolean(enabledOverride) : (p.enabled !== undefined ? Boolean(p.enabled) : p.disable !== true);
         entries.push({
           id,
           name: String(p.name || id),
@@ -267,20 +443,22 @@ const MKW_PresetAi = (function () {
       };
 
       orderList.forEach((o) => {
-        const id = String(o?.identifier || '');
-        if (!id || !byId.has(id)) return;
-        pushOne(id, byId.get(id), o.enabled);
+        const oid = String(o?.identifier ?? o?.id ?? '');
+        if (!oid || !byId.has(oid)) return;
+        pushOne(oid, byId.get(oid), o.enabled);
       });
       byId.forEach((p, id) => pushOne(id, p, undefined));
 
       const nonEmpty = entries.filter((e) => e.chars > 0);
       const enabledCount = nonEmpty.filter((e) => e.enabled).length;
-      const cleanName = String(fileName || obj.name || '外部预设').replace(/\.json$/i, '').trim() || '外部预设';
+      const cleanName = String(fileName || det.name || obj.name || '外部预设').replace(/\.json$/i, '').trim() || '外部预设';
       return {
         ok: true,
         id: `ext_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         name: cleanName,
         source: '外部JSON',
+        schema: det.kind,
+        schemaPath: det.path,
         entries,
         enabledCount,
         totalCount: nonEmpty.length,
@@ -1138,6 +1316,7 @@ const MKW_PresetAi = (function () {
             dept: 'preset',
             staticPersonaBlock,
             summary: (summary && route.memMode !== 'disabled') ? summary : '',
+            pendingWorkNote: typeof buildCasualPendingWorkNote === 'function' ? buildCasualPendingWorkNote(lastAiInRoom) : '',
           }),
           handoffGuideBlock,
         ].filter(Boolean).join('\n')
@@ -2052,24 +2231,29 @@ const MKW_PresetAi = (function () {
       try {
         const bObj = JSON.parse(beforeStr);
         const aObj = JSON.parse(afterStr);
-        if (bObj && aObj && Array.isArray(bObj.prompts) && Array.isArray(aObj.prompts)) {
+        const bDet = detectPresetSchema(bObj);
+        const aDet = detectPresetSchema(aObj);
+        if (bDet.ok && aDet.ok) {
+          const keyOf = (p, idx) => {
+            if (!p || typeof p !== 'object') return `idx_${idx}`;
+            const rawId = (p.identifier !== undefined && p.identifier !== null && String(p.identifier).trim() !== '')
+              ? p.identifier
+              : ((p.id !== undefined && p.id !== null && String(p.id).trim() !== '') ? p.id : '');
+            return String(rawId || p.name || `idx_${idx}`);
+          };
+          const bList = bDet.objs || bDet.entries.filter(isPresetPlainObject);
+          const aList = aDet.objs || aDet.entries.filter(isPresetPlainObject);
           const bMap = new Map();
-          bObj.prompts.forEach((p, idx) => {
-            const k = String(p?.identifier || p?.name || `idx_${idx}`);
-            bMap.set(k, p);
-          });
+          bList.forEach((p, idx) => bMap.set(keyOf(p, idx), p));
           const aMap = new Map();
-          aObj.prompts.forEach((p, idx) => {
-            const k = String(p?.identifier || p?.name || `idx_${idx}`);
-            aMap.set(k, p);
-          });
+          aList.forEach((p, idx) => aMap.set(keyOf(p, idx), p));
 
           const added = [];
           const deleted = [];
           const modified = [];
 
-          aObj.prompts.forEach((p, idx) => {
-            const k = String(p?.identifier || p?.name || `idx_${idx}`);
+          aList.forEach((p, idx) => {
+            const k = keyOf(p, idx);
             if (!bMap.has(k)) {
               added.push({
                 id: k,
@@ -2106,8 +2290,8 @@ const MKW_PresetAi = (function () {
             }
           });
 
-          bObj.prompts.forEach((p, idx) => {
-            const k = String(p?.identifier || p?.name || `idx_${idx}`);
+          bList.forEach((p, idx) => {
+            const k = keyOf(p, idx);
             if (!aMap.has(k)) {
               deleted.push({
                 id: k,
@@ -2121,8 +2305,10 @@ const MKW_PresetAi = (function () {
           const aRegex = new Set(extractPresetRegexNames(aObj));
           const regexAdded = [...aRegex].filter((n) => !bRegex.has(n));
           const regexDeleted = [...bRegex].filter((n) => !aRegex.has(n));
-          const presetNameChanged = String(bObj.name || '') !== String(aObj.name || '')
-            ? { before: String(bObj.name || ''), after: String(aObj.name || '') }
+          const bNameRaw = String(bDet.name || bObj?.name || '');
+          const aNameRaw = String(aDet.name || aObj?.name || '');
+          const presetNameChanged = bNameRaw !== aNameRaw
+            ? { before: bNameRaw, after: aNameRaw }
             : null;
 
           return {
@@ -2130,6 +2316,8 @@ const MKW_PresetAi = (function () {
             changed: true,
             beforeLen: beforeStr.length,
             afterLen: afterStr.length,
+            schemaKind: aDet.kind,
+            schemaPath: aDet.path,
             added,
             deleted,
             modified,
@@ -2151,9 +2339,22 @@ const MKW_PresetAi = (function () {
 
   function applyPresetOpsToJsonObj(obj, opsList = []) {
     if (!obj || typeof obj !== 'object') throw new Error('目标文件不是有效 JSON 对象');
-    if (!Array.isArray(obj.prompts)) obj.prompts = [];
-    const prompts = obj.prompts;
-    const orderBlocks = Array.isArray(obj.prompt_order) ? obj.prompt_order.filter((b) => b && Array.isArray(b.order)) : [];
+    const det = detectPresetSchema(obj);
+    if (!det.ok) throw new Error(det.reason || '未识别到预设条目容器（支持 prompts/entries 数组或「预设名.entries」结构）');
+    if (det.rootIsArray) throw new Error('条目前提容器为纯数组根，暂不支持结构化预设操作，请改用文本补丁');
+    const container = det.container;
+    const isMap = Boolean(det.isMap);
+    const idField = det.idField || (det.kind === 'entries' ? 'id' : 'identifier');
+    const entryKeyOf = (p) => {
+      if (!p || typeof p !== 'object') return '';
+      const v = idField === 'id' ? (p.id ?? p.identifier) : (p.identifier ?? p.id);
+      return String(v ?? '').trim();
+    };
+    const prompts = det.entries || [];
+    const orderBlocks = det.kind === 'prompts' && Array.isArray(obj.prompt_order)
+      ? obj.prompt_order.filter((b) => b && Array.isArray(b.order))
+      : [];
+    const mapMeta = det.mapKeyByEntry || null;
 
     let appliedCount = 0;
     const misses = [];
@@ -2161,7 +2362,7 @@ const MKW_PresetAi = (function () {
     const resolvePromptIdx = (key) => {
       const clean = String(key || '').trim();
       if (!clean) return -1;
-      let idx = prompts.findIndex((p) => String(p?.identifier || '').trim() === clean);
+      let idx = prompts.findIndex((p) => entryKeyOf(p) === clean);
       if (idx >= 0) return idx;
       idx = prompts.findIndex((p) => String(p?.name || '').trim() === clean);
       return idx;
@@ -2169,7 +2370,7 @@ const MKW_PresetAi = (function () {
 
     const resolveAnchorId = (key) => {
       const idx = resolvePromptIdx(key);
-      if (idx >= 0) return String(prompts[idx].identifier || '');
+      if (idx >= 0) return entryKeyOf(prompts[idx]);
       return String(key || '').trim();
     };
 
@@ -2191,42 +2392,76 @@ const MKW_PresetAi = (function () {
 
     const makeUuid = () => `mkw_rx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
+    const finalizeMap = () => {
+      if (!isMap || !container || typeof container !== 'object') return;
+      const next = {};
+      const used = new Set();
+      let seq = 0;
+      prompts.forEach((p) => {
+        if (!p || typeof p !== 'object') return;
+        let key = mapMeta && mapMeta.get(p);
+        if (!key) key = entryKeyOf(p) || `mkw_p_${Date.now().toString(36)}_${seq++}`;
+        if (used.has(key)) {
+          let n = 1;
+          while (used.has(`${key}_${n}`)) n++;
+          key = `${key}_${n}`;
+        }
+        used.add(key);
+        next[key] = p;
+      });
+      for (const k of Object.keys(container)) delete container[k];
+      Object.assign(container, next);
+    };
+
     for (let i = 0; i < opsList.length; i++) {
       const raw = opsList[i];
       if (!raw || typeof raw !== 'object') continue;
       const act = String(raw.action || '').trim().toLowerCase();
       const targetKey = String(raw.id || raw.identifier || raw.targetId || raw.name || '').trim();
-
       if (act === 'add' || act === 'create') {
         const id = String(raw.id || raw.identifier || `mkw_p_${Date.now().toString(36)}_${i}`).trim();
         const role = ['system', 'user', 'assistant'].includes(String(raw.role || '').toLowerCase())
           ? String(raw.role).toLowerCase()
           : 'system';
         const enabled = raw.enabled !== undefined ? Boolean(raw.enabled) : true;
-        const entry = {
-          identifier: id,
-          name: String(raw.name || id).trim(),
-          role,
-          enabled,
-          content: String(raw.content ?? ''),
-          injection_position: Number.isFinite(Number(raw.injection_position)) ? Number(raw.injection_position) : 0,
-          injection_depth: Number.isFinite(Number(raw.injection_depth)) ? Number(raw.injection_depth) : 4,
-          injection_order: Number.isFinite(Number(raw.injection_order)) ? Number(raw.injection_order) : 100,
-          marker: false,
-          system_prompt: false,
-          forbid_overrides: false,
-        };
+        let entry;
+        if (det.kind === 'entries') {
+          entry = {
+            id,
+            name: String(raw.name || id).trim(),
+            role,
+            enabled,
+            content: String(raw.content ?? ''),
+            triggerMode: String(raw.triggerMode || 'always').trim() || 'always',
+            triggerWords: raw.triggerWords !== undefined ? String(raw.triggerWords) : '',
+            andTriggerWords: raw.andTriggerWords !== undefined ? String(raw.andTriggerWords) : '',
+          };
+        } else {
+          entry = {
+            identifier: id,
+            name: String(raw.name || id).trim(),
+            role,
+            enabled,
+            content: String(raw.content ?? ''),
+            injection_position: Number.isFinite(Number(raw.injection_position)) ? Number(raw.injection_position) : 0,
+            injection_depth: Number.isFinite(Number(raw.injection_depth)) ? Number(raw.injection_depth) : 4,
+            injection_order: Number.isFinite(Number(raw.injection_order)) ? Number(raw.injection_order) : 100,
+            marker: false,
+            system_prompt: false,
+            forbid_overrides: false,
+          };
+        }
         const anchorRaw = raw.afterId || raw.beforeId || raw.anchorId || '';
         const posMode = raw.afterId ? 'after' : (raw.beforeId ? 'before' : String(raw.position || raw.insertMode || 'bottom').toLowerCase());
         const anchorId = resolveAnchorId(anchorRaw);
 
-        const existingIdx = prompts.findIndex((p) => String(p?.identifier || '') === id);
+        const existingIdx = prompts.findIndex((p) => entryKeyOf(p) === id);
         if (existingIdx >= 0) prompts.splice(existingIdx, 1);
 
         if (posMode === 'top') {
           prompts.unshift(entry);
         } else if ((posMode === 'after' || posMode === 'before') && anchorId) {
-          const aIdx = prompts.findIndex((p) => String(p?.identifier || '') === anchorId);
+          const aIdx = prompts.findIndex((p) => entryKeyOf(p) === anchorId);
           if (aIdx >= 0) prompts.splice(posMode === 'after' ? aIdx + 1 : aIdx, 0, entry);
           else prompts.push(entry);
         } else {
@@ -2243,10 +2478,13 @@ const MKW_PresetAi = (function () {
           t.role = String(raw.role).toLowerCase();
         }
         if (raw.content !== undefined) t.content = String(raw.content);
+        if (raw.triggerMode !== undefined) t.triggerMode = String(raw.triggerMode);
+        if (raw.triggerWords !== undefined) t.triggerWords = String(raw.triggerWords);
+        if (raw.andTriggerWords !== undefined) t.andTriggerWords = String(raw.andTriggerWords);
         if (raw.enabled !== undefined) {
           t.enabled = Boolean(raw.enabled);
           for (const blk of orderBlocks) {
-            const ord = blk.order.find((o) => String(o?.identifier || '') === String(t.identifier || ''));
+            const ord = blk.order.find((o) => String(o?.identifier || '') === entryKeyOf(t));
             if (ord) ord.enabled = t.enabled;
           }
         }
@@ -2292,7 +2530,7 @@ const MKW_PresetAi = (function () {
         const nextEn = raw.enabled !== undefined ? Boolean(raw.enabled) : !t.enabled;
         t.enabled = nextEn;
         for (const blk of orderBlocks) {
-          const ord = blk.order.find((o) => String(o?.identifier || '') === String(t.identifier || ''));
+          const ord = blk.order.find((o) => String(o?.identifier || '') === entryKeyOf(t));
           if (ord) ord.enabled = nextEn;
         }
         appliedCount++;
@@ -2305,19 +2543,19 @@ const MKW_PresetAi = (function () {
         const anchorId = resolveAnchorId(anchorRaw);
         if (posMode === 'top') prompts.unshift(moved);
         else if ((posMode === 'after' || posMode === 'before') && anchorId) {
-          const aIdx = prompts.findIndex((p) => String(p?.identifier || '') === anchorId);
+          const aIdx = prompts.findIndex((p) => entryKeyOf(p) === anchorId);
           if (aIdx >= 0) prompts.splice(posMode === 'after' ? aIdx + 1 : aIdx, 0, moved);
           else prompts.push(moved);
         } else {
           prompts.push(moved);
         }
-        insertIntoOrderBlocks(String(moved.identifier || ''), moved.enabled !== false, posMode, anchorId);
+        insertIntoOrderBlocks(entryKeyOf(moved), moved.enabled !== false, posMode, anchorId);
         appliedCount++;
       } else if (act === 'delete') {
         const idx = resolvePromptIdx(targetKey);
         if (idx < 0) { misses.push(`delete 未找到条目: ${targetKey}`); continue; }
         const [del] = prompts.splice(idx, 1);
-        const delId = String(del?.identifier || '');
+        const delId = entryKeyOf(del);
         for (const blk of orderBlocks) {
           blk.order = blk.order.filter((o) => String(o?.identifier || '') !== delId);
         }
@@ -2391,7 +2629,8 @@ const MKW_PresetAi = (function () {
       }
     }
 
-    return { appliedCount, misses };
+    finalizeMap();
+    return { appliedCount, misses, schemaPath: det.path, schemaKind: det.kind };
   }
 
   function applyFileOperations(attachments = [], fileOps = []) {
@@ -2416,6 +2655,7 @@ const MKW_PresetAi = (function () {
       const beforeContent = action === 'create' ? '' : String(matched?.content || '');
       let afterContent = beforeContent;
       let appliedCount = 0;
+      let presetSchemaMeta = null;
       const misses = [];
 
       if (action === 'create' || action === 'rewrite') {
@@ -2426,11 +2666,31 @@ const MKW_PresetAi = (function () {
       } else if (action === 'preset_ops') {
         try {
           const obj = JSON.parse(beforeContent || '{}');
+          const beforeHadPrompts = Boolean(obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, 'prompts'));
+          const beforeDet = detectPresetSchema(obj);
           const subOps = Array.isArray(op.ops) ? op.ops : (Array.isArray(op.presetOperations) ? op.presetOperations : []);
           const res = applyPresetOpsToJsonObj(obj, subOps);
           appliedCount += res.appliedCount;
           if (res.misses.length > 0) misses.push(...res.misses);
+          if (!beforeHadPrompts && Object.prototype.hasOwnProperty.call(obj, 'prompts')) {
+            misses.push('检测到意外新增的顶层 prompts 容器（原文件并非标准 prompts 预设），请改用原条目容器');
+          }
           afterContent = JSON.stringify(obj, null, 2);
+          try {
+            const afterDet = detectPresetSchema(JSON.parse(afterContent));
+            presetSchemaMeta = {
+              kind: res.schemaKind || beforeDet.kind || '',
+              path: res.schemaPath !== undefined ? res.schemaPath : (beforeDet.path || ''),
+              label: beforeDet.schemaLabel || '',
+            };
+            if (!afterDet.ok) {
+              misses.push(`写入后未能重新识别预设条目容器（原结构：${beforeDet.schemaLabel || beforeDet.path || '未知'}）`);
+            } else if (res.schemaPath !== undefined && afterDet.path !== res.schemaPath) {
+              misses.push(`写入后条目容器路径发生变化：${res.schemaPath || '(root)'} → ${afterDet.path || '(root)'}`);
+            }
+          } catch (verifyErr) {
+            misses.push(`写入后校验预设结构失败：${verifyErr?.message || verifyErr}`);
+          }
         } catch (err) {
           misses.push(`预设 JSON 结构化修改失败: ${err?.message || err}`);
         }
@@ -2512,6 +2772,7 @@ const MKW_PresetAi = (function () {
         isJson,
         jsonValid,
         jsonError,
+        schema: presetSchemaMeta,
         reason: String(op.reason || '').trim(),
       });
     }

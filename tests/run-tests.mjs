@@ -452,7 +452,7 @@ const probe = `
     getPersonaMemProgressSync, exportAllPersonaMemoryBundle, importAllPersonaMemoryBundle,
     compressPersonaMemoryIfNeeded,
     foldOldJsonPatchBlocksForApi,
-    buildCasualSystemPrompt, normalizeModuleRouting, saveScopedChatSession, loadScopedChatSession,
+    buildCasualSystemPrompt, buildCasualPendingWorkNote, buildChatTurnMessages, normalizeModuleRouting, saveScopedChatSession, loadScopedChatSession,
     stripAiThinkingAndWrappers, extractBalancedJsonObjects, stripJsonSpansFromText, cleanAssistantDisplayText, jbBridge, jbMacro, jbExtractPayload, resolveSTBasicMacros, parseOperationsFromReply, MKW_PresetStudioUi, applyOperationsWithSnapshot, rollbackSnapshot, loadWorldbookData,
     cleanupDeletedRouteRefs,
     buildModulePresetSplit,
@@ -4683,6 +4683,168 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   assert.equal(Object.prototype.hasOwnProperty.call(helperAfterQa4, 'custom_root_single'), false, 'QA4-1: 删除末子节点后空根不应继续残留在 TavernHelper 变量中');
   assert.equal(Object.prototype.hasOwnProperty.call(qa4Ctx.chatMetadata.variables, 'custom_root_single'), false, 'QA4-1: chatMetadata 不得残留空根对象');
   assert.deepEqual(qa4Ctx.chatMetadata.variables.custom_root_multi, { alpha: 1, beta: 'keep' }, 'QA4-1: 其他自定义根必须完整保留');
+}
+
+// QA 第五批：多格式预设识别（prompts/entries/单键包装/对象映射）+ 结构化操作 + 未命中路由补全
+{
+  const PA = probeApi.MKW_PresetAi;
+  assert.ok(PA && typeof PA.parseExternalPresetJson === 'function', 'QA5: 预设解析模块必须可用');
+
+  // QA5-1: 单键 entries 预设（如 多格漫画自用.entries）必须被正确识别
+  const entriesPreset = {
+    '多格漫画自用': {
+      entries: [
+        { id: 'entry_kunlun_config_center', name: '⚙️配置中心', role: 'system', content: 'old config', enabled: true, triggerMode: 'always', triggerWords: '', andTriggerWords: '' },
+        { id: 'entry_old_easter', name: '旧彩蛋', role: 'system', content: 'old easter egg', enabled: false, triggerMode: 'always', triggerWords: '', andTriggerWords: '' },
+      ],
+    },
+  };
+  const parsedE = PA.parseExternalPresetJson(JSON.stringify(entriesPreset), '多格漫画自用.json');
+  assert.equal(parsedE.ok, true, 'QA5-1: 单键 entries 预设必须可解析');
+  assert.equal(parsedE.schema, 'entries', 'QA5-1: 必须识别为 entries 预设');
+  assert.equal(parsedE.schemaPath, '多格漫画自用.entries', 'QA5-1: 条目容器路径应为 多格漫画自用.entries');
+  assert.equal(parsedE.entries.length, 2, 'QA5-1: 应读取到 2 条 entries');
+  assert.ok(parsedE.entries.some((e) => e.id === 'entry_old_easter' && e.enabled === false), 'QA5-1: 必须保留 entries 的启停状态');
+
+  const attE = [{ name: '多格漫画自用.json', content: JSON.stringify(entriesPreset, null, 2) }];
+  const resE = PA.applyFileOperations(attE, [{
+    action: 'preset_ops',
+    filename: '多格漫画自用.json',
+    outputName: '多格漫画自用_new.json',
+    ops: [
+      { action: 'add', id: 'entry_new_easter', name: '彩蛋', role: 'system', enabled: true, content: 'new easter egg', afterId: 'entry_kunlun_config_center' },
+      { action: 'patch', id: 'entry_kunlun_config_center', find: 'old config', replace: 'new config' },
+    ],
+  }]);
+  assert.equal(resE.length, 1, 'QA5-2: preset_ops 应产出 1 个文件');
+  assert.equal(resE[0].jsonValid, true, 'QA5-2: 修改后的 entries 预设 JSON 必须合法');
+  assert.equal(resE[0].appliedCount, 2, 'QA5-2: 新增与 patch 应全部命中');
+  assert.equal(resE[0].misses.length, 0, 'QA5-2: 不应出现未命中');
+  const afterE = JSON.parse(resE[0].afterContent);
+  assert.equal(Object.prototype.hasOwnProperty.call(afterE, 'prompts'), false, 'QA5-2: 绝不能给 entries 预设凭空新增顶层 prompts');
+  const afterEntries = afterE['多格漫画自用'].entries;
+  assert.equal(afterEntries.length, 3, 'QA5-2: entries 应新增到原容器');
+  assert.deepEqual(afterEntries.map((x) => x.id), ['entry_kunlun_config_center', 'entry_new_easter', 'entry_old_easter'], 'QA5-2: 新增条目应插入到锚点之后');
+  const addedEntry = afterEntries[1];
+  assert.equal(addedEntry.triggerMode, 'always', 'QA5-2: entries 新增条目必须带 triggerMode');
+  assert.equal(addedEntry.triggerWords, '', 'QA5-2: entries 新增条目必须带 triggerWords');
+  assert.equal(addedEntry.andTriggerWords, '', 'QA5-2: entries 新增条目必须带 andTriggerWords');
+  assert.ok(afterEntries[0].content.includes('new config'), 'QA5-2: patch 必须命中指定条目正文');
+  assert.equal(resE[0].diffSummary.kind, 'preset', 'QA5-2: entries 预设也必须产出条目级 diff');
+  assert.equal(resE[0].diffSummary.added.length, 1, 'QA5-2: diff 应识别 1 条新增');
+  assert.equal(resE[0].diffSummary.modified.length, 1, 'QA5-2: diff 应识别 1 条修改');
+  assert.equal(resE[0].schema?.path, '多格漫画自用.entries', 'QA5-2: 结果应记录实际写入的条目容器路径');
+
+  // QA5-3: 顶层 entries 对象映射与 prompts 下的 id 字段兼容
+  const mapPreset = {
+    entries: {
+      0: { id: 'a', name: 'A', role: 'system', content: 'x', enabled: true, triggerMode: 'always' },
+      1: { id: 'b', name: 'B', role: 'system', content: 'y', enabled: true, triggerMode: 'always' },
+    },
+  };
+  const parsedMap = PA.parseExternalPresetJson(JSON.stringify(mapPreset), 'map.json');
+  assert.equal(parsedMap.ok, true, 'QA5-3: 顶层 entries 对象映射必须可解析');
+  assert.equal(parsedMap.entries.length, 2, 'QA5-3: 对象映射应读取到 2 条');
+  const resMap = PA.applyFileOperations([{ name: 'map.json', content: JSON.stringify(mapPreset) }], [{
+    action: 'preset_ops', filename: 'map.json',
+    ops: [{ action: 'add', id: 'c', name: 'C', role: 'system', content: 'z', position: 'top' }],
+  }]);
+  assert.equal(resMap[0].misses.length, 0, 'QA5-3: 对象映射新增不应未命中');
+  const afterMap = JSON.parse(resMap[0].afterContent);
+  assert.equal(Object.values(afterMap.entries).length, 3, 'QA5-3: 对象映射应新增 1 条');
+  assert.ok(Object.values(afterMap.entries).some((e) => e.id === 'c' && e.content === 'z'), 'QA5-3: 对象映射新增条目内容必须正确');
+  assert.equal(Object.prototype.hasOwnProperty.call(afterMap, 'prompts'), false, 'QA5-3: 对象映射不得被改成顶层 prompts');
+
+  const idOnly = { prompts: [{ id: 'main', name: 'Main', role: 'system', content: 'hi', enabled: true }] };
+  const parsedIdOnly = PA.parseExternalPresetJson(JSON.stringify(idOnly), 'idonly.json');
+  assert.equal(parsedIdOnly.ok, true, 'QA5-3b: prompts 仅含 id 字段也必须可解析');
+  assert.equal(parsedIdOnly.entries[0].id, 'main', 'QA5-3b: 应兼容 id/identifier 字段');
+
+  // QA5-4: 世界书 JSON 不得被误判为预设；不支持结构的 preset_ops 绝不能静默创建顶层 prompts
+  const worldbookLike = { entries: { 0: { uid: 0, key: ['关键词'], keysecondary: [], comment: '条目', content: '正文', disable: false } } };
+  const parsedWb = PA.parseExternalPresetJson(JSON.stringify(worldbookLike), 'worldbook.json');
+  assert.equal(parsedWb.ok, false, 'QA5-4: 世界书 JSON 不得误判为预设');
+  const unsupported = { name: 'plot', entries: { 0: { uid: 0, key: ['k'], content: 'x', disable: false } } };
+  const resU = PA.applyFileOperations([{ name: 'plot.json', content: JSON.stringify(unsupported) }], [{
+    action: 'preset_ops', filename: 'plot.json',
+    ops: [{ action: 'add', id: 'x', name: 'X', role: 'system', content: 'y' }],
+  }]);
+  assert.equal(resU[0].changed, false, 'QA5-4: 未识别结构时不得改写文件');
+  assert.ok(resU[0].misses.length > 0, 'QA5-4: 未识别结构必须记录 miss 原因');
+  const afterU = JSON.parse(resU[0].afterContent);
+  assert.equal(Object.prototype.hasOwnProperty.call(afterU, 'prompts'), false, 'QA5-4: 不得静默创建顶层 prompts');
+
+  // QA5-5: 未命中/失败追问必须走工作路由，普通闲聊不被误伤
+  const cfgRoute5 = {
+    endpoints: [{ id: 'ep_fast', name: 'Flash', model: 'flash-3.8', baseUrl: 'https://x.test/v1', apiKey: 'k' }],
+    casualChatRouting: { enabled: true, api: 'ep:ep_fast', routerMode: 'local' },
+  };
+  const lastWorkMsg = {
+    role: 'assistant',
+    routeKind: 'work',
+    content: '补丁已应用',
+    ts: Date.now() - 60 * 1000,
+    generatedFiles: [{ action: 'patch', filename: '多格漫画自用.json', outputName: '多格漫画自用_已修改.json', changed: true, misses: ['条目「彩蛋」未命中片段: old egg'] }],
+  };
+  const decComplaint = await probeApi.decideCasualOrWorkRoute({ cfg: cfgRoute5, moduleKey: 'preset', userText: '你这没缝好啊', lastAssistantMsg: lastWorkMsg });
+  assert.equal(decComplaint.mode, 'work', 'QA5-5: 上轮文件补丁未命中后追问「没缝好」必须走工作');
+  const decNotFound = await probeApi.decideCasualOrWorkRoute({ cfg: cfgRoute5, moduleKey: 'preset', userText: '找不到你新增的彩蛋条目', lastAssistantMsg: lastWorkMsg });
+  assert.equal(decNotFound.mode, 'work', 'QA5-5: 「找不到新增条目」必须走工作');
+  const decCasual5 = await probeApi.decideCasualOrWorkRoute({ cfg: cfgRoute5, moduleKey: 'preset', userText: '今晚吃什么', lastAssistantMsg: lastWorkMsg });
+  assert.equal(decCasual5.mode, 'casual', 'QA5-5: 上轮工作后转日常闲聊不得被误伤');
+
+  // QA5-6: 闲聊提示词默认输出保持不变（黄金基线），仅在有上轮工作交接时追加提醒
+  const casualBase5 = probeApi.buildCasualSystemPrompt({ dept: 'preset', staticPersonaBlock: '人设块' });
+  const hint5 = probeApi.buildCasualPendingWorkNote(lastWorkMsg);
+  assert.ok(hint5.includes('上轮有未落地的改动') && hint5.includes('未命中'), 'QA5-6: 上轮未命中详情必须进入交接提醒');
+  assert.ok(hint5.includes('[MKW_ESCALATE_WORK]'), 'QA5-6: 交接提醒必须要求输出升级标记');
+  assert.equal(probeApi.buildCasualPendingWorkNote({ role: 'assistant', routeKind: 'casual', _isPureChat: true, content: '聊完了' }), '', 'QA5-6: 纯闲聊消息不得生成工作交接提醒');
+  const casualWithHint5 = probeApi.buildCasualSystemPrompt({ dept: 'preset', staticPersonaBlock: '人设块', pendingWorkNote: hint5 });
+  assert.ok(casualWithHint5.includes('上轮工作交接提醒'), 'QA5-6: 传入交接提示时必须追加提醒块');
+  assert.equal(casualBase5.includes('上轮工作交接提醒'), false, 'QA5-6: 未传交接提示时默认提示词不得变化');
+  const sysPrompt5 = String(PA.PRESET_AI_SYSTEM_PROMPT || '');
+  assert.ok(sysPrompt5.includes('entries') && sysPrompt5.includes('triggerMode'), 'QA5-6b: 统筹系统提示词必须说明 entries 预设结构与字段');
+}
+
+// QA 第六批：策划页闲聊消息组装回归（2.1.7 曾因 lastWbAi 作用域错误导致策划闲聊必报 ReferenceError）
+{
+  const baseWbTurnArgs = {
+    chatHandoffCommitBlock: '',
+    turnAttachments: [],
+    userText: '好的，辛苦了，你们三个别忘了吃晚饭啊',
+    wbUseCasualRoute: true,
+    activeModKey: 'card_mod',
+    modRoute: { memMode: 'disabled', apiMode: 'custom', endpoint: { id: 'ep_qa6', name: 'QA6', model: 'mock', stream: false } },
+    curChatCardKey: 'qa6_card',
+    curChatCardName: '测试角色',
+    systemPrompt: '测试工作提示词',
+    validHistory: [{ role: 'user', content: '好的，辛苦了，你们三个别忘了吃晚饭啊' }],
+    wbRouteDec: { mode: 'casual', route: { apiMode: 'custom', endpoint: { id: 'ep_qa6', name: 'QA6', model: 'mock', stream: false } } },
+  };
+  const wbTurnPlain = await probeApi.buildChatTurnMessages({
+    ...baseWbTurnArgs,
+    activePool: [{ role: 'assistant', routeKind: 'work', content: '刚才的改动已经完成', ts: Date.now() - 60 * 1000 }],
+  });
+  assert.ok(Array.isArray(wbTurnPlain.messages) && wbTurnPlain.messages.length > 0, 'QA6-1: 策划闲聊消息组装不得抛 ReferenceError');
+  const wbSysPlain = (wbTurnPlain.messages.find((m) => m.role === 'system') || {}).content || '';
+  assert.ok(wbSysPlain.includes('日常闲聊'), 'QA6-1: 策划闲聊必须使用轻装闲聊提示词');
+  assert.equal(wbSysPlain.includes('上轮工作交接提醒'), false, 'QA6-1: 上轮无具体工作产物时不得附加交接提醒');
+
+  const wbTurnWithMiss = await probeApi.buildChatTurnMessages({
+    ...baseWbTurnArgs,
+    userText: '你这没缝好啊',
+    activePool: [{
+      role: 'assistant',
+      routeKind: 'work',
+      content: '补丁已应用',
+      ts: Date.now() - 60 * 1000,
+      generatedFiles: [{ action: 'patch', filename: '多格漫画自用.json', outputName: '多格漫画自用_已修改.json', changed: true, misses: ['条目「彩蛋」未命中片段: old egg'] }],
+    }],
+    validHistory: [{ role: 'user', content: '你这没缝好啊' }],
+  });
+  const wbSysMiss = (wbTurnWithMiss.messages.find((m) => m.role === 'system') || {}).content || '';
+  assert.ok(wbSysMiss.includes('上轮工作交接提醒') && wbSysMiss.includes('未命中'), 'QA6-2: 上轮文件补丁未命中时策划闲聊应附带交接提醒');
+  assert.ok(wbSysMiss.includes('[MKW_ESCALATE_WORK]'), 'QA6-2: 交接提醒必须要求输出升级标记');
 }
 
 console.log('电脑端沙盒全量自检通过: 30个模块 + 6栏2字导航(统筹→策划→质检→选角→图库→运维) + 全员幕后群像 + 独立预设工作台(AI/手工) + 菜单挂载 + 销毁清理全部正常!');

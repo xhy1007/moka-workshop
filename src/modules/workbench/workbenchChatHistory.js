@@ -193,6 +193,9 @@ async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCo
 }
 
 async function buildChatTurnMessages({ chatHandoffCommitBlock, turnAttachments, userText, wbUseCasualRoute, activeModKey, modRoute, activePool, curChatCardKey, curChatCardName, systemPrompt, validHistory, wbRouteDec }) {
+    const lastWbAi = Array.isArray(activePool)
+      ? [...activePool].reverse().find((x) => x && x.role === 'assistant')
+      : null;
     const looksLikeChatWork = Boolean(chatHandoffCommitBlock)
       || (Array.isArray(turnAttachments) && turnAttachments.length > 0)
       || /世界书|条目|角色卡|套皮|同人|匹配|资料库|通用库|图鉴|选角|新建|修改|删除|重写|补丁|json|开场白|人设|导出/i.test(String(userText || ''));
@@ -235,6 +238,7 @@ async function buildChatTurnMessages({ chatHandoffCommitBlock, turnAttachments, 
             ? MKW_Personas.buildPersonaSystemBlock({ dept: 'chat', cardKey: curChatCardKey, cardName: curChatCardName, isCasual: true })
             : '',
           summary: (chatSummary && modRoute.memMode !== 'disabled') ? chatSummary : '',
+          pendingWorkNote: typeof buildCasualPendingWorkNote === 'function' ? buildCasualPendingWorkNote(lastWbAi) : '',
         })
       : '';
     const messages = [

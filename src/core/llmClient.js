@@ -2096,13 +2096,50 @@ function renderWorkReplyMarkdownUncached(rawText, escFn) {
   return `<div class="mkw-work-md">${blocks.join('')}</div>`;
 }
 
-function buildCasualSystemPrompt({ dept = 'preset', staticPersonaBlock = '', summary = '' } = {}) {
+function buildCasualPendingWorkNote(lastAssistantMsg = null) {
+  if (!lastAssistantMsg || lastAssistantMsg.role !== 'assistant') return '';
+  if (lastAssistantMsg._isPureChat || lastAssistantMsg.routeKind === 'casual') return '';
+  const ts = Number(lastAssistantMsg.ts || lastAssistantMsg.timestamp || 0);
+  if (ts && Date.now() - ts > 30 * 60 * 1000) return '';
+  const genFiles = Array.isArray(lastAssistantMsg.generatedFiles) ? lastAssistantMsg.generatedFiles : [];
+  const missLines = [];
+  genFiles.forEach((g) => {
+    if (!g || typeof g !== 'object') return;
+    const ms = Array.isArray(g.misses) ? g.misses : [];
+    const fname = String(g.outputName || g.filename || '文件');
+    if (ms.length > 0) {
+      missLines.push(`《${fname}》${ms.length} 处未命中：${ms.slice(0, 2).map((x) => String(x)).join('；')}`);
+    } else if (g.action !== 'create' && g.changed === false) {
+      missLines.push(`《${fname}》实际 0 处生效`);
+    }
+  });
+  const hasOps = Boolean(
+    (Array.isArray(lastAssistantMsg.validOps) && lastAssistantMsg.validOps.length > 0)
+    || (Array.isArray(lastAssistantMsg.validWbOps) && lastAssistantMsg.validWbOps.length > 0)
+    || (Array.isArray(lastAssistantMsg.validRxOps) && lastAssistantMsg.validRxOps.length > 0)
+    || genFiles.length > 0
+    || lastAssistantMsg.parsed
+    || lastAssistantMsg.diagResult
+  );
+  if (!hasOps && missLines.length === 0) return '';
+  const lines = [
+    '上一轮你刚在工作模式交付了具体改动，老板这句话很可能是在验收、质疑或要求补做，不是闲聊。',
+  ];
+  if (missLines.length > 0) {
+    lines.push(`上轮有未落地的改动：${missLines.slice(0, 3).join(' | ')}${missLines.length > 3 ? ' …' : ''}`);
+  }
+  lines.push('若老板这句话含找不到、没生效、没缝好、漏了、不对、补一下、重来等意思，必须在回复最开头输出 [MKW_ESCALATE_WORK] 并紧跟一句简短交接提示，严禁用闲聊口吻反问老板或让他重述。');
+  return lines.join('\n');
+}
+
+function buildCasualSystemPrompt({ dept = 'preset', staticPersonaBlock = '', summary = '', pendingWorkNote = '' } = {}) {
   const deptName = dept === 'chat' ? '策划' : (dept === 'diag' ? '质检' : '统筹');
   return [
     `当前是玩家在幕后工坊「${deptName}」对话框里与你的日常闲聊（无需改预设/世界书/角色卡/变量，严禁输出 JSON 补丁、代码块或工程模板）。`,
     '按下方值班同事性格用自然现代白话像微信好友一样轻松聊天：字数跟老板的话走，对方只发一句短话时直接回 1~2 句短口语（约 15~60 字，默认 1 段，聊兴起最多拆 2 个短段、段间空一行），严禁为了凑段数硬写三段长文；严禁每轮主动报备自己此刻在干嘛、喝什么或播报同事排班，严禁每轮末尾固定抛反问句或催睡觉，接完梗自然收住即可；若对方托你给其他同事带话，按自己性格自然应下即可。',
     '工坊六部门常识：统筹管预设/正则/脚本/独立文件，策划管世界书/角色卡/通用套皮资料库，质监管实时变量与正文纠偏，选角管同人图鉴匹配与批量套皮写入通用资料库，图库管生图/相册，运维管接口与记忆。',
     '若本轮消息或附带图片实际上是具体的酒馆/预设/世界书/变量/同人套皮匹配/修 Bug 工程需求，或是老板在追问/质疑刚才交付的工作漏做了什么、要求补做或返工（例如“你没做XX吗”“漏了XX”“重新匹配一下”），严禁用闲聊口吻敷衍或反问老板自己报名单，必须在回复最开头输出 [MKW_ESCALATE_WORK] 并紧跟一句简短的交接提示。',
+    pendingWorkNote ? `<上轮工作交接提醒>\n${pendingWorkNote}\n</上轮工作交接提醒>` : '',
     staticPersonaBlock,
     summary ? `<较早一起共事时的大概印象（仅作自然回忆参考，勿提“压缩/摘要/备忘录”，时间只用模糊口语）>
 ${summary}
@@ -2126,7 +2163,7 @@ function parseCasualRouterVerdict(rawText) {
 
 const SHARED_OFFICE_WORK_REGEX = /方案[一二三四五六七八九十\dA-Za-z]?|第[一二三四五1-5](?:个|套)?方案|(?:先用|就用|采用|采纳|选|按)(?:方案|第[一二三四五1-5]|A|B|C)|怎么改|帮我改|找你改|帮我查|帮我看|帮我审|帮我写|改一下|改一改|改掉|改成|改为|改吧|重改|大改|微调|调整|优化|润色|精修|重构|扩写|缩写|删掉|去掉|加一条|删一条|补一条|替换|合并|拆分|落地|落盘|动手改|开始改|直接改|按这个改|按这个来|拍板|写一个|生成一个|对比一下|核对|排查|分析一下|规则|条款|逻辑|机制|触发条件|权重|阈值|公式|版本|patch/i;
 const WORK_FOLLOWUP_HEAD_REGEX = /^(?:行|好|好的|可以|就按|按刚才|按上面|按这个|先用|就用|采用|采纳|选|继续|展开|改吧|动手|执行|应用|来吧|嗯|ok|yes|同意|照做|就这样|没问题|不错|赞同|可行|搞吧|弄吧|开始吧|第[一二三四五1-5])/i;
-const WORK_FOLLOWUP_BODY_REGEX = /再加|顺便|补上|补充|保留|加上|不要第|去掉第|换一个|换成|改回|再看看|再改|太狠|太弱|太强|太长|太短|不够|有点长|有点短|没做|没加|没写|没改|漏了|忘了|不对|重新|重做|重配|怎么没|同人|匹配|资料库|通用库|图鉴|选角/i;
+const WORK_FOLLOWUP_BODY_REGEX = /再加|顺便|补上|补充|保留|加上|不要第|去掉第|换一个|换成|改回|再看看|再改|太狠|太弱|太强|太长|太短|不够|有点长|有点短|没做|没加|没写|没改|漏了|忘了|不对|重新|重做|重配|怎么没|同人|匹配|资料库|通用库|图鉴|选角|没缝|缝版|没缝合|没修好|没弄好|没搞对|没改对|没生效|未生效|没落地|没加上|没写进去|没找到|找不到|少了一条|缺了|错了|报错|你改的|你写的|你新增|刚才|刚刚|上一步|返工|返修|失败/i;
 const CASUAL_CLOSING_REGEX = /(?:晚安|早安|睡觉|早点睡|休息|吃饭|吃啥|吃什么|午饭|晚饭|早餐|宵夜|下班|摸鱼|辛苦了|拜拜|再见)/i;
 
 async function decideCasualOrWorkRoute({
@@ -2163,6 +2200,10 @@ async function decideCasualOrWorkRoute({
       (Array.isArray(lastAssistantMsg.validOps) && lastAssistantMsg.validOps.length > 0 && !lastAssistantMsg.staged)
       || (Array.isArray(lastAssistantMsg.validWbOps) && lastAssistantMsg.validWbOps.length > 0 && !lastAssistantMsg.wbApplied)
       || (lastAssistantMsg.parsedOps && !lastAssistantMsg.appliedSnapshot)
+      || (Array.isArray(lastAssistantMsg.generatedFiles) && lastAssistantMsg.generatedFiles.some((g) => g && (
+        (g.action !== 'create' && ((Array.isArray(g.misses) && g.misses.length > 0) || g.changed === false))
+        || (Array.isArray(g.misses) && g.misses.length > 0)
+      )))
       || (lastAssistantMsg.diagResult && (lastAssistantMsg.diagResult.messageFix?.needed || lastAssistantMsg.diagResult.variableFix?.needed) && !lastAssistantMsg.msgApplied && !lastAssistantMsg.varApplied)
     )
   );

@@ -10,16 +10,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 
-const VERSION = '2.1.6';
+const VERSION = '2.1.8';
 const REPO_OWNER = 'xhy1007';
 const REPO_NAME = 'moka-workshop';
 
 const CHANGELOG = [
-  '重构版 2.1.6 正式版：模块化整理与完整回归基线，提示词/内置破限与旧数据兼容保持不变',
-  '会话与记忆：策划/质检/统筹归档回载、质检会话加载竞态修复、跨卡记忆注入 10 万 token 超限仅提醒、时间轴记忆完整注入',
-  '世界书与配置：慢读缓存一致性、多书部分失败回滚、双端配置分组时间戳合并、会话归档去重、清库缓存引用修正',
-  '体验与安全：变量编辑器全局搜索/无碰撞路径键/非 stat_data 删除/锁定持久化、统筹与策划桌面拖放上传、主题即时切换、备份提示与安全过滤',
-  '中转策略：超时零重试；仅统筹开启工具时最多一次非超时重试，连续两次报错停止；超时兜底改为 10 分钟无回复且流式 chunk 重置计时',
+  '2.1.8：修复策划页闲聊必定报 ReferenceError（lastWbAi 作用域错误），补齐策划闲聊消息组装回归测试',
+  '2.1.7：预设多格式识别与未命中收口——支持 prompts 标准预设、entries 条目预设、单键包装（如 预设名.entries）、entries 对象映射与 prompts/entries 混用变体',
+  '预设操作：fileOperations preset_ops 自动定位真实条目容器并适配 id/identifier 与 triggerMode/triggerWords/andTriggerWords 字段，绝不凭空创建顶层 prompts，写入后复核结构并展示未命中明细',
+  '分流补强：上轮文件补丁有未命中/0 处生效也计为待办，扩充「没缝好/找不到/没生效/漏了/返工」等追问词，并在闲聊提示词中按需附加上轮工作交接提醒（默认提示词逐字不变）',
+  '兼容性：不改提示词黄金基线、内置破限与旧数据格式；世界书/角色卡/plot 预设不会被误判为预设',
 ];
 
 for (const rel of JS_MODULE_ORDER) {
@@ -53,7 +53,7 @@ const tavernJson = {
   enabled: true,
   name: `幕后工坊${VERSION}`,
   id: 'st-waneng-assistant-137',
-  info: `幕后工坊 ${VERSION}（重构版正式发布：模块化结构与完整回归；含世界书缓存一致性/多书回滚、会话归档回载与加载竞态修复、变量编辑器搜索/路径/删除/锁持久化、桌面拖放上传、双端配置分组合并、10 万 token 记忆提醒、10 分钟无回复兜底等修复；原版功能与提示词 100% 兼容保留）`,
+  info: `幕后工坊 ${VERSION}（2.1.8 修复策划页闲聊 lastWbAi 作用域错误；含 2.1.7 多格式预设识别、preset_ops 写入复核与未命中分流补强；原版功能、提示词与内置破限 100% 兼容保留）`,
   button: {
     enabled: true,
     buttons: [{ name: '幕后工坊', visible: true }]

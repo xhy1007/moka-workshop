@@ -1761,7 +1761,11 @@ const MKW_AutoDiag = (function () {
         ? String(MKW_Personas.buildHandoffGuideBlock('diag') || '').trim()
         : '';
       // diagHandoffCommitBlock 已在 isCasualMode 判定前消费锁定
-      const fullDiagSysPrompt = [systemPrompt, diagPersonaBlock, diagHandoffGuideBlock, diagShiftBlock, diagPersonaMemBlock].filter(Boolean).join('\n\n');
+      const lastAdAiHint = [...priorPool].reverse().find((m) => m && m.role === 'assistant');
+      const diagCasualWorkNote = (isCasualMode && typeof buildCasualPendingWorkNote === 'function')
+        ? buildCasualPendingWorkNote(lastAdAiHint)
+        : '';
+      const fullDiagSysPrompt = [systemPrompt, diagPersonaBlock, diagHandoffGuideBlock, diagShiftBlock, diagPersonaMemBlock, diagCasualWorkNote ? `<上轮工作交接提醒>\n${diagCasualWorkNote}\n</上轮工作交接提醒>` : ''].filter(Boolean).join('\n\n');
       const promptTextWithHandoff = diagHandoffCommitBlock
         ? `${diagHandoffCommitBlock}\n\n${promptText}`
         : promptText;

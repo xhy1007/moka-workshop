@@ -1560,7 +1560,7 @@ const MKW_PresetStudioUi = (function () {
                 </div>
                 ${effectLine}
                 ${gf.reason ? `<div class="tr-muted" style="font-size:11px;">${esc(gf.reason)}</div>` : ''}
-                ${gf.misses?.length ? `<div style="font-size:10.5px;color:#b45309;">⚠️ ${gf.misses.length} 处片段未命中，点「查看改动对比」确认</div>` : ''}
+                ${gf.misses?.length ? `<div style="font-size:10.5px;color:#b45309;line-height:1.45;word-break:break-word;">⚠️ ${gf.misses.length} 处未命中：${esc(gf.misses.slice(0, 3).join('；'))}${gf.misses.length > 3 ? ' …' : ''}${gf.schema?.label ? `（格式：${esc(gf.schema.label)}）` : ''}，点「查看改动对比」确认</div>` : ''}
                 ${gf.jsonError ? `<div style="font-size:10.5px;color:#dc2626;">错误：${esc(gf.jsonError)}</div>` : ''}
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
                   <button type="button" class="tr-btn xs mkw-ps-dl-file" data-midx="${msgIdx}" data-fidx="${fIdx}">⬇️ 下载文件</button>
