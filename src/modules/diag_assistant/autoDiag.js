@@ -461,21 +461,45 @@ const MKW_AutoDiag = (function () {
   function getCustomWbSelection() { return getSelectedWbMap(); }
   function saveCustomWbSelection() {}
 
+  let ensureSessionPromise = null;
+  let ensureSessionPromiseKey = '';
+  let ensureSessionSeq = 0;
   async function ensureSessionLoaded(force = false) {
     const key = getDiagSessionKey();
     if (!force && loadedKey === key) return history;
-    loadedKey = key;
-    try {
-      if (typeof loadDiagChatSession === 'function') {
-        const res = await loadDiagChatSession(key);
-        history = Array.isArray(res?.history) ? res.history : [];
-        diagSummary = String(res?.summary || '');
-      }
-    } catch {
+    if (!force && ensureSessionPromise && ensureSessionPromiseKey === key) return ensureSessionPromise;
+    if (loadedKey !== key) {
+      loadedKey = '';
       history = [];
       diagSummary = '';
     }
-    return history;
+    const seq = ++ensureSessionSeq;
+    ensureSessionPromiseKey = key;
+    const p = (async () => {
+      try {
+        if (typeof loadDiagChatSession === 'function') {
+          const res = await loadDiagChatSession(key);
+          if (getDiagSessionKey() !== key || seq !== ensureSessionSeq) return history;
+          const archived = Array.isArray(res?.archivedHistory) ? res.archivedHistory : [];
+          const active = Array.isArray(res?.history) ? res.history : [];
+          history = archived.concat(active);
+          diagSummary = String(res?.summary || '');
+        }
+      } catch {
+        if (getDiagSessionKey() === key && seq === ensureSessionSeq) {
+          history = [];
+          diagSummary = '';
+        }
+      }
+      if (getDiagSessionKey() === key && seq === ensureSessionSeq) loadedKey = key;
+      if (seq === ensureSessionSeq) {
+        ensureSessionPromise = null;
+        ensureSessionPromiseKey = '';
+      }
+      return history;
+    })();
+    ensureSessionPromise = p;
+    return p;
   }
 
   async function persistSession() {
@@ -1839,6 +1863,7 @@ const MKW_AutoDiag = (function () {
             break;
           }
           lastErr = err?.message || String(err);
+          if (err?.name === 'TimeoutError' || err?.code === 'ETIMEDOUT') break;
         }
       }
 

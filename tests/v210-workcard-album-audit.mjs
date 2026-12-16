@@ -4,18 +4,20 @@ import path from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { readWorkbenchUiSource, readUiSource, readAlbumUiSource } from './source-helpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
 function read(rel) {
-  return fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  return readUiSource(ROOT, rel);
 }
+const CUR_VERSION = JSON.parse(read('dist/version.json')).version;
 
 // 1. 提取并沙箱执行 renderWorkReplyMarkdown
 const llmSrc = read('src/core/llmClient.js');
-const fnStart = llmSrc.indexOf('function renderWorkReplyMarkdown(');
-assert.ok(fnStart >= 0, 'llmClient.js 必须定义 renderWorkReplyMarkdown');
+const fnStart = llmSrc.indexOf('const _workReplyMdCacheByEsc');
+assert.ok(fnStart >= 0, 'llmClient.js 必须定义 renderWorkReplyMarkdown 及缓存');
 const fnEnd = llmSrc.indexOf('\nfunction buildCasualSystemPrompt(', fnStart);
 assert.ok(fnEnd > fnStart, 'renderWorkReplyMarkdown 结束边界应可定位');
 const fnCode = llmSrc.slice(fnStart, fnEnd);
@@ -81,9 +83,9 @@ assert.ok(cssSrc.includes('#trtp_wn_modal .tr-msg.ai.mkw-casual-seg'), '三部�
 // 3. 图库防卡死优化校验
 const constSrc = read('src/core/constants.js');
 const albSvc = read('src/modules/album/albumService.js');
-const albUi = read('src/modules/album/albumUi.js');
+const albUi = readAlbumUiSource(ROOT);
 
-assert.ok(constSrc.includes("const EXT_VERSION = '2.1.1';"), '版本号必须升至 2.1.0');
+assert.ok(constSrc.includes(`const EXT_VERSION = '${CUR_VERSION}';`), '版本号必须与当前版本一致');
 assert.ok(constSrc.includes('const ALBUM_DB_VER = 3;'), '图库 IndexedDB 版本必须升至 3');
 assert.ok(albSvc.includes("createIndex('by_albumId', 'albumId'"), 'photos 表升级必须创建 by_albumId 索引');
 assert.ok(albSvc.includes('scheduleLegacyThumbMigration('), '读取 photos 时必须剥离老图 thumbBlob 并后台分批迁移');
@@ -115,9 +117,9 @@ assert.ok(shelfBody.includes('const photosByAlbum = new Map()'), '封面列表�
 assert.ok(!shelfBody.includes('albState.allPhotos.filter('), '封面列表不得在每张卡片里全量 filter allPhotos');
 
 // 4. 校验 dist 产物与固定脚本 ID
-const distJson = JSON.parse(read('dist/幕后工坊2.1.1.json'));
+const distJson = JSON.parse(read('dist/moka-workshop.json'));
 assert.equal(distJson.id, 'st-waneng-assistant-137', '固定脚本 ID 不得漂移');
-assert.equal(distJson.name, '幕后工坊2.1.1', '导出 JSON 名称必须为 幕后工坊2.1.0');
+assert.equal(distJson.name, `幕后工坊${CUR_VERSION}`, '导出 JSON 名称必须包含当前版本号');
 assert.ok(distJson.content.includes('renderWorkReplyMarkdown'), '打包产物必须包含 renderWorkReplyMarkdown');
 
 console.log('✅ v2.1.0 专项回归测试全部通过（工作回复排版+XSS防护+三部门通用+图库防卡死优化+产物校验）');

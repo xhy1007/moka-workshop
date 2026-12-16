@@ -543,9 +543,10 @@ async function albumExtractImagesFromZip(zipFile) {
     const entryName = dec.decode(u8.subarray(pos + 46, pos + 46 + nameLen));
     pos += 46 + nameLen + extraLen + commentLen;
 
-    if (!entryName || entryName.endsWith('/') || entryName.includes('__MACOSX/')) continue;
-    const baseName = entryName.split('/').pop() || '';
-    if (!baseName || baseName.startsWith('._') || !IMG_EXT_RE.test(baseName)) continue;
+    const zipPathSegments = String(entryName || '').split(/[/\\]/).filter(Boolean);
+    if (!entryName || /[/\\]$/.test(entryName) || zipPathSegments.includes('..') || entryName.replace(/\\/g, '/').includes('__MACOSX/')) continue;
+    const baseName = zipPathSegments.pop() || '';
+    if (!baseName || baseName === '.' || baseName === '..' || baseName.startsWith('._') || !IMG_EXT_RE.test(baseName)) continue;
     if (uncompSize > ZIP_MAX_FILE_BYTES || totalDecompressedBytes + uncompSize > ZIP_MAX_TOTAL_BYTES) continue;
 
     if (localOffset + 30 > u8.length || view.getUint32(localOffset, true) !== 0x04034b50) continue;
@@ -903,7 +904,7 @@ async function albumGetCharNameSuggestions() {
 // =========================================================================
 // v0.7.6: 提示词 NSFW 自动识别 + 聊天生图一键采集 + 纯前端 ZIP 打包导出
 // =========================================================================
-const NSFW_POS_RE = /(?:^|[\s,，、(\[{'"`])(nsfw|explicit|rating:explicit|r-?18|uncensored|pussy|penis|sex|cum|nipples|nude|naked)(?:$|[\s,，、)\]}'"`:;])/i;
+const NSFW_POS_RE = /(?:^|[\s,，、(\[{'"`])(nsfw|explicit|rating:explicit|r-?18|uncensored|pussy|penis|sex|cum|nipples?|nude|naked|全裸|裸体|成人向?|色情)(?:$|[\s,，、)\]}'"`:;])/i;
 
 function extractPositivePromptFromText(raw) {
   let s = String(raw || '').trim();
@@ -1042,7 +1043,7 @@ async function albumDetectNsfwFromImage(blob, domPromptText = '') {
       }
     }
     for (const posPrompt of candidates) {
-      if (posPrompt && NSFW_POS_RE.test(posPrompt)) return true;
+      if (posPrompt && NSFW_POS_RE.test(String(posPrompt).replace(/_/g, ' '))) return true;
     }
   } catch {}
   return false;
@@ -1183,6 +1184,7 @@ function isSafeAlbumImageUrl(rawUrl) {
   if (!s) return false;
   if (/^(?:javascript|vbscript|file|chrome-extension):/i.test(s)) return false;
   if (/^\/\//.test(s)) return false;
+  if (/["'<>`]/.test(s)) return false;
   if (/^https?:\/\//i.test(s)) return true;
   if (/^blob:/i.test(s)) return true;
   if (/^(?:\/|\.\/|\.\.\/)/.test(s)) return true;

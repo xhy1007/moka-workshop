@@ -724,7 +724,8 @@ const MKW_PresetAi = (function () {
 
     for (const raw of list) {
       if (!raw || typeof raw !== 'object') continue;
-      const action = String(raw.action || '').trim().toLowerCase();
+      const rawAction = String(raw.action || '').trim().toLowerCase();
+      const action = rawAction === 'create' ? 'add' : rawAction;
       if (!['add', 'patch', 'update', 'toggle', 'move', 'delete'].includes(action)) continue;
       const id = String(raw.id || '').trim();
       const existing = id ? byId.get(id) : null;
@@ -1326,6 +1327,7 @@ const MKW_PresetAi = (function () {
         attachments,
       };
       let round = 0;
+      let toolAutoRetryUsed = false;
       while (true) {
         if (signal?.aborted) {
           const abErr = new Error('已取消本次请求');
@@ -1365,16 +1367,44 @@ const MKW_PresetAi = (function () {
           } else {
             reqOpts.tools = activeTools;
           }
-          apiRequestCount += 1;
-          resObj = await sendFn(sendMsgs, reqOpts);
+          // 用户策略：仅统筹开启工具时允许最多 1 次非超时/非取消重试；超时、AbortError、payload 超限一律不重试，连续两次报错立即停止
+          while (true) {
+            apiRequestCount += 1;
+            try {
+              resObj = await sendFn(sendMsgs, reqOpts);
+              break;
+            } catch (attemptErr) {
+              const attemptMsg = String(attemptErr?.message || attemptErr || '');
+              const attemptTimeout = attemptErr?.name === 'TimeoutError' || attemptErr?.code === 'ETIMEDOUT';
+              const attemptAbort = attemptErr?.name === 'AbortError' || signal?.aborted;
+              const attemptPayload = typeof classifyUpstreamPayloadError === 'function' ? classifyUpstreamPayloadError(attemptErr) : null;
+              const attemptPayloadBig = attemptPayload?.kind === 'context_length' || attemptPayload?.kind === 'payload_too_large';
+              const attemptUnsupported = round === 0 && /(tool|function|unsupported|not support|400|422|invalid_request)/i.test(attemptMsg);
+              if (attemptAbort || attemptTimeout || attemptPayloadBig || attemptUnsupported
+                || usedCasualModel || businessToolDefs.length <= 0 || toolAutoRetryUsed) {
+                throw attemptErr;
+              }
+              toolAutoRetryUsed = true;
+              if (typeof onToolProgress === 'function') {
+                onToolProgress({
+                  round,
+                  maxRounds: maxToolRounds,
+                  phase: 'retry',
+                  label: '请求失败，正在自动重试 1 次…',
+                  trace: [...toolTrace],
+                });
+              }
+            }
+          }
         } catch (err) {
           const errMsg = String(err?.message || err || '');
+          const isTimeout = err?.name === 'TimeoutError' || err?.code === 'ETIMEDOUT';
           const isAbort = err?.name === 'AbortError' || signal?.aborted;
           const payloadErr = typeof classifyUpstreamPayloadError === 'function' ? classifyUpstreamPayloadError(err) : null;
           const isPayloadTooBig = payloadErr?.kind === 'context_length' || payloadErr?.kind === 'payload_too_large';
-          const looksUnsupported = !isAbort && !isPayloadTooBig && round === 0 && /(tool|function|unsupported|not support|400|422|invalid_request)/i.test(errMsg);
+          const looksUnsupported = !isAbort && !isTimeout && !isPayloadTooBig && !toolAutoRetryUsed && round === 0 && /(tool|function|unsupported|not support|400|422|invalid_request)/i.test(errMsg);
           if (looksUnsupported) {
-            toolFallbackNote = '当前接口不支持工具调用，已自动降级为单轮回复';
+            toolFallbackNote = '当前接口不支持工具调用，已自动降级为单轮回复（已重建无工具附件正文上下文）';
             if (typeof onToolProgress === 'function') {
               onToolProgress({ round: 0, maxRounds: maxToolRounds, phase: 'fallback', label: toolFallbackNote, trace: [] });
             }
@@ -1383,8 +1413,52 @@ const MKW_PresetAi = (function () {
             const fbOpts = { signal, source: '统筹(降级单轮)' };
             delete fbOpts.tools;
             delete fbOpts.tool_choice;
-            const fbMsgs = jb.toolChannel ? coreMessages : messages;
-            reply = await sendFn(fbMsgs, fbOpts);
+            // P1-5：无工具降级时不能复用带“工具按需目录/调用工具”指令的旧 messages，必须重建无工具正文上下文
+            const fbCtxText = buildPresetAiContext({
+              currentPresetName: curPresetName,
+              currentEntries: curEntries,
+              selectedCurrentIds,
+              externalPresets,
+              wbItems,
+              hostAssets,
+              attachments,
+              chatFloors,
+              includeDisabledExt,
+              toolsActive: false,
+              activeToolNames: [],
+              basketIndexMode: false,
+              forceMode: '',
+            });
+            const fbDynamicContextBlock = ctxText && dynamicContextBlock.includes(ctxText) ? dynamicContextBlock.split(ctxText).join(fbCtxText) : dynamicContextBlock;
+            const fbFinalUserText = fbDynamicContextBlock
+              ? fbDynamicContextBlock + '\n\n=== 本轮玩家指令 ===\n' + timedUserText
+              : timedUserText;
+            const fbUserContent = validImages.length > 0
+              ? [
+                  { type: 'text', text: fbFinalUserText },
+                  ...validImages.map((im) => ({ type: 'image_url', image_url: { url: im.dataUrl } })),
+                ]
+              : fbFinalUserText;
+            const fbSysStatic = toolGuideBlock ? String(sysStatic || '').split(toolGuideBlock).join('').trim() : String(sysStatic || '').trim();
+            const fbCoreMessages = [
+              { role: 'system', content: fbSysStatic },
+              ...recentHist,
+              { role: 'user', content: fbUserContent },
+            ];
+            const fbMsgs = jb.toolChannel
+              ? fbCoreMessages
+              : [...(jb.prefix || []), ...fbCoreMessages, ...(jb.suffix || [])];
+            try {
+              reply = await sendFn(fbMsgs, fbOpts);
+            } catch (fbErr) {
+              const fbPayload = typeof classifyUpstreamPayloadError === 'function' ? classifyUpstreamPayloadError(fbErr) : null;
+              if (fbPayload?.kind === 'context_length' || fbPayload?.kind === 'payload_too_large') {
+                const bigErr = new Error('当前接口不支持工具调用，且重建附件正文后的上下文超过接口限制；请先精简文件篮附件或切换为支持工具调用的接口后再试。');
+                bigErr.name = fbErr?.name || 'Error';
+                throw bigErr;
+              }
+              throw fbErr;
+            }
             break;
           }
           throw err;
@@ -1680,6 +1754,9 @@ const MKW_PresetAi = (function () {
       byBook.get(r.book).add(Number(r.uid));
     });
     let closedCount = 0;
+    let touchedBooks = [];
+    let allHostManaged = true;
+    let allEditorHandled = true;
     for (const [bookName, uidSet] of byBook.entries()) {
       const data = await loadWorldbookData(bookName);
       if (!data || !data.entries) continue;
@@ -1693,9 +1770,21 @@ const MKW_PresetAi = (function () {
       });
       if (changed) {
         await saveWorldbookData(bookName, data);
+        const wm = typeof getLastWorldbookWriteMeta === 'function' ? getLastWorldbookWriteMeta() : { hostManaged: false, editorHandledByHost: false };
+        if (!wm.hostManaged) allHostManaged = false;
+        if (!wm.editorHandledByHost) allEditorHandled = false;
+        touchedBooks.push(bookName);
       }
     }
-    try { await refreshHostWorldbookUI(); } catch {}
+    if (touchedBooks.length > 0) {
+      try {
+        await refreshHostWorldbookUI(touchedBooks, true, {
+          skipWorldInfoList: true,
+          skipEditorReload: allEditorHandled,
+          skipEventEmit: allHostManaged,
+        });
+      } catch {}
+    }
     return { ok: true, count: closedCount };
   }
 
@@ -2108,7 +2197,7 @@ const MKW_PresetAi = (function () {
       const act = String(raw.action || '').trim().toLowerCase();
       const targetKey = String(raw.id || raw.identifier || raw.targetId || raw.name || '').trim();
 
-      if (act === 'add') {
+      if (act === 'add' || act === 'create') {
         const id = String(raw.id || raw.identifier || `mkw_p_${Date.now().toString(36)}_${i}`).trim();
         const role = ['system', 'user', 'assistant'].includes(String(raw.role || '').toLowerCase())
           ? String(raw.role).toLowerCase()

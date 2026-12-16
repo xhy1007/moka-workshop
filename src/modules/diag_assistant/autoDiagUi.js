@@ -625,12 +625,24 @@ const MKW_AutoDiagUi = (function () {
           function refreshDiagCtxTokenBadge() {
             if (typeof MKW_AutoDiag?.estimateReadableContextTokens !== 'function') return;
             const mySeq = ++diagCtxTokSeq;
-            MKW_AutoDiag.estimateReadableContextTokens().then((st) => {
+            MKW_AutoDiag.estimateReadableContextTokens().then(async (st) => {
+              let memStat = null;
+              try {
+                const diagCardKeyNow = typeof getCurrentCharacterKeyFast === 'function' ? getCurrentCharacterKeyFast() : '';
+                if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.estimateCrossCardMemoryInjection === 'function') {
+                  memStat = await MKW_Personas.estimateCrossCardMemoryInjection({ dept: 'diag', cardKey: diagCardKeyNow });
+                }
+              } catch {}
               if (disposed || myEpoch !== renderEpoch || mySeq !== diagCtxTokSeq) return;
               const el = cfgCard.querySelector('#mkw_ad_ctx_tok');
               if (!el || !st) return;
               const f = MKW_AutoDiag.formatTokens;
-              el.textContent = `📊 ~${f(st.total)}`;
+              const memoryTokens = memStat ? (Number(memStat.tokens) || 0) : 0;
+              const memoryWarnLimit = (typeof MKW_Personas !== 'undefined' && Number(MKW_Personas.PERSONA_MEMORY_INJECTION_WARN_TOKENS) > 0)
+                ? Number(MKW_Personas.PERSONA_MEMORY_INJECTION_WARN_TOKENS)
+                : 100000;
+              const memoryOver = memoryTokens > memoryWarnLimit;
+              el.textContent = '📊 ~' + f(st.total) + (memoryOver ? ' · ⚠️记忆' + f(memoryTokens) : '');
               const segs = [];
               if (st.floors > 0) segs.push(`楼层~${f(st.floors)}`);
               if (st.regex > 0) segs.push(`正则~${f(st.regex)}`);
@@ -638,7 +650,7 @@ const MKW_AutoDiagUi = (function () {
               if (st.wb > 0) segs.push(`世界书~${f(st.wb)}`);
               if (st.card > 0) segs.push(`设定~${f(st.card)}`);
               if (st.note > 0) segs.push(`备注~${f(st.note)}`);
-              el.title = `质检当前可读约 ${f(st.total)} tok（${segs.join(' · ') || '空'}）；闲聊模式不注入，但仍显示诊断可读总量`;
+              el.title = '质检当前可读约 ' + f(st.total) + ' tok（' + (segs.join(' · ') || '空') + '）；闲聊模式不注入，但仍显示诊断可读总量' + (memoryTokens > 0 ? '；跨卡记忆约 ' + f(memoryTokens) + ' tok' + (memoryOver ? '（超过10万，仍可发送，可自行减少勾选条目/文件）' : '') : '');
             }).catch(() => {});
           }
           hydrateSelectedWbTokensInBg(() => {

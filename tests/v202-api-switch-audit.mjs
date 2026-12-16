@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readWorkbenchUiSource, readUiSource } from './source-helpers.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-const uiSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+const uiSrc = readWorkbenchUiSource(ROOT);
 
 console.log('\n========== 《幕后工坊》v2.0.2 API 多线路切换防串写专项验证 ==========');
 

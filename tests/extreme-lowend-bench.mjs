@@ -6,6 +6,8 @@ import net from 'node:net';
 import crypto from 'node:crypto';
 
 const OUTPUT_DIR = '/working_dir/c_c47e0cac7eab6878/artifacts/file_generation/ttl=63d/output';
+if (!fs.existsSync('/usr/bin/chromium')) { console.log('⏭ 跳过：当前环境未检测到 /usr/bin/chromium（需要真实浏览器/CDP 环境）'); process.exit(0); }
+if (!fs.existsSync(OUTPUT_DIR)) { console.log('⏭ 跳过：当前环境缺少历史测试输出目录，需要真实浏览器/CDP 环境'); process.exit(0); }
 
 class MiniWS {
   constructor(url) { this.url = new URL(url); this.buf = Buffer.alloc(0); }

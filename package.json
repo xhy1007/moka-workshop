@@ -1,12 +1,14 @@
 {
   "name": "moka-workshop",
-  "version": "2.1.5",
+  "version": "2.1.6",
   "private": true,
   "type": "module",
   "license": "AGPL-3.0",
   "description": "《幕后工坊》SillyTavern / TauriTavern 多部门协作脚本",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node tests/run-tests.mjs && node tests/e2e-sillytavern-audit.mjs && node tests/sim-60day-living-workshop.mjs && node tests/stress-verify-v196.mjs"
+    "test": "node tests/run-tests.mjs && node tests/e2e-sillytavern-audit.mjs && node tests/sim-60day-living-workshop.mjs && node tests/stress-verify-v196.mjs",
+    "test:baseline": "node tests/refactor-baseline-audit.mjs",
+    "test:preset-templates": "node tests/refactor-batch2-preset-templates.mjs"
   }
 }

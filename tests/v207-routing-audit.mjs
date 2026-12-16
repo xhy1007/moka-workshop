@@ -4,18 +4,19 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-const DIST_JSON = path.join(ROOT, 'dist', '幕后工坊2.0.7.json');
+const DIST_JSON = path.join(ROOT, 'dist', 'moka-workshop.json');
+const CUR_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist', 'version.json'), 'utf8')).version;
 
 console.log('\n========== 《幕后工坊》v2.0.7 三部门纯脚本分流防偷跑与工作态延续专项测试 ==========');
 
 // S01: 构建产物语法、版本号 2.0.7、固定 ID、零后行断言
 const rawBundle = JSON.parse(fs.readFileSync(DIST_JSON, 'utf-8'));
 assert.equal(rawBundle.id, 'st-waneng-assistant-137', '固定脚本 ID 必须保持 st-waneng-assistant-137');
-assert.ok(String(rawBundle.name || '').includes('2.0.7'), '脚本名必须包含 2.0.7');
+assert.ok(String(rawBundle.name || '').includes(CUR_VERSION), '脚本名必须包含当前版本号');
 const scriptCode = String(rawBundle.content || '');
-new vm.Script(scriptCode, { filename: '幕后工坊2.0.7.json' });
+new vm.Script(scriptCode, { filename: 'moka-workshop.json' });
 assert.ok(!/\(\?<[=!]/.test(scriptCode), '严禁出现正则后行断言 (?<= / (?<!');
-console.log('  ✅ S01: 构建产物 幕后工坊2.0.7.json 语法、固定 ID、版本号与零后行断言校验通过');
+console.log('  ✅ S01: 构建产物 moka-workshop.json 语法、固定 ID、版本号与零后行断言校验通过');
 
 // 加载 llmClient + autoDiag 的纯脚本分流函数
 const ctx = {

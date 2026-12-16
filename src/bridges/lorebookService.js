@@ -522,7 +522,12 @@ async function syncGlobalTaopiBookActivation(force = false) {
       : [];
     if (changed > 0 && generation === taopiSyncGeneration) {
       await saveWorldbookData(GLOBAL_TAOPI_BOOK, data, false);
-      Promise.resolve().then(() => refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], false).catch(() => {}));
+      const wm = getLastWorldbookWriteMeta(GLOBAL_TAOPI_BOOK);
+      Promise.resolve().then(() => refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], false, {
+        skipWorldInfoList: true,
+        skipEditorReload: wm.editorHandledByHost,
+        skipEventEmit: wm.hostManaged,
+      }).catch(() => {}));
     }
     const res = { exists: true, total, active, cardActive, dormant, changed, adoptGroups };
     if (generation !== taopiSyncGeneration) return res;
@@ -586,13 +591,21 @@ async function migrateSingleBookToGlobal() {
     migrated++;
   }
   const normMig = normalizeGlobalTaopiBookLayout(globalData);
+  let lastWriteMeta = null;
   if (migrated > 0 || normMig.changed) {
     await saveWorldbookData(GLOBAL_TAOPI_BOOK, globalData, false);
+    lastWriteMeta = getLastWorldbookWriteMeta(GLOBAL_TAOPI_BOOK);
     invalidateGlobalTaopiSyncCache();
   }
   await syncGlobalTaopiBookActivation();
   await autoEnableWorldbookInHost(GLOBAL_TAOPI_BOOK).catch(() => {});
-  await refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], true).catch(() => {});
+  if (lastWriteMeta) {
+    await refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], true, {
+      skipWorldInfoList: true,
+      skipEditorReload: lastWriteMeta.editorHandledByHost,
+      skipEventEmit: lastWriteMeta.hostManaged,
+    }).catch(() => {});
+  }
   return migrated;
 }
 
@@ -638,13 +651,21 @@ async function migrateLegacyGlobalTaopiBook(legacyBookName = '') {
     migrated++;
   }
   const normRes = normalizeGlobalTaopiBookLayout(newData);
+  let lastWriteMeta = null;
   if (migrated > 0 || normRes.changed) {
     await saveWorldbookData(GLOBAL_TAOPI_BOOK, newData, false);
+    lastWriteMeta = getLastWorldbookWriteMeta(GLOBAL_TAOPI_BOOK);
     invalidateGlobalTaopiSyncCache();
   }
   await syncGlobalTaopiBookActivation().catch(() => {});
   await autoEnableWorldbookInHost(GLOBAL_TAOPI_BOOK).catch(() => {});
-  await refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], true).catch(() => {});
+  if (lastWriteMeta) {
+    await refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], true, {
+      skipWorldInfoList: true,
+      skipEditorReload: lastWriteMeta.editorHandledByHost,
+      skipEventEmit: lastWriteMeta.hostManaged,
+    }).catch(() => {});
+  }
   const totalInNew = Object.values(newData.entries).filter((e) => e && !isTaopiSystemEntry(e)).length;
   return { legacyBook: srcBook, newBook: GLOBAL_TAOPI_BOOK, migrated, skipped, totalInNew };
 }
@@ -707,10 +728,15 @@ async function adoptGlobalCardGroup(oldCardTag) {
     };
     await saveRollbackSnapshot(snapshot);
     await saveWorldbookData(GLOBAL_TAOPI_BOOK, globalData, false);
+    const lastWriteMeta = getLastWorldbookWriteMeta(GLOBAL_TAOPI_BOOK);
     invalidateGlobalTaopiSyncCache();
     await syncGlobalTaopiBookActivation();
     await autoEnableWorldbookInHost(GLOBAL_TAOPI_BOOK).catch(() => {});
-    await refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], true).catch(() => {});
+    await refreshHostWorldbookUI([GLOBAL_TAOPI_BOOK], true, {
+      skipWorldInfoList: true,
+      skipEditorReload: lastWriteMeta.editorHandledByHost,
+      skipEventEmit: lastWriteMeta.hostManaged,
+    }).catch(() => {});
   }
   return { adopted, snapshot, oldTag, newTag };
 }
@@ -732,7 +758,42 @@ let _wbNamesCacheTs = 0;
 let _wbNamesInFlight = null;
 const _wbDataCache = new Map();
 const _wbDataInFlight = new Map();
+const _wbDataCacheEpoch = new Map();
+let _wbDataCacheGlobalEpoch = 0;
 const WB_CACHE_TTL_MS = 2000;
+// 世界书内容缓存：写入成功即回填，宿主实盘后也会通过 WORLDINFO_UPDATED(name, data) 同步刷新，避免每次操作整书重读
+const WB_DATA_CACHE_TTL_MS = 5 * 60 * 1000;
+const WB_DATA_CACHE_MAX_BOOKS = 24;
+const _wbRecentLocalWrites = new Map();
+const _wbWriteMetaByBook = new Map();
+let _lastWorldbookWriteHostManaged = false;
+let _lastWorldbookWriteEditorHandledByHost = false;
+let _wbCacheEventBound = false;
+const _wbCacheEventCleanups = [];
+
+function _getWbCacheEpoch(name) {
+  const key = String(name || '').trim();
+  if (!key) return _wbDataCacheGlobalEpoch;
+  const clean = sanitizeBookName(key);
+  return _wbDataCacheGlobalEpoch + ':' + (Number(_wbDataCacheEpoch.get(key)) || 0) + ':' + (clean ? (Number(_wbDataCacheEpoch.get(clean)) || 0) : 0);
+}
+function _bumpWbCacheEpoch(name = '') {
+  const key = String(name || '').trim();
+  if (!key) {
+    _wbDataCacheGlobalEpoch += 1;
+    _wbDataCacheEpoch.clear();
+    return;
+  }
+  const clean = sanitizeBookName(key);
+  const base = Math.max(Number(_wbDataCacheEpoch.get(key)) || 0, clean ? (Number(_wbDataCacheEpoch.get(clean)) || 0) : 0);
+  const next = base + 1;
+  _wbDataCacheEpoch.set(key, next);
+  if (clean && clean !== key) _wbDataCacheEpoch.set(clean, next);
+  if (_wbDataCacheEpoch.size > 256) {
+    const first = _wbDataCacheEpoch.keys().next().value;
+    if (first !== undefined) _wbDataCacheEpoch.delete(first);
+  }
+}
 
 function _cloneCachedBookData(bookObj) {
   if (!bookObj || typeof bookObj !== 'object') return { entries: {} };
@@ -749,9 +810,122 @@ function _cloneCachedBookData(bookObj) {
   return { ...bookObj, entries: nextEntries };
 }
 
-function invalidateWorldbookCache(bookName = '') {
-  _wbNamesCache = null;
-  _wbNamesCacheTs = 0;
+function _cacheWorldbookData(bookName, dataObj) {
+  const name = String(bookName || '').trim();
+  if (!name) return;
+  _bumpWbCacheEpoch(name);
+  const clean = sanitizeBookName(name);
+  const snap = _cloneCachedBookData(dataObj);
+  const entry = { ts: Date.now(), data: snap };
+  _wbDataCache.set(name, entry);
+  if (clean && clean !== name) _wbDataCache.set(clean, entry);
+  while (_wbDataCache.size > WB_DATA_CACHE_MAX_BOOKS) {
+    const oldestKey = _wbDataCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    _wbDataCache.delete(oldestKey);
+  }
+}
+
+function getLastWorldbookWriteMeta(bookName = '') {
+  const requested = String(bookName || '').trim();
+  if (requested) {
+    const clean = sanitizeBookName(requested);
+    const meta = _wbWriteMetaByBook.get(requested) || (clean ? _wbWriteMetaByBook.get(clean) : null);
+    return meta ? { ...meta } : { hostManaged: false, editorHandledByHost: false };
+  }
+  return {
+    hostManaged: Boolean(_lastWorldbookWriteHostManaged),
+    editorHandledByHost: Boolean(_lastWorldbookWriteEditorHandledByHost),
+  };
+}
+
+function _recordLocalWorldbookWrite(bookName) {
+  const name = String(bookName || '').trim();
+  if (!name) return;
+  const clean = sanitizeBookName(name);
+  const now = Date.now();
+  _wbRecentLocalWrites.set(name, now);
+  if (clean && clean !== name) _wbRecentLocalWrites.set(clean, now);
+  if (_wbRecentLocalWrites.size > 48) {
+    const cutoff = now - 10000;
+    for (const [k, ts] of _wbRecentLocalWrites) {
+      if (ts < cutoff) _wbRecentLocalWrites.delete(k);
+    }
+  }
+}
+
+function handleHostWorldbookUpdatedEvent(name, data) {
+  try {
+    if (!name) {
+      invalidateWorldbookCache();
+      return;
+    }
+    const key = String(name).trim();
+    const clean = sanitizeBookName(key);
+    _wbNamesCache = null;
+    _wbNamesCacheTs = 0;
+    if (data && typeof data === 'object' && data.entries && typeof data.entries === 'object') {
+      _cacheWorldbookData(key, normalizeBookObject(data));
+      return;
+    }
+    // 无数据负载事件无法区分自身回声与真实外部修改，统一失效缓存，避免静默吞掉外部更新
+    _wbDataCache.delete(key);
+    if (clean) _wbDataCache.delete(clean);
+  } catch {
+    try { invalidateWorldbookCache(name); } catch {}
+  }
+}
+
+function bindWorldbookCacheEventSync() {
+  if (_wbCacheEventBound) return true;
+  try {
+    const ctx = getSTContext();
+    const topWin = getTopWin();
+    const es = ctx?.eventSource || topWin?.eventSource;
+    const et = ctx?.event_types || topWin?.event_types || {};
+    const evtName = et.WORLDINFO_UPDATED || 'worldinfo_updated';
+    if (es && typeof es.on === 'function') {
+      es.on(evtName, handleHostWorldbookUpdatedEvent);
+      _wbCacheEventCleanups.push(() => {
+        try {
+          if (typeof es.removeListener === 'function') es.removeListener(evtName, handleHostWorldbookUpdatedEvent);
+          else if (typeof es.off === 'function') es.off(evtName, handleHostWorldbookUpdatedEvent);
+        } catch {}
+      });
+      _wbCacheEventBound = true;
+      return true;
+    }
+    const eon = typeof eventOn === 'function' ? eventOn : topWin?.eventOn;
+    if (typeof eon === 'function') {
+      const ret = eon(evtName, handleHostWorldbookUpdatedEvent);
+      _wbCacheEventCleanups.push(() => {
+        try {
+          if (ret && typeof ret.stop === 'function') { ret.stop(); return; }
+          const rem = (typeof eventRemoveListener === 'function' ? eventRemoveListener : null) || topWin?.eventRemoveListener;
+          if (typeof rem === 'function') rem(evtName, handleHostWorldbookUpdatedEvent);
+        } catch {}
+      });
+      _wbCacheEventBound = true;
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+function unbindWorldbookCacheEventSync() {
+  while (_wbCacheEventCleanups.length > 0) {
+    const fn = _wbCacheEventCleanups.pop();
+    try { fn(); } catch {}
+  }
+  _wbCacheEventBound = false;
+}
+
+function invalidateWorldbookCache(bookName = '', opts = {}) {
+  _bumpWbCacheEpoch(bookName);
+  if (!opts || !opts.keepNames) {
+    _wbNamesCache = null;
+    _wbNamesCacheTs = 0;
+  }
   if (bookName) {
     const clean = sanitizeBookName(bookName);
     _wbDataCache.delete(String(bookName).trim());
@@ -996,26 +1170,34 @@ async function loadWorldbookData(bookName, force = false) {
   const now = Date.now();
   if (!force && _wbDataCache.has(name)) {
     const cached = _wbDataCache.get(name);
-    if (cached && (now - cached.ts) < WB_CACHE_TTL_MS) {
+    if (cached && (now - cached.ts) < WB_DATA_CACHE_TTL_MS) {
       return _cloneCachedBookData(cached.data);
     }
     _wbDataCache.delete(name);
   }
+  const startEpoch = _getWbCacheEpoch(name);
   if (!force && _wbDataInFlight.has(name)) {
-    return _cloneCachedBookData(await _wbDataInFlight.get(name));
+    const inflight = _wbDataInFlight.get(name);
+    if (inflight && inflight.epoch === startEpoch) {
+      return _cloneCachedBookData(await inflight.promise);
+    }
   }
   const p = _loadWorldbookDataUncached(name).then((loaded) => {
     const norm = loaded && typeof loaded === 'object' ? loaded : { entries: {} };
-    _wbDataCache.set(name, { ts: Date.now(), data: _cloneCachedBookData(norm) });
-    if (_wbDataCache.size > 24) {
-      const oldestKey = _wbDataCache.keys().next().value;
-      if (oldestKey !== undefined) _wbDataCache.delete(oldestKey);
+    if (_getWbCacheEpoch(name) !== startEpoch) {
+      const clean = sanitizeBookName(name);
+      const cached = _wbDataCache.get(name) || (clean ? _wbDataCache.get(clean) : null);
+      if (cached && (Date.now() - cached.ts) < WB_DATA_CACHE_TTL_MS) return _cloneCachedBookData(cached.data);
+      return norm;
     }
+    _cacheWorldbookData(name, norm);
     return norm;
-  }).finally(() => {
-    _wbDataInFlight.delete(name);
   });
-  _wbDataInFlight.set(name, p);
+  const holder = { epoch: startEpoch, promise: p };
+  p.finally(() => {
+    if (_wbDataInFlight.get(name) === holder) _wbDataInFlight.delete(name);
+  }).catch(() => {});
+  _wbDataInFlight.set(name, holder);
   return _cloneCachedBookData(await p);
 }
 
@@ -1056,10 +1238,23 @@ async function _loadWorldbookDataUncached(name) {
 }
 
 async function saveWorldbookData(bookName, dataObj, isCreateNew = false) {
-  invalidateWorldbookCache(bookName);
+  invalidateWorldbookCache(bookName, { keepNames: !isCreateNew });
   const name = sanitizeBookName(bookName);
   if (!name) throw new Error('目标世界书名称为空');
   const payload = normalizeBookObject(dataObj);
+
+  const finishWrite = (hostManaged, editorHandledByHost = false) => {
+    _lastWorldbookWriteHostManaged = Boolean(hostManaged);
+    _lastWorldbookWriteEditorHandledByHost = Boolean(editorHandledByHost);
+    const meta = { hostManaged: Boolean(hostManaged), editorHandledByHost: Boolean(editorHandledByHost) };
+    const rawKey = String(bookName || name || '').trim();
+    const cleanKey = sanitizeBookName(name);
+    if (rawKey) _wbWriteMetaByBook.set(rawKey, meta);
+    if (cleanKey) _wbWriteMetaByBook.set(cleanKey, meta);
+    _cacheWorldbookData(name, payload);
+    _recordLocalWorldbookWrite(name);
+    return true;
+  };
 
   // 1) 原生扩展模式（world-info.js 可用）
   try {
@@ -1069,10 +1264,11 @@ async function saveWorldbookData(bookName, dataObj, isCreateNew = false) {
         await mod.createNewWorldInfo(name, { interactive: false });
       }
       await mod.saveWorldInfo(name, payload, true);
-      if (typeof mod.updateWorldInfoList === 'function') {
+      // 仅新建世界书需要刷新列表；已有书目改写不触发 /api/settings/get 全量设置拉取
+      if (isCreateNew && typeof mod.updateWorldInfoList === 'function') {
         try { await mod.updateWorldInfoList(); } catch (err) { storageWarning('saveWorldbookData', err); }
       }
-      return true;
+      return finishWrite(true, false);
     }
   } catch (err) { storageWarning('saveWorldbookData', err); }
 
@@ -1083,18 +1279,19 @@ async function saveWorldbookData(bookName, dataObj, isCreateNew = false) {
     if (createFn) {
       try {
         await createFn(name, helperEntries);
-        return true;
+        return finishWrite(true, true);
       } catch (e) {
         const names = await listWorldbookNames();
-        if (names.includes(name)) return true;
+        if (names.includes(name)) return finishWrite(true, true);
         // 失败则继续走下面兜底
       }
     }
   }
   const replaceFn = getHelperFn('createOrReplaceWorldbook');
   if (replaceFn) {
-    await replaceFn(name, helperEntries, { render: 'immediate' });
-    return true;
+    // render 交给宿主默认的 debounced 重载（编辑器打开该书时宿主自己刷新，避免强制 reload 隐藏/无关书目）
+    await replaceFn(name, helperEntries, { render: 'debounced' });
+    return finishWrite(true, true);
   }
 
   // 3) 标准酒馆 REST 接口兜底（序列化写盘前剥离内部 _helperMeta）
@@ -1121,7 +1318,7 @@ async function saveWorldbookData(bookName, dataObj, isCreateNew = false) {
     const txt = await res.text().catch(() => '');
     throw new Error(`保存世界书《${name}》失败 (HTTP ${res.status})${txt ? `：${txt.slice(0, 120)}` : ''}`);
   }
-  return true;
+  return finishWrite(false);
 }
 
 function buildStandardEntry(uid, op, stdRules = {}) {
@@ -1260,7 +1457,12 @@ async function ensureWorldbookExists(bookName, isTaopi = false) {
   const useTaopiTemplate = Boolean(isTaopi) || isTaopiWorldbook(clean, null);
   const initData = useTaopiTemplate ? buildInitialTaopiWorldbookData() : buildInitialBlankWorldbookData();
   await saveWorldbookData(clean, initData, true);
-  await refreshHostWorldbookUI([clean], false);
+  const createWriteMeta = getLastWorldbookWriteMeta(clean);
+  await refreshHostWorldbookUI([clean], false, {
+    skipWorldInfoList: false,
+    skipEditorReload: createWriteMeta.editorHandledByHost,
+    skipEventEmit: false,
+  });
   await autoEnableWorldbookInHost(clean);
   return { name: clean, created: true, isTaopi: useTaopiTemplate };
 }
@@ -1437,41 +1639,89 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
     deltas,
   };
   if (!hasAnyDelta) {
-    return { snapId: null, snapshot, stats, skipped: true };
+    return { snapId: null, snapshot, stats, skipped: true, writtenBooks: {}, writeHostManaged: true };
   }
   await saveRollbackSnapshot(snapshot);
+
+  // 只写入真正发生变化/新建的书目；同一批操作里未命中的书不再整本重写
+  const booksToWrite = [];
+  for (const [bName, st] of bookStates.entries()) {
+    const delta = deltas[bName] || {};
+    const existedBefore = Boolean(snapshotBooks[bName]?.existed);
+    const isNewBook = !existedBefore || !st.existed;
+    const changed = isNewBook
+      || Object.keys(delta.modified || {}).length > 0
+      || (Array.isArray(delta.createdUids) && delta.createdUids.length > 0);
+    if (changed) booksToWrite.push([bName, st]);
+  }
 
   const tx = jointTx || { status: 'writing', startedAt: Date.now(), charName: getCurrentCharInfo()?.name || '' };
   tx.snapshotId = snapshot.id;
   tx.attemptedBooks = [];
   const touched = [];
-  for (const [bName, st] of bookStates.entries()) {
-    tx.attemptedBooks.push(bName);
-    setPendingTx(tx);
-    await saveWorldbookData(bName, st.data, !st.existed);
-    if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
-    touched.push(bName);
+  const writtenBooks = {};
+  let allHostManaged = true;
+  let allEditorHandled = true;
+  try {
+    for (const [bName, st] of booksToWrite) {
+      tx.attemptedBooks.push(bName);
+      setPendingTx(tx);
+      await saveWorldbookData(bName, st.data, !st.existed);
+      const writeMeta = getLastWorldbookWriteMeta(bName);
+      if (!writeMeta.hostManaged) allHostManaged = false;
+      if (!writeMeta.editorHandledByHost) allEditorHandled = false;
+      writtenBooks[bName] = sortEntriesInHostOrder(st.data?.entries || {});
+      if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
+      touched.push(bName);
+    }
+  } catch (writeErr) {
+    if (touched.length > 0) {
+      const partialDeltas = {};
+      for (const bName of touched) {
+        if (deltas && deltas[bName]) partialDeltas[bName] = deltas[bName];
+      }
+      try {
+        await rollbackSnapshot({ ...snapshot, deltas: partialDeltas });
+        if (!jointTx) clearPendingTx();
+      } catch (rollbackErr) {
+        console.warn('[幕后工坊] 多书写入失败后自动回滚未完成:', rollbackErr);
+      }
+    }
+    throw writeErr;
   }
-  await refreshHostWorldbookUI(touched, true);
+  await refreshHostWorldbookUI(touched, true, {
+    skipWorldInfoList: stats.createdBooks.length === 0,
+    skipEditorReload: allEditorHandled,
+    skipEventEmit: allHostManaged,
+  });
   for (const newBook of stats.createdBooks) {
     await autoEnableWorldbookInHost(newBook);
   }
 
   if (!jointTx) clearPendingTx();
-  return { snapId, snapshot, stats };
+  return { snapId, snapshot, stats, writtenBooks, writeHostManaged: allHostManaged };
 }
 
 async function restoreBooksFromPlainMap(booksDataMap) {
   const restored = [];
+  let allHostManaged = true;
+  let allEditorHandled = true;
   for (const [bName, data] of Object.entries(booksDataMap || {})) {
     if (data && typeof data === 'object') {
       await saveWorldbookData(bName, data, false);
+      const writeMeta = getLastWorldbookWriteMeta(bName);
+      if (!writeMeta.hostManaged) allHostManaged = false;
+      if (!writeMeta.editorHandledByHost) allEditorHandled = false;
       if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
       restored.push(bName);
     }
   }
   if (restored.length > 0) {
-    await refreshHostWorldbookUI(restored, true);
+    await refreshHostWorldbookUI(restored, true, {
+      skipWorldInfoList: true,
+      skipEditorReload: allEditorHandled,
+      skipEventEmit: allHostManaged,
+    });
   }
   return restored;
 }
@@ -1481,6 +1731,8 @@ async function rollbackSnapshot(snapshot) {
     throw new Error('快照数据无效，无法回滚');
   }
   const restored = [];
+  let allHostManaged = true;
+  let allEditorHandled = true;
   if (snapshot.deltas && typeof snapshot.deltas === 'object') {
     for (const [bName, delta] of Object.entries(snapshot.deltas)) {
       if (!delta) continue;
@@ -1495,6 +1747,9 @@ async function rollbackSnapshot(snapshot) {
       }
       if (JSON.stringify(curData.entries) === oldEntries) continue;
       await saveWorldbookData(bName, curData, false);
+      const writeMeta = getLastWorldbookWriteMeta(bName);
+      if (!writeMeta.hostManaged) allHostManaged = false;
+      if (!writeMeta.editorHandledByHost) allEditorHandled = false;
       if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
       restored.push(bName);
     }
@@ -1502,12 +1757,19 @@ async function rollbackSnapshot(snapshot) {
     for (const [bName, info] of Object.entries(snapshot.books)) {
       if (info && info.data) {
         await saveWorldbookData(bName, info.data, false);
+        const writeMeta = getLastWorldbookWriteMeta(bName);
+        if (!writeMeta.hostManaged) allHostManaged = false;
+        if (!writeMeta.editorHandledByHost) allEditorHandled = false;
         if (sanitizeBookName(bName) === GLOBAL_TAOPI_BOOK) invalidateGlobalTaopiSyncCache();
         restored.push(bName);
       }
     }
   }
-  await refreshHostWorldbookUI(restored, true);
+  await refreshHostWorldbookUI(restored, true, {
+    skipWorldInfoList: true,
+    skipEditorReload: allEditorHandled,
+    skipEventEmit: allHostManaged,
+  });
   return restored;
 }
 
@@ -1577,19 +1839,43 @@ async function autoEnableWorldbookInHost(bookName) {
   return false;
 }
 
-async function refreshHostWorldbookUI(affectedBookNames = [], forceReloadOpenEditor = false) {
+function isWorldbookEditorPanelVisible(topDoc) {
+  try {
+    if (!topDoc || typeof topDoc.getElementById !== 'function') return false;
+    const root = topDoc.getElementById('WorldInfo');
+    if (!root) return false;
+    if (root.style && root.style.display === 'none') return false;
+    if (root.classList && (root.classList.contains('closed') || root.classList.contains('hidden') || root.classList.contains('display-none'))) return false;
+    if (typeof root.getClientRects === 'function') {
+      const rects = root.getClientRects();
+      if (!rects || rects.length === 0) return false;
+    } else if (typeof root.offsetParent !== 'undefined' && root.offsetParent === null) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function refreshHostWorldbookUI(affectedBookNames = [], forceReloadOpenEditor = false, options = {}) {
   const topWin = getTopWin();
   const topDoc = topWin.document;
   const affectedSet = new Set((affectedBookNames || []).map((n) => sanitizeBookName(n)).filter(Boolean));
+  const opts = options && typeof options === 'object' ? options : {};
+  const skipWorldInfoList = Boolean(opts.skipWorldInfoList);
+  const skipEditorReload = Boolean(opts.skipEditorReload);
+  const skipEventEmit = Boolean(opts.skipEventEmit);
+  const panelVisible = isWorldbookEditorPanelVisible(topDoc);
 
-  // 1) 原生 world-info.js 模块列表与编辑器刷新
+  // 1) 原生 world-info.js 模块列表与编辑器刷新（仅新建书目需要重建列表；条目改写不拉取全量设置）
   try {
     const mod = await getWorldInfoModule();
     if (mod) {
-      if (typeof mod.updateWorldInfoList === 'function') {
+      if (!skipWorldInfoList && typeof mod.updateWorldInfoList === 'function') {
         try { await mod.updateWorldInfoList(); } catch {}
       }
-      if (typeof mod.reloadEditor === 'function') {
+      if (!skipEditorReload && panelVisible && typeof mod.reloadEditor === 'function') {
         for (const bName of affectedSet) {
           try { await mod.reloadEditor(bName); } catch {}
         }
@@ -1597,66 +1883,82 @@ async function refreshHostWorldbookUI(affectedBookNames = [], forceReloadOpenEdi
     }
   } catch {}
 
-  // 1.5) 同步刷新提示词模板（ST-Prompt-Template / EjsTemplate）预加载世界书缓存
+  // 1.5) 提示词模板（ST-Prompt-Template / EjsTemplate）世界书缓存改为空闲/延迟刷新，不阻塞应用流程
   try {
-    if (topWin?.EjsTemplate && typeof topWin.EjsTemplate.refreshWorldInfo === 'function') {
-      await topWin.EjsTemplate.refreshWorldInfo().catch(() => {});
-    }
-  } catch {}
-
-  // 2) 触发酒馆事件总线通知（如有）
-  try {
-    const ctx = getSTContext();
-    const evtName = ctx?.event_types?.WORLDINFO_UPDATED || 'worldinfo_updated';
-    if (ctx?.eventSource?.emit) {
-      if (affectedSet.size > 0) {
-        for (const bName of affectedSet) {
-          try { ctx.eventSource.emit(evtName, bName); } catch {}
-        }
-      } else if (forceReloadOpenEditor) {
-        try { ctx.eventSource.emit(evtName); } catch {}
+    const ejs = topWin?.EjsTemplate;
+    if (ejs && typeof ejs.refreshWorldInfo === 'function') {
+      const runRefresh = () => {
+        try { Promise.resolve(ejs.refreshWorldInfo()).catch(() => {}); } catch {}
+      };
+      if (typeof topWin.requestIdleCallback === 'function') {
+        try { topWin.requestIdleCallback(runRefresh, { timeout: 1500 }); } catch { setTimeout(runRefresh, 60); }
+      } else {
+        setTimeout(runRefresh, 60);
       }
     }
   } catch {}
 
-  // 3) 强制重载当前打开的世界书编辑器（模拟“切走再切回”解决酒馆/TT安卓界面缓存不刷新问题）
-  try {
-    const sel = topDoc.getElementById('world_editor_select');
-    if (sel && sel.tagName === 'SELECT') {
-      const curVal = sel.value;
-      const curOpt = sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
-      const curName = sanitizeBookName(curOpt?.textContent || curVal || '');
-      const shouldReload = Boolean(
-        curVal !== ''
-        && (forceReloadOpenEditor || affectedSet.size === 0 || affectedSet.has(curName) || affectedSet.has(sanitizeBookName(curVal)))
-      );
-      if (shouldReload) {
-        const jq = topWin.jQuery || topWin.$;
-        const fireChange = () => {
-          if (jq) {
-            try { jq(sel).trigger('change'); return; } catch {}
+  // 2) 触发酒馆事件总线通知（宿主助手 API 已自行持久化并广播时不再重复手动广播）
+  if (!skipEventEmit) {
+    try {
+      const ctx = getSTContext();
+      const evtName = ctx?.event_types?.WORLDINFO_UPDATED || 'worldinfo_updated';
+      const es = ctx?.eventSource || topWin?.eventSource;
+      if (es && typeof es.emit === 'function') {
+        if (affectedSet.size > 0) {
+          for (const bName of affectedSet) {
+            try { es.emit(evtName, bName); } catch {}
           }
-          sel.dispatchEvent(new Event('change', { bubbles: true }));
-        };
-        let tempVal = '';
-        if (sel.querySelector('option[value=""]')) {
-          tempVal = '';
-        } else if (sel.options.length > 1) {
-          const other = Array.from(sel.options).find((o) => o.value !== curVal);
-          tempVal = other ? other.value : '';
-        }
-        if (tempVal !== curVal) {
-          sel.value = tempVal;
-          fireChange();
-          await new Promise((r) => setTimeout(r, 40));
-          sel.value = curVal;
-          fireChange();
-        } else {
-          fireChange();
+        } else if (forceReloadOpenEditor) {
+          try { es.emit(evtName); } catch {}
         }
       }
-    }
-  } catch {}
+    } catch {}
+  }
+
+  // 3) 强制重载当前打开的世界书编辑器（只看可见面板与受影响书目，避免后台/无关书目反复 reload）
+  if (!skipEditorReload) {
+    try {
+      const sel = panelVisible ? topDoc.getElementById('world_editor_select') : null;
+      if (sel && sel.tagName === 'SELECT') {
+        const curVal = sel.value;
+        const curOpt = sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+        const curName = sanitizeBookName(curOpt?.textContent || curVal || '');
+        const curValClean = sanitizeBookName(curVal);
+        const shouldReload = Boolean(
+          curVal !== ''
+          && (affectedSet.size === 0
+            ? forceReloadOpenEditor
+            : (affectedSet.has(curName) || affectedSet.has(curValClean)))
+        );
+        if (shouldReload) {
+          const jq = topWin.jQuery || topWin.$;
+          const fireChange = () => {
+            if (jq) {
+              try { jq(sel).trigger('change'); return; } catch {}
+            }
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+          };
+          let tempVal = '';
+          if (sel.querySelector('option[value=""]')) {
+            tempVal = '';
+          } else if (sel.options.length > 1) {
+            const other = Array.from(sel.options).find((o) => o.value !== curVal);
+            tempVal = other ? other.value : '';
+          }
+          if (tempVal !== curVal) {
+            sel.value = tempVal;
+            fireChange();
+            await new Promise((r) => setTimeout(r, 40));
+            sel.value = curVal;
+            fireChange();
+          } else {
+            fireChange();
+          }
+        }
+      }
+    } catch {}
+  }
 }
 
 function normalizeForLooseMatch(str) {

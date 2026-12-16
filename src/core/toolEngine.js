@@ -360,6 +360,50 @@ const MKW_PresetTools = (() => {
     }));
   }
 
+  function detectReDoSRegexPattern(pattern) {
+    const p = String(pattern || '');
+    if (p.length > 4096) return '正则源码超过 4096 字符，已拒绝执行';
+    const stack = [];
+    for (let i = 0; i < p.length; i++) {
+      const ch = p[i];
+      if (ch === '\\') { i++; continue; }
+      if (ch === '[') {
+        let j = i + 1;
+        let esc = false;
+        for (; j < p.length; j++) {
+          if (esc) { esc = false; continue; }
+          if (p[j] === '\\') { esc = true; continue; }
+          if (p[j] === ']') break;
+        }
+        i = j;
+        continue;
+      }
+      if (ch === '(') {
+        const frame = { hasQuant: false };
+        stack.push(frame);
+        if (p[i + 1] === '?') i++;
+        continue;
+      }
+      if (ch === ')') {
+        const frame = stack.pop() || { hasQuant: false };
+        let j = i + 1;
+        while (j < p.length && /\s/.test(p[j])) j++;
+        const next = p[j];
+        let outerQuant = false;
+        if (next === '+' || next === '*' || next === '?') outerQuant = true;
+        else if (next === '{' && /^\{\d+(?:,\d*)?\}/.test(p.slice(j))) outerQuant = true;
+        if (frame.hasQuant && outerQuant) return '检测到嵌套量词（可能触发 ReDoS）';
+        if (outerQuant && stack.length > 0) stack[stack.length - 1].hasQuant = true;
+        continue;
+      }
+      if (ch === '+' || ch === '*' || ch === '?' || (ch === '{' && /^\{\d+(?:,\d*)?\}/.test(p.slice(i)))) {
+        const isGroupPrefixQ = ch === '?' && i > 0 && p[i - 1] === '(';
+        if (!isGroupPrefixQ && stack.length > 0) stack[stack.length - 1].hasQuant = true;
+      }
+    }
+    return '';
+  }
+
   function parseRegexInput(raw, fallbackFlags = 'g') {
     const s = String(raw || '').trim();
     if (!s) throw new Error('findRegex 不能为空');
@@ -932,6 +976,14 @@ const MKW_PresetTools = (() => {
 
       if (fnName === 'test_regex_live') {
         const re = parseRegexInput(args.findRegex, args.flags || 'g');
+        const redosReason = detectReDoSRegexPattern(re.source);
+        if (redosReason) {
+          return {
+            ok: false,
+            summary: '正则存在 ReDoS 风险，已拒绝执行',
+            resultText: JSON.stringify({ blocked: true, reason: redosReason, regexLength: re.source.length }, null, 2),
+          };
+        }
         let text = String(args.sampleText || '');
         let sourceDesc = '自定义测试文本';
         if (!text) {
@@ -945,6 +997,11 @@ const MKW_PresetTools = (() => {
             text = String(lastAi?.mes || chat[chat.length - 1]?.mes || '');
             sourceDesc = '最新 AI 楼层';
           }
+        }
+        let sampleTruncated = false;
+        if (text.length > 8192) {
+          text = text.slice(0, 8192);
+          sampleTruncated = true;
         }
         const matches = [];
         const safeRe = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
@@ -963,6 +1020,7 @@ const MKW_PresetTools = (() => {
           summary: `${sourceDesc}命中 ${matches.length} 处`,
           resultText: JSON.stringify({
             source: sourceDesc,
+            sampleTruncated,
             regex: `/${re.source}/${re.flags}`,
             matchCount: matches.length,
             matches: matches.slice(0, 15),
@@ -1090,7 +1148,10 @@ const MKW_PresetTools = (() => {
         if (segs.length > 0) {
           for (const seg of segs) {
             if (isSensitiveKeyName(seg)) hitSensitivePath = true;
-            if (target && typeof target === 'object' && seg in target) target = target[seg];
+            if (seg === '__proto__' || seg === 'constructor' || seg === 'prototype') {
+              return { ok: false, summary: '路径已拦截', resultText: '变量路径「' + pStr + '」包含危险原型键「' + seg + '」，已拦截。' };
+            }
+            if (target && typeof target === 'object' && Object.prototype.hasOwnProperty.call(target, seg)) target = target[seg];
             else return { ok: false, summary: '路径不存在', resultText: `变量路径「${pStr}」不存在（在 ${seg} 处中断）。` };
           }
         }

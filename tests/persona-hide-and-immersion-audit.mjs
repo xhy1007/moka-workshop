@@ -7,10 +7,12 @@ import net from 'node:net';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
+if (!fs.existsSync('/usr/bin/chromium')) { console.log('⏭ 跳过：当前环境未检测到 /usr/bin/chromium（需要真实浏览器/CDP 环境）'); process.exit(0); }
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
-const BUNDLE_PATH = path.join(ROOT, 'dist', '幕后工坊1.8.14.json');
+const BUNDLE_PATH = path.join(ROOT, 'dist', 'moka-workshop.json');
 
 const bundle = JSON.parse(fs.readFileSync(BUNDLE_PATH, 'utf8'));
 const scriptCode = bundle.content;

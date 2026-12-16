@@ -2,23 +2,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import { readWorkbenchUiSource, readUiSource } from './source-helpers.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-const DIST_JSON = path.join(ROOT, 'dist', '幕后工坊2.0.8.json');
+const DIST_JSON = path.join(ROOT, 'dist', 'moka-workshop.json');
+const CUR_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist', 'version.json'), 'utf8')).version;
 
 console.log('\n========== 《幕后工坊》v2.0.8 顺时针科学排班与跨班次热重开刷新专项测试 ==========');
 
 // S01: 产物完整性校验
 const rawBundle = JSON.parse(fs.readFileSync(DIST_JSON, 'utf-8'));
 assert.equal(rawBundle.id, 'st-waneng-assistant-137', '固定脚本 ID 必须保持 st-waneng-assistant-137');
-assert.ok(String(rawBundle.name || '').includes('2.0.8'), '脚本名必须包含 2.0.8');
+assert.ok(String(rawBundle.name || '').includes(CUR_VERSION), '脚本名必须包含当前版本号');
 const scriptCode = String(rawBundle.content || '');
-new vm.Script(scriptCode, { filename: '幕后工坊2.0.8.json' });
+new vm.Script(scriptCode, { filename: 'moka-workshop.json' });
 assert.ok(!/\(\?<[=!]/.test(scriptCode), '严禁出现正则后行断言 (?<= / (?<!');
-console.log('  ✅ S01: 构建产物 幕后工坊2.0.8.json 语法、固定 ID、版本号与零后行断言校验通过');
+console.log('  ✅ S01: 构建产物 moka-workshop.json 语法、固定 ID、版本号与零后行断言校验通过');
 
 // S02: 跨班次热重开与切页签缓存签名校验
-const wbUiSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf-8');
+const wbUiSrc = readWorkbenchUiSource(ROOT);
 const diagIdxSrc = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/index.js'), 'utf-8');
 assert.ok(wbUiSrc.includes('function getLiveShiftSigForTab(tab)'), 'ui.js 必须定义 getLiveShiftSigForTab');
 assert.ok(wbUiSrc.includes('${curCardKey}|${activeTabPane}|${_modalDirtyRev}|${openShiftSig}'), 'openModal 热重开签名必须包含实时班次键');

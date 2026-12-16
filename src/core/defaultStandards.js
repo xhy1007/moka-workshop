@@ -1,10 +1,9 @@
   // ===== src/defaultStandards.js =====
 /**
- * 双工作模式标准库：
+ * 工作模式标准库：
  * 1) 套皮匹配模式（mode: 'taopi'）：内置《默认套皮标准》+ 用户自定义套皮标准
- * 2) 角色卡自修改模式（mode: 'card_mod'）：
- *    - 普通模式（subMode: 'normal'）：自由对世界书增删改查、多选条目缝合，严格保护变量/状态栏/正则/脚本/代码
- *    - 专家模式（subMode: 'expert'）：暂时留空预留
+ * 2) 角色卡改造模式（mode: 'card_mod'）：当前统一使用角色卡改造工作台；
+ *    旧 subMode 字段与旧标准仅作为旧配置兼容保留
  */
 
 const DEFAULT_TAOPI_WORKFLOW = `<套皮工作流程>

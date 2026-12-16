@@ -189,7 +189,7 @@ const MKW_VariableBridge = (function () {
     const shouldWriteChat = Boolean(writeChatVars) || targetFloor < 0;
     const snapshotId = createSnapshot ? saveSnapshot('变量补丁前', targetFloor, { writeChatVars: shouldWriteChat }) : null;
     const removedKeys = Array.isArray(removedRootKeys)
-      ? removedRootKeys.filter((k) => typeof k === 'string' && k.length > 0 && !Object.prototype.hasOwnProperty.call(patch, k))
+      ? removedRootKeys.filter((k) => typeof k === 'string' && !Object.prototype.hasOwnProperty.call(patch, k))
       : [];
     const hasRemovals = removedKeys.length > 0;
 

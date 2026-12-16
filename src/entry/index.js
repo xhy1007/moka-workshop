@@ -1,4 +1,4 @@
-  // ===== index.js =====
+// ===== src/entry/index.js =====
 /**
  * 幕后工坊 入口文件（兼容 SillyTavern、TT酒馆及 ACU 可视化前端）
  * 默认仅挂载聊天框左侧魔法棒（#extensionsMenu），可在顶栏版本号浮层中自由开启输入框旁图标或贴边半球悬浮球（至少保留 1 个入口）
@@ -276,6 +276,7 @@ function disposeWorkshop() {
     const fn = hostCleanupFns.pop();
     try { fn(); } catch {}
   }
+  try { if (typeof unbindWorldbookCacheEventSync === 'function') unbindWorldbookCacheEventSync(); } catch {}
   try { if (typeof unbindConfigStorageListener === 'function') unbindConfigStorageListener(); } catch {}
   try { if (typeof cancelIdlePersonaHydration === 'function') cancelIdlePersonaHydration(); } catch {}
   try { if (typeof cancelIdleUnloadLocalKb === 'function') cancelIdleUnloadLocalKb(); } catch {}
@@ -289,7 +290,7 @@ function disposeWorkshop() {
   try { if (typeof MKW_AutoDiagPill !== 'undefined') MKW_AutoDiagPill.destroy?.(); } catch {}
   try {
     const topDoc = getTopWin().document;
-    for (const id of [BACKDROP_ID, TOAST_ID, MENU_ITEM_ID, INPUT_BTN_ID, FLOAT_ORB_ID, 'mkw_ad_float_pill']) {
+    for (const id of [BACKDROP_ID, TOAST_ID, MENU_ITEM_ID, INPUT_BTN_ID, FLOAT_ORB_ID, 'mkw_ad_float_pill', 'trtp_wn_inline_style']) {
       const el = topDoc.getElementById(id);
       if (el) el.remove();
     }
@@ -595,6 +596,7 @@ function finishBoot() {
   bindWorkshopVisibilityListeners();
   bindHelperScriptButton();
   bindHostCardSwitchWatcher();
+  try { if (typeof bindWorldbookCacheEventSync === 'function') bindWorldbookCacheEventSync(); } catch {}
   scheduleSilentUpdateCheck();
   if (syncWorkshopEntries()) return;
 

@@ -32,7 +32,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.1.5';
+const EXT_VERSION = '2.1.6';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -101,8 +101,8 @@ const DEFAULT_PROTOCOL_PROMPT = `
 `.trim();
 
 const DEFAULT_CONFIG = {
-  workMode: 'taopi', // 'taopi' 套皮匹配 | 'card_mod' 角色卡自修改
-  cardModSubMode: 'normal', // 'normal' 普通模式 | 'expert' 专家模式（预留）
+  workMode: 'taopi', // 'taopi' 套皮匹配 | 'card_mod' 角色卡改造
+  cardModSubMode: 'normal', // 旧配置兼容保留字段（当前统一使用角色卡改造工作台）
   apiMode: 'custom',
   activeEndpointId: 'ep_default',
   endpoints: [

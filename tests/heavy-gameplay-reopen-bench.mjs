@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process';
 import net from 'node:net';
 import crypto from 'node:crypto';
 
+if (!fs.existsSync('/usr/bin/google-chrome') && !fs.existsSync('/usr/bin/chromium')) { console.log('⏭ 跳过：当前环境未检测到 Chrome/Chromium（需要真实浏览器/CDP 环境）'); process.exit(0); }
+
 const scriptPath = process.argv[2];
 if (!scriptPath || !fs.existsSync(scriptPath)) {
   console.error('Usage: node tests/heavy-gameplay-reopen-bench.mjs <path-to-dist-js>');

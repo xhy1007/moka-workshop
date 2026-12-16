@@ -1,6 +1,6 @@
   // ===== src/cardService.js =====
 /**
- * 专家模式核心引擎：
+ * 角色卡改造核心引擎：
  * - 角色卡完整读取（基础字段、备选开场白、局部正则 regex_scripts、酒馆助手脚本 tavern_helper、聊天变量）
  * - 角色卡局部合并写回（绝不覆盖头像 PNG）
  * - 聊天记录原生 .jsonl 原样克隆封存与覆盖还原（第三方插件 100% 兼容）
@@ -93,7 +93,7 @@ function deepClone(obj) {
 }
 
 /**
- * 读取当前角色卡完整资产结构（供专家模式展示勾选树、发送上下文、以及备份）
+ * 读取当前角色卡完整资产结构（供角色卡改造展示勾选树、发送上下文、以及备份）
  */
 function getCurrentCharacterKeyFast() {
   try {
@@ -219,7 +219,7 @@ function inspectCurrentCharacterCard() {
 }
 
 /**
- * 构建专家模式发送给 AI 的角色卡模块上下文（按用户勾选模块组装）
+ * 构建角色卡改造发送给 AI 的角色卡模块上下文（按用户勾选模块组装）
  */
 function buildExpertCardContext(cardOpts = {}) {
   const info = inspectCurrentCharacterCard();
@@ -388,7 +388,7 @@ async function restoreSealedChatBackup(chatBackupInfo, charName, charAvatar) {
 }
 
 /**
- * 首次通过专家模式改动前：创建当前角色卡的永久「原始元文件」封存包
+ * 首次通过角色卡改造改动前：创建当前角色卡的永久「原始元文件」封存包
  */
 async function createOriginBackupForCurrentCard(extraBookNames = [], userNote = '') {
   const info = inspectCurrentCharacterCard();
@@ -499,7 +499,7 @@ async function mergeWriteCharacterAttributes(avatar, patchPayload) {
 }
 
 /**
- * 将角色卡恢复到指定的 rawSnapshot（用于专家模式撤回、崩溃恢复、还原元文件）
+ * 将角色卡恢复到指定的 rawSnapshot（用于角色卡改造撤回、崩溃恢复、还原元文件）
  */
 async function restoreCharacterFromSnapshot(cardSnap) {
   if (!cardSnap || !cardSnap.avatar) return false;
@@ -540,7 +540,7 @@ async function restoreCharacterFromSnapshot(cardSnap) {
 }
 
 /**
- * 执行专家模式角色卡改动（field / regex / script）
+ * 执行角色卡改造改动（field / regex / script）
  */
 async function applyCardOperations(cardOps) {
   if (!Array.isArray(cardOps) || cardOps.length === 0) {
@@ -755,7 +755,7 @@ async function applyCardOperations(cardOps) {
 
 
 /**
- * 专家模式「🩺 一键排雷诊断」（严格只读扫描全局正则 + 当前角色卡局部正则/脚本/变量 + 最近2楼原始输出，绝不修改全局配置）
+ * 角色卡改造「🩺 一键排雷诊断」（严格只读扫描全局正则 + 当前角色卡局部正则/脚本/变量 + 最近2楼原始输出，绝不修改全局配置）
  */
 function hasUnclosedThinkTag(text) {
   const lower = String(text || '').toLowerCase();

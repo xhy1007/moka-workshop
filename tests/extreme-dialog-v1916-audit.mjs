@@ -2,13 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import { readWorkbenchUiSource, readUiSource } from './source-helpers.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const DIST_JS = path.join(ROOT, 'dist', 'moka-workshop.js');
-const DIST_JSON = path.join(ROOT, 'dist', '幕后工坊2.0.0.json');
+const DIST_JSON = path.join(ROOT, 'dist', 'moka-workshop.json');
 
 assert.ok(fs.existsSync(DIST_JS), 'dist/moka-workshop.js must exist');
-assert.ok(fs.existsSync(DIST_JSON), 'dist/幕后工坊2.0.0.json must exist');
+assert.ok(fs.existsSync(DIST_JSON), 'dist/moka-workshop.json must exist');
 
 const bundleCode = fs.readFileSync(DIST_JS, 'utf8');
 const distJson = JSON.parse(fs.readFileSync(DIST_JSON, 'utf8'));
@@ -207,7 +208,7 @@ const FAKE_IMG = (tag) => `data:image/jpeg;base64,FAKEIMG_${tag}_AAAA`;
 // 1. 静态红线 & 严格单轮结构审计
 // ------------------------------------------------------------------
 await test('S01: 版本号 1.9.34、固定脚本 ID、纯文字按钮与零红线违例', async () => {
-  assert.equal(api.EXT_VERSION, '2.0.9');
+  assert.equal(api.EXT_VERSION, JSON.parse(fs.readFileSync(path.join(ROOT, 'dist', 'version.json'), 'utf8')).version);
   assert.equal(distJson.id, 'st-waneng-assistant-137');
   assert.equal(distJson.button?.buttons?.[0]?.name, '幕后工坊');
   assert.ok(!/\(\?<[=!]/.test(bundleCode), '严禁正则后行断言 (?<= / (?<!');
@@ -217,7 +218,7 @@ await test('S01: 版本号 1.9.34、固定脚本 ID、纯文字按钮与零红�
 });
 
 await test('S02: 策划部严格零多轮工具循环（无 MAX_TOOL_ROUNDS / 无 executeMokaToolCall）', async () => {
-  const wbSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const wbSrc = readWorkbenchUiSource(ROOT);
   assert.ok(!wbSrc.includes('MAX_TOOL_ROUNDS'), '策划部不得存在 MAX_TOOL_ROUNDS 多轮循环');
   assert.ok(!wbSrc.includes('executeMokaToolCall'), '策划部不得调用 executeMokaToolCall');
   const diagSrc = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiag.js'), 'utf8');

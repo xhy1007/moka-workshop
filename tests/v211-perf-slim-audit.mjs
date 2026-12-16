@@ -3,18 +3,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { readWorkbenchUiSource, readUiSource, readStorageSource } from './source-helpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
 function read(rel) {
-  return fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  return readUiSource(ROOT, rel);
 }
 
-const storageSrc = read('src/core/storage.js');
+const storageSrc = readStorageSource(ROOT) + '\n' + read('src/core/chatSessionCodec.js');
 const psSrc = read('src/modules/preset_studio/presetStudioUi.js');
 const wbSrc = read('src/modules/workbench/ui.js');
-const distJson = JSON.parse(read('dist/幕后工坊2.1.1.json'));
+const distJson = JSON.parse(read('dist/moka-workshop.json'));
+const CUR_VERSION = JSON.parse(read('dist/version.json')).version;
 
 // 1. storage.js 独立大文件存取 + preset_chat 自动裁剪超窗图片与冗余附件全文
 assert.ok(storageSrc.includes('async function savePresetFilePayload('), 'storage.js 必须提供 savePresetFilePayload');
@@ -34,17 +36,17 @@ assert.ok(psSrc.slice(diffIdx, diffIdx + 360).includes('await ensureGeneratedFil
 assert.ok(psSrc.slice(bskIdx, bskIdx + 360).includes('await ensureGeneratedFilePayload(gf)'), '收入文件篮按钮必须先按需加载文件大文本');
 
 assert.ok(psSrc.includes('function computeActiveImageWindowKeys()'), '图片滑动窗口计算必须提升为单次 O(N) 函数');
-assert.ok(psSrc.includes('const psActiveImgKeys = computeActiveImageWindowKeys();'), 'render() 每轮只计算一次图片滑动窗口');
+assert.ok(psSrc.includes('= computeActiveImageWindowKeys();'), 'render() 每轮只计算一次图片滑动窗口');
 assert.ok(psSrc.includes("if (!sessionReady && container.querySelector('#mkw_ps_chat')) return;"), 'preset:refresh 在首帧冷加载期间不得重复整页重绘');
 
 // 3. workbench/ui.js 按页签懒加载（统筹冷开窗不抢跑策划/质检）
 assert.ok(wbSrc.includes("if (!isWarmReopen && activeTabPane === 'chat')"), 'openModal 仅在当前页签为策划时才同步加载策划会话');
-assert.ok(wbSrc.includes("if (!chatSessionLoaded || activeChatCardKey !== curCardKeyNow)"), '切到策划页签时必须立即补齐 syncCardChatSession');
+assert.ok(wbSrc.includes("const needChatSessionSync = !chatSessionLoaded || activeChatCardKey !== curCardKeyNow;"), '切到策划页签时必须立即补齐 syncCardChatSession');
 assert.ok(wbSrc.includes("}, typeof getTopWin()?.requestAnimationFrame === 'function' ? 1200 : 60);"), '浏览器端质检后台静默挂载必须推迟到 1200ms 后避免与首帧抢主线程');
 
 // 4. 产物校验
 assert.equal(distJson.id, 'st-waneng-assistant-137', '固定脚本 ID 不得变化');
-assert.equal(distJson.name, '幕后工坊2.1.1', '导出 JSON 名称必须为 幕后工坊2.1.1');
+assert.equal(distJson.name, `幕后工坊${CUR_VERSION}`, '导出 JSON 名称必须包含当前版本号');
 assert.ok(distJson.content.includes('savePresetFilePayload') && distJson.content.includes('computeActiveImageWindowKeys'), '打包产物必须包含 v2.1.1 性能优化代码');
 
 console.log('✅ v2.1.1 专项回归测试全部通过（大载荷外置+超窗裁剪+O(N)渲染+按页签懒加载）');

@@ -1,19 +1,21 @@
 {
-  "version": "2.1.5",
-  "releasedAt": "2026-12-15T17:19:08.671Z",
-  "size": 2475600,
-  "sha256": "75d77df1e74f7dbf31216a140afd35007c944fd3bff45907c0a9ad8c30eb6985",
+  "version": "2.1.6",
+  "releasedAt": "2026-12-16T08:05:38.318Z",
+  "size": 2574449,
+  "sha256": "44f6a7248f975e2a447be2dfd1b53ad40f5b98575fb8970827c47d811fcbf9ff",
   "changelog": [
-    "策划/闲聊分流精修：补齐同人/匹配/资料库/图鉴/选角与返工质询触发词，闲聊注入轻量六部门常识与漏项必升级规则，消除切回工作台生硬占位文案",
-    "策划与统筹语义对齐：明确「匹配人物写入通用资料库」默认按同人套皮匹配执行，避免误抄原设返工",
-    "策划点「应用」大世界书防卡顿：快照改为浅拷贝 + 快速字段 Diff 免整书序列化，缓存精确失效改动书目，次级面板错峰刷新"
+    "重构版 2.1.6 正式版：模块化整理与完整回归基线，提示词/内置破限与旧数据兼容保持不变",
+    "会话与记忆：策划/质检/统筹归档回载、质检会话加载竞态修复、跨卡记忆注入 10 万 token 超限仅提醒、时间轴记忆完整注入",
+    "世界书与配置：慢读缓存一致性、多书部分失败回滚、双端配置分组时间戳合并、会话归档去重、清库缓存引用修正",
+    "体验与安全：变量编辑器全局搜索/无碰撞路径键/非 stat_data 删除/锁定持久化、统筹与策划桌面拖放上传、主题即时切换、备份提示与安全过滤",
+    "中转策略：超时零重试；仅统筹开启工具时最多一次非超时重试，连续两次报错停止；超时兜底改为 10 分钟无回复且流式 chunk 重置计时"
   ],
-  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.1.5",
-  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.1.5/moka-workshop.json",
+  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.1.6",
+  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.1.6/moka-workshop.json",
   "jsUrls": [
-    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.5/dist/moka-workshop.js",
-    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.5/dist/moka-workshop.js",
-    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.5/dist/moka-workshop.js",
-    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.1.5/dist/moka-workshop.js"
+    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.6/dist/moka-workshop.js",
+    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.6/dist/moka-workshop.js",
+    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.6/dist/moka-workshop.js",
+    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.1.6/dist/moka-workshop.js"
   ]
 }

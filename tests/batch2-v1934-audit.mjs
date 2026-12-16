@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { readWorkbenchUiSource, readUiSource, readStorageSource, readAlbumUiSource } from './source-helpers.mjs';
 
 const ROOT = process.cwd();
 const bundlePath = path.join(ROOT, 'dist', 'moka-workshop.js');
-const jsonPath = path.join(ROOT, 'dist', '幕后工坊2.0.0.json');
+const jsonPath = path.join(ROOT, 'dist', 'moka-workshop.json');
 
 const bundleCode = fs.readFileSync(bundlePath, 'utf8');
 const pkgJson = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+const CUR_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist', 'version.json'), 'utf8')).version;
 
 let passed = 0;
 let failed = 0;
@@ -28,7 +30,7 @@ console.log('=== Batch 2 (v1.9.34) 专项回归审计 ===');
 
 await test('B2-01: 版本号 1.9.34、固定 ID st-waneng-assistant-137、零 lookbehind 与零 NUL', () => {
   assert.equal(pkgJson.id, 'st-waneng-assistant-137');
-  assert.equal(pkgJson.name, '幕后工坊2.0.0');
+  assert.equal(pkgJson.name, `幕后工坊${CUR_VERSION}`);
   assert.ok(!bundleCode.includes('\0'), '打包产物含 NUL 字节');
   assert.ok(!/\(\?<[=!]/.test(bundleCode), '打包产物包含正则后行断言');
 });
@@ -55,15 +57,15 @@ await test('P1-08: autoDiag.js onContextSwitched 对快速切卡采用尾部防�
 });
 
 await test('P1-10: albumUi.js 提供 disposeAlbumUi 并接入工作台清理钩子', () => {
-  const albSrc = fs.readFileSync(path.join(ROOT, 'src/modules/album/albumUi.js'), 'utf8');
-  const wbSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const albSrc = readAlbumUiSource(ROOT);
+  const wbSrc = readWorkbenchUiSource(ROOT);
   assert.ok(albSrc.includes('function disposeAlbumUi()'), '缺少 disposeAlbumUi()');
   assert.ok(albSrc.includes('albState.eventsBound = false;'), 'disposeAlbumUi 未复位 eventsBound');
   assert.ok(wbSrc.includes('disposeAlbumUi()'), 'workbench/ui.js 未在清理钩子中调用 disposeAlbumUi()');
 });
 
 await test('P1-11: albumUi.js 全部异步 IDB 写入均受 try/catch 保护且先落盘再改内存', () => {
-  const albSrc = fs.readFileSync(path.join(ROOT, 'src/modules/album/albumUi.js'), 'utf8');
+  const albSrc = readAlbumUiSource(ROOT);
   assert.ok(!/photo\.ratingId = nextRating;\s*await albumUpdatePhotos/.test(albSrc), '仍存在先改 photo.ratingId 再写 IDB 的竞态');
   assert.ok(/await albumUpdatePhotos\(\[pid\][\s\S]{0,80}photo\.ratingId = nextRating;/.test(albSrc), '应先 await albumUpdatePhotos 再改 photo.ratingId');
   const catches = (albSrc.match(/catch \(err\) \{\s*showToast\(/g) || []).length;
@@ -71,7 +73,7 @@ await test('P1-11: albumUi.js 全部异步 IDB 写入均受 try/catch 保护且�
 });
 
 await test('P1-12: hydrateVisibleAlbumThumbs 改用 querySelectorAll 精确匹配，免疫特殊字符 pid', () => {
-  const albSrc = fs.readFileSync(path.join(ROOT, 'src/modules/album/albumUi.js'), 'utf8');
+  const albSrc = readAlbumUiSource(ROOT);
   assert.ok(!albSrc.includes('querySelector(`img[data-lazy-thumb-id="${pid}"]`)'), '仍存在不安全的 CSS 属性选择器拼接');
   assert.ok(albSrc.includes("container.querySelectorAll('img[data-lazy-thumb-id]')"), '未改用 querySelectorAll 精确映射');
 });
@@ -83,10 +85,10 @@ await test('P2-A: 统筹待发图片预览补齐 esc(im.dataUrl)', () => {
 });
 
 await test('P2-B: 5 处高频搜索框均已接入 150ms 防抖', () => {
-  const albSrc = fs.readFileSync(path.join(ROOT, 'src/modules/album/albumUi.js'), 'utf8');
+  const albSrc = readAlbumUiSource(ROOT);
   const veSrc = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/varEditor.js'), 'utf8');
   const idxSrc = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/index.js'), 'utf8');
-  const wbSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const wbSrc = readWorkbenchUiSource(ROOT);
   assert.ok(albSrc.includes('shelfTimer = albSetManagedTimeout') && albSrc.includes('applyShelf(v); }, 150'), '#tr_alb_shelf_search 缺防抖');
   assert.ok(veSrc.includes('veSearchTimer = setTimeout'), '#mkw_ve_search 缺防抖');
   assert.ok(idxSrc.includes('anchorSearchTimer = setTimeout'), '#mkw_anchor_q 缺防抖');
@@ -121,7 +123,7 @@ await test('P2-C: PresetBridge safeClone / VariableBridge 浮点与数组拦截 
 });
 
 await test('P2-D: loadExternalKB 代际防复活 + albumListAll 单调序号锁 + syncAllCloudStateFromHost 诊断日志', () => {
-  const stSrc = fs.readFileSync(path.join(ROOT, 'src/core/storage.js'), 'utf8');
+  const stSrc = readStorageSource(ROOT);
   const albSvcSrc = fs.readFileSync(path.join(ROOT, 'src/modules/album/albumService.js'), 'utf8');
   assert.ok(stSrc.includes('_externalKbEpoch') && stSrc.includes('if (myEpoch !== _externalKbEpoch) return null;'), 'loadExternalKB 缺少代际竞态锁');
   assert.ok(stSrc.includes("storageWarning('syncAllCloudStateFromHost', err)"), 'syncAllCloudStateFromHost 缺少错误日志');
@@ -130,7 +132,7 @@ await test('P2-D: loadExternalKB 代际防复活 + albumListAll 单调序号锁 
 
 await test('UI 流畅度: 统筹原地显隐抽屉 + 切部门 rAF 零死等 + ResizeObserver rAF + CSS GPU 合成与隔离', () => {
   const psSrc = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
-  const wbSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const wbSrc = readWorkbenchUiSource(ROOT);
   const diagCss = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/style.css'), 'utf8');
   const mainCss = fs.readFileSync(path.join(ROOT, 'src/styles/main.css'), 'utf8');
 

@@ -7,6 +7,8 @@ import { spawn } from 'node:child_process';
 
 const OUTPUT_DIR = '/working_dir/c_c47e0cac7eab6878/artifacts/file_generation/ttl=63d/output';
 const WORK_DIR = '/working_dir/c_c47e0cac7eab6878/artifacts/file_generation/ttl=63d/intermediate/moka-workshop-dev';
+if (!fs.existsSync('/usr/bin/chromium')) { console.log('⏭ 跳过：当前环境未检测到 /usr/bin/chromium（需要真实浏览器/CDP 环境）'); process.exit(0); }
+if (!fs.existsSync(OUTPUT_DIR)) { console.log('⏭ 跳过：当前环境缺少历史测试输出目录，需要真实浏览器/CDP 环境'); process.exit(0); }
 
 // Minimal RFC6455 WebSocket client for CDP (zero dependencies)
 class MiniWS {

@@ -384,7 +384,7 @@ async function collectFullContext(cfg) {
   }
 
   const fullText = sections.join('\n\n');
-  return {
+  const result = {
     charName: charInfo.name,
     boundBook: charInfo.boundBook,
     targetBook,
@@ -399,7 +399,15 @@ async function collectFullContext(cfg) {
     sourceEntryNames: Array.from(new Set(sourceEntryNames)),
     sourceEntries,
     floorData,
-    text: fullText,
     totalChars: fullText.length,
   };
+  // 提示词正文可能非常长（上千条世界书可达数十万字符）；作为非枚举属性挂载，
+  // 直接访问 ctx.text / 解构仍完全正常，但序列化/复制上下文元信息时不会把整段正文重复拼接进 JSON。
+  Object.defineProperty(result, 'text', {
+    value: fullText,
+    enumerable: false,
+    writable: false,
+    configurable: true,
+  });
+  return result;
 }

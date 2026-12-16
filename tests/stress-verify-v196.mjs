@@ -3,6 +3,7 @@ import vm from 'node:vm';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { readWorkbenchUiSource, readUiSource } from './source-helpers.mjs';
 
 const ROOT = process.cwd();
 const BUNDLE_JSON = path.join(ROOT, 'dist', 'moka-workshop.json');
@@ -29,7 +30,7 @@ console.log('\n========== v1.9.7 极端压测缺陷定向回归验证 ==========
 
 // 1. P0: ui.js has zero escapeHtml() calls
 await test('P0-1: workbench/ui.js 不再调用未定义的 escapeHtml() 并注册清理', () => {
-  const uiSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const uiSrc = readWorkbenchUiSource(ROOT);
   assert.equal(/\bescapeHtml\s*\(/.test(uiSrc), false, '仍残留 escapeHtml(');
   assert.equal(/registerWorkbenchCleanup/.test(uiSrc), true, '缺少 __MKW_SYNC_VER_UI__ 清理注册');
 });
@@ -97,7 +98,13 @@ await test('P1-2: entry/index.js 含 NaN 坐标防御、resize 独立解绑及 d
 
 // 5. P0/P1: storage.js clearPersonaMemoriesHard covers W1-W4 & importAllPersonaMemoryBundle blocks [] overwrite
 await test('P0-3: storage.js clearPersonaMemoriesHard 覆盖全部 全员含 W1~W4，且导入拒绝对非纯对象/数组覆写', async () => {
-  const storageSrc = fs.readFileSync(path.join(ROOT, 'src/core/storage.js'), 'utf8');
+  const storageSrc = fs.readFileSync(path.join(ROOT, 'src/core/storageConfigSync.js'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(ROOT, 'src/core/storagePersonaMemory.js'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(ROOT, 'src/core/storageArtifacts.js'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(ROOT, 'src/core/storageConfigStore.js'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(ROOT, 'src/core/storageSessions.js'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(ROOT, 'src/core/storageMaintenance.js'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(ROOT, 'src/core/storage.js'), 'utf8');
   assert.equal(/['"]C1['"]/.test(storageSrc), false, '不应残留旧 ID C1-C4');
   assert.equal(/isPlainObj/.test(storageSrc), true, '缺少 isPlainObj 防护');
   const lsMap = new Map();

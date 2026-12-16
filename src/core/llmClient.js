@@ -280,24 +280,72 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
     body.tool_choice = overrides.toolChoice || 'auto';
   }
 
-  let res;
-  try {
-    res = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: overrides.signal,
-    });
-  } catch (err) {
-    const isAbort = err && err.name === 'AbortError';
-    const msg = isAbort ? '已取消本次请求' : `网络请求失败（请检查跨域设置或接口协议）：${redactApiDiagSnippet(err?.message || err)}`;
-    if (!isAbort) {
-      pushApiDiagLog({ ...baseLog, ok: false, status: 'NET_ERR', durationMs: Date.now() - t0, diagnosis: msg, rawSnippet: String(err?.message || err).slice(0, 500) });
-    }
-    const outErr = new Error(msg);
-    if (isAbort) outErr.name = 'AbortError';
-    throw outErr;
+  const externalSignal = overrides.signal || null;
+  const rawRelayTimeout = overrides.timeoutMs !== undefined ? Number(overrides.timeoutMs) : Number(ep.timeout);
+  // 用户策略：脚本不做任何形式的超时截断；仅在连续 10 分钟没有任何回复时兜底停止
+  let relayTimeoutMs = 600000;
+  if (overrides.timeoutMs !== undefined) {
+    relayTimeoutMs = Number.isFinite(rawRelayTimeout) && rawRelayTimeout > 0 ? rawRelayTimeout : 0;
+  } else if (Number.isFinite(rawRelayTimeout) && rawRelayTimeout > 0) {
+    relayTimeoutMs = rawRelayTimeout <= 600 ? rawRelayTimeout * 1000 : rawRelayTimeout;
   }
+  const relayAbortCtrl = typeof AbortController === 'function'
+    ? new AbortController()
+    : { signal: undefined, abort() {} };
+  let relayTimedOut = false;
+  let relayTimeoutId = null;
+  const onExternalRelayAbort = () => { try { relayAbortCtrl.abort(); } catch {} };
+  if (externalSignal) {
+    if (externalSignal.aborted) relayAbortCtrl.abort();
+    else {
+      try { externalSignal.addEventListener('abort', onExternalRelayAbort, { once: true }); } catch {}
+    }
+  }
+  const armRelayTimeout = () => {
+    if (relayTimeoutId) {
+      clearTimeout(relayTimeoutId);
+      relayTimeoutId = null;
+    }
+    if (relayTimeoutMs > 0) {
+      relayTimeoutId = setTimeout(() => {
+        relayTimedOut = true;
+        try { relayAbortCtrl.abort(); } catch {}
+      }, relayTimeoutMs);
+    }
+  };
+  armRelayTimeout();
+  const makeRelayTimeoutError = (stage) => {
+    const e = new Error(stage === 'stream'
+      ? '请求超时，流式回复已停止（请检查接口网络或稍后重试）'
+      : '请求超时，已停止本次请求（请检查接口网络或稍后重试）');
+    e.name = 'TimeoutError';
+    e.code = 'ETIMEDOUT';
+    return e;
+  };
+  try {
+    let res;
+    try {
+      res = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: relayAbortCtrl.signal,
+      });
+    } catch (err) {
+      const isTimeout = relayTimedOut || err?.name === 'TimeoutError';
+      const isAbort = !isTimeout && err && (err.name === 'AbortError' || externalSignal?.aborted);
+      if (isTimeout) {
+        pushApiDiagLog({ ...baseLog, ok: false, status: 'TIMEOUT', durationMs: Date.now() - t0, diagnosis: '请求超时', rawSnippet: String(err?.message || err).slice(0, 500) });
+        throw makeRelayTimeoutError('fetch');
+      }
+      const msg = isAbort ? '已取消本次请求' : `网络请求失败（请检查跨域设置或接口协议）：${redactApiDiagSnippet(err?.message || err)}`;
+      if (!isAbort) {
+        pushApiDiagLog({ ...baseLog, ok: false, status: 'NET_ERR', durationMs: Date.now() - t0, diagnosis: msg, rawSnippet: String(err?.message || err).slice(0, 500) });
+      }
+      const outErr = new Error(msg);
+      if (isAbort) outErr.name = 'AbortError';
+      throw outErr;
+    }
 
   if (!res.ok) {
     const errTxt = redactApiDiagSnippet(await res.text().catch(() => ''), 1200);
@@ -465,6 +513,7 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
+        if (value && value.byteLength) armRelayTimeout();
         const chunkStr = decoder.decode(value, { stream: true });
         if (!sawSseDataLine && nonSseHead.length < NON_SSE_BODY_CAP) {
           nonSseHead += chunkStr.slice(0, NON_SSE_BODY_CAP - nonSseHead.length);
@@ -480,7 +529,12 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
         }
       }
     } catch (err) {
-      const isAbort = Boolean(err && (err.name === 'AbortError' || overrides.signal?.aborted));
+      const isTimeout = relayTimedOut || err?.name === 'TimeoutError';
+      const isAbort = !isTimeout && Boolean(err && (err.name === 'AbortError' || externalSignal?.aborted));
+      if (isTimeout) {
+        pushApiDiagLog({ ...baseLog, ok: false, status: 'TIMEOUT', durationMs: Date.now() - t0, diagnosis: '请求超时', rawSnippet: String(err?.message || err).slice(0, 500) });
+        throw makeRelayTimeoutError('stream');
+      }
       const redacted = redactApiDiagSnippet(err?.message || err, 500);
       const msg = isAbort ? '已取消本次请求' : `流式读取中断（网络连接断开或接口异常）：${redacted}`;
       if (!isAbort) {
@@ -512,6 +566,11 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
       if (!line || !line.startsWith('data:')) continue;
       sawSseDataLine = true;
       consumeDataLine(line.slice(5).trim());
+    }
+
+    if (relayTimedOut) {
+      pushApiDiagLog({ ...baseLog, ok: false, status: 'TIMEOUT', durationMs: Date.now() - t0, diagnosis: '请求超时', rawSnippet: 'stream timeout after eof' });
+      throw makeRelayTimeoutError('stream');
     }
 
     const toolCalls = Array.from(tcMap.entries())
@@ -597,6 +656,10 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
   }
 
   const rawText = await res.text().catch(() => '');
+  if (relayTimedOut) {
+    pushApiDiagLog({ ...baseLog, ok: false, status: 'TIMEOUT', durationMs: Date.now() - t0, diagnosis: '请求超时', rawSnippet: 'response body timeout' });
+    throw makeRelayTimeoutError('body');
+  }
   let data = null;
   try { data = JSON.parse(rawText); } catch {}
   const embeddedErr = data?.error ? (typeof data.error === 'string' ? data.error : (data.error?.message || JSON.stringify(data.error))) : '';
@@ -647,6 +710,10 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
   });
   setLastLlmReasoning(reasoningStr);
   return overrides.returnFull ? { content, toolCalls, reasoning: reasoningStr } : content;
+  } finally {
+    if (relayTimeoutId) clearTimeout(relayTimeoutId);
+    try { externalSignal?.removeEventListener?.('abort', onExternalRelayAbort); } catch {}
+  }
 }
 
 async function sendViaSTProfile(cfg, messages, overrides = {}) {
@@ -1283,7 +1350,7 @@ function cleanAssistantDisplayText(rawText, matchObjFn) {
   if (!raw) return { text: '', jsonBlocks: [] };
   const canCache = raw.length <= 350000;
   const fnKey = typeof matchObjFn === 'function' ? String(matchObjFn) : '';
-  const cacheKey = canCache ? `${fnKey} ${raw}` : '';
+  const cacheKey = canCache ? `${fnKey}\u0000${raw}` : '';
   if (canCache && _cleanAssistantDispCache.has(cacheKey)) {
     const hit = _cleanAssistantDispCache.get(cacheKey);
     return { text: hit.text, jsonBlocks: hit.jsonBlocks.slice() };
@@ -2392,7 +2459,7 @@ async function compressPersonaMemoryIfNeeded(personaId, personaDisplayName = '',
       personaId: pid,
       personaName: pName,
       archivedRounds: Math.floor(batch.length / 2),
-      episodeCount: nextLongMem.episodes.length,
+      episodeCount: Math.min(nextLongMem.episodes.length, MAX_PERSONA_EPISODES),
       remainingRounds: Math.floor(nextRemaining.length / 2),
       episode: newEpisode,
     };

@@ -23,10 +23,11 @@ import zlib from 'node:zlib';
 import { TransformStream as NodeTransformStream } from 'node:stream/web';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { readWorkbenchUiSource, readUiSource } from './source-helpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const BUNDLE_PATH = path.join(ROOT, 'dist', '幕后工坊1.9.33.json');
+const BUNDLE_PATH = path.join(ROOT, 'dist', 'moka-workshop.json');
 
 const bundleObj = JSON.parse(fs.readFileSync(BUNDLE_PATH, 'utf8'));
 const code = bundleObj.content;
@@ -158,7 +159,7 @@ globalThis.__B1__ = {
 `;
   const lastIdx = code.lastIndexOf('})();');
   assert.ok(lastIdx > 0);
-  vm.runInContext(code.slice(0, lastIdx) + probe + code.slice(lastIdx), ctx, { filename: '幕后工坊1.9.33.json' });
+  vm.runInContext(code.slice(0, lastIdx) + probe + code.slice(lastIdx), ctx, { filename: 'moka-workshop.json' });
   return { ctx, api: ctx.__B1__, localStorage };
 }
 
@@ -210,7 +211,7 @@ console.log('\n========== 《幕后工坊》v1.9.33 Batch 1 专项回归审计 =
 
 // B1-UI & B1-RM
 await check('B1-UI: 多段闲聊气泡（方案 A）CSS + 统筹/策划/质检三部门类标记完整且保留工作无框风格', () => {
-  assert.ok(code.includes('#trtp_wn_modal .tr-msg.assistant, #trtp_wn_modal .tr-msg.ai, #trtp_wn_modal .mkw-ad-card'));
+  assert.ok(code.includes('#trtp_wn_modal .tr-msg.assistant') && code.includes('#trtp_wn_modal .tr-msg.ai') && code.includes('#trtp_wn_modal .mkw-ad-card'));
   assert.ok(code.includes('#trtp_wn_modal .tr-msg.ai.mkw-casual-seg'));
   assert.ok(code.includes('tr-msg ai mkw-casual-seg'));
   assert.ok(code.includes('tr-msg ${cls} mkw-casual-seg'));
@@ -461,7 +462,7 @@ await check('P1-15: SSE reader.read() 中途断流抛错能释放 reader 锁、�
 
 // P1-16 (Gate 2 C-08)
 await check('P1-16 (Gate 2 C-08): workbench/ui.js focusout 不清除 data-mkw-dirty，保护未提交输入', () => {
-  const uiSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const uiSrc = readWorkbenchUiSource(ROOT);
   assert.ok(!uiSrc.includes("modal.addEventListener('focusout', finishEdit)"), 'focusout 不得绑定清除 dirty 的 finishEdit');
   assert.ok(uiSrc.includes("t.matches?.('select, input[type=\"checkbox\"], input[type=\"radio\"]')"), '仅即时提交控件在 change 时清 dirty');
   assert.ok(uiSrc.includes("if (f?.dataset) delete f.dataset.mkwDirty;"), '显式保存 saveCurrentApiFields 时应清理已保存字段 dirty');

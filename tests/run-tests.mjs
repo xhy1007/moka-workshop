@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { readPresetUiSource, readWorkbenchUiSource, readUiSource, readStorageSource } from './source-helpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
+// 重构批次2/3：UI 已拆分模块，静态断言通过 source-helpers 按原 UI 整体语义读取合并文本
 
 const _verM = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8').match(/EXT_VERSION\s*=\s*'([^']+)'/);
 const _curVer = _verM ? _verM[1] : '1.7.1';
@@ -2234,7 +2236,7 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.deepEqual(Array.from(sortedHost.map((x) => x.comment)), ['酒馆第1条', '酒馆第2条', '插件总结条目(无displayIndex)'], 'L10: 必须严格按酒馆 displayIndex 排序，无 displayIndex 的插件条目不得抢占顶部');
 
       // L11: v1.4.25 改造页面原地勾选更新（杜绝重绘跳顶）+ 切页不覆盖手动世界书勾选 + 单层滚动紧凑UI
-      const wbUiSrc = fs.readFileSync(path.join(process.cwd(), 'src/modules/workbench/ui.js'), 'utf8');
+      const wbUiSrc = readWorkbenchUiSource(process.cwd());
       const mainCssSrc = fs.readFileSync(path.join(process.cwd(), 'src/styles/main.css'), 'utf8');
       assert.ok(wbUiSrc.includes('function syncWorldbookItemDom('), 'L11: 改造页必须提供 syncWorldbookItemDom 原地更新勾选状态');
       assert.ok(wbUiSrc.includes('syncWorldbookItemDom(modal, bName, false);'), 'L11: 勾选世界书子条目必须原地更新而不重建 innerHTML');
@@ -2379,7 +2381,7 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.equal(probeApi.MKW_PresetAi.toolRegistry.listTools().length, 0, 'L13: clearTools 应清空注册表');
 
       // L14: v1.4.25 删除手动压缩按钮 + 附件随消息发送并清空待发栏 + 4MB上限无12万字截断 + 4步压缩思维链 + 120条自动瘦身
-      const psUiSrc = fs.readFileSync(path.join(process.cwd(), 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+      const psUiSrc = readPresetUiSource(process.cwd());
       assert.ok(!psUiSrc.includes('mkw_ps_compress_chat'), 'L14: 预设页必须已移除手动压缩按钮');
       assert.ok(!wbUiSrc.includes('tr_compress_mem_btn'), 'L14: 改卡页必须已移除遗留手动压缩按钮监听');
       assert.ok(psUiSrc.includes('sentAttachments: sentAttMeta'), 'L14: 预设页用户消息必须记录本次发送的附件并在气泡显示');
@@ -2770,7 +2772,7 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(wbUiSrc.includes('const aSel = isBookSelected(a);') && wbUiSrc.includes('if (aSel !== bSel) return aSel ? -1 : 1;'), 'L22: 改卡世界书列表必须将已勾选的世界书置顶显示');
 
       // L23 实测：打开或切换至三大对话框（改卡 / 预设 / 诊断）时聊天记录保持在最近底部，绝不跳回第一轮
-      const psUiSrc23 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+      const psUiSrc23 = readPresetUiSource(ROOT);
       const diagIdxSrc23 = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/index.js'), 'utf8');
       const autoDiagUiSrc23 = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiagUi.js'), 'utf8');
       assert.ok(wbUiSrc.includes('function scrollChatContainerToBottom(') && wbUiSrc.includes('function scrollActiveDialogChatToBottom('), 'L23: 必须提供统一的聊天容器置底函数');
@@ -2841,15 +2843,15 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.equal(res24Miss[0].changed, false, 'L24: 未命中 patch 的 changed 必须为 false');
       assert.equal(res24Miss[0].misses.length, 1, 'L24: 未命中片段必须记录在 misses 中');
 
-      const psUiSrc24 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+      const psUiSrc24 = readPresetUiSource(ROOT);
       assert.ok(psUiSrc24.includes("viewerState.mode === 'file_diff'") && psUiSrc24.includes('mkw-ps-diff-file'), 'L24: 预设下载卡片必须提供改动对比弹窗与按钮');
 
       // L25 实测：全量性能优化回归（零深拷贝轮询、监听防泄漏/解绑、未开弹窗自动诊断仍正常、移除残留预览、防抖、IDB复用）
       const entrySrc25 = fs.readFileSync(path.join(ROOT, 'src/entry/index.js'), 'utf8');
       const autoDiagSrc25 = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiag.js'), 'utf8');
-      const storageSrc25 = fs.readFileSync(path.join(ROOT, 'src/core/storage.js'), 'utf8');
+      const storageSrc25 = readStorageSource(ROOT);
       const cardSvcSrc25 = fs.readFileSync(path.join(ROOT, 'src/bridges/cardService.js'), 'utf8');
-      const psUiSrc25 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+      const psUiSrc25 = readPresetUiSource(ROOT);
 
       assert.ok(cardSvcSrc25.includes('function getCurrentCharacterKeyFast()'), 'L25: 必须提供极轻只读 getCurrentCharacterKeyFast()');
       assert.ok(entrySrc25.includes('getCurrentCharacterKeyFast()') && !entrySrc25.includes('inspectCurrentCharacterCard()'), 'L25: 后台轮询绝不能调用 inspectCurrentCharacterCard 深拷贝');
@@ -2907,7 +2909,7 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(P26.formatUserTurnWithTime('测试消息').includes('[当前时间：'), 'L26: 时间戳应通过 formatUserTurnWithTime 下沉到最新 user 消息');
 
       // 4) 顶栏「说明 ▾」、6 部门可折叠指南与公益站 Token/速率/封号风险声明 + 默认激活「统筹」页
-      const uiSrc26 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+      const uiSrc26 = readWorkbenchUiSource(ROOT);
       assert.ok(uiSrc26.includes('>说明 ▾</button>') && !uiSrc26.includes('>关于 ▾</button>'), 'L26: 顶栏按钮必须改为 说明 ▾');
       assert.equal((uiSrc26.match(/class="tr-about-guide"/g) || []).length, 6, 'L26: 说明面板必须包含 6 个可折叠部门用法指南');
       assert.ok(uiSrc26.includes('公益站') && uiSrc26.includes('最大上下文 Token') && uiSrc26.includes('封禁账号'), 'L26: 说明面板必须包含公益站 Token/速率限制与封号风险声明');
@@ -2922,7 +2924,7 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(presetSys26.includes('严禁假装看过别的部门的文件全文'), 'L27: 共享交接黑板必须带防跨部门文件串台约束');
       const autoDiagSys27 = P26.buildPersonaSystemBlock({ dept: 'diag', cardKey: 'card_alpha.png', cardName: '测试卡A', isAuto: true });
       assert.ok(autoDiagSys27.includes('自动巡检值班人设') && !autoDiagSys27.includes('纯口语对话体') && !autoDiagSys27.includes('工坊交接黑板'), 'L27: 质检后台自动巡检必须走极简人设头，不注闲聊规则与黑板');
-      const psUiSrc27 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+      const psUiSrc27 = readPresetUiSource(ROOT);
       assert.ok(psUiSrc27.includes('syncMutedBasketToHistory'), 'L27: 统筹文件篮休眠/取勾/删除必须同步静音历史 sentAttachments');
       assert.ok(!uiSrc26.includes('const cardAssetsText = buildExpertCardContext(') && !uiSrc26.includes('const globalEnvText = buildGlobalAuthorizedContext('), 'L27: 策划页绝不得静默暗发已隐藏的全卡正则脚本与全局环境扫描');
       assert.ok(autoDiagSrc25.includes('const priorMsgs = isAuto ? [] : priorPool'), 'L27: 质检自动巡检必须跳过冗余历史轮次以省 TPM');
@@ -2933,7 +2935,7 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(!perSrc27.includes('换身皮囊') && !perSrc27.includes('宿命感') && !perSrc27.includes('温存细节'), 'L27: 全员人设文案不得残留古风或戏腔词汇');
 
       // L28 实测：v1.5.1 跨刷新撤回回查 IndexedDB、双处 speaker 持久化、质检撤回返回值校验、统筹非激活预设撤销、三对话框移动端单次点按发送
-      const storageSrc28 = fs.readFileSync(path.join(ROOT, 'src/core/storage.js'), 'utf8');
+      const storageSrc28 = readStorageSource(ROOT) + '\n' + fs.readFileSync(path.join(ROOT, 'src/core/chatSessionCodec.js'), 'utf8');
       assert.ok((storageSrc28.match(/speaker: m\.speaker \|\| null/g) || []).length >= 2, 'L28: saveCardChatSession 与 saveDiagChatSession 必须持久化 speaker');
       assert.ok(uiSrc26.includes('await getRollbackSnapshotById(rawSnap.id)') && uiSrc26.includes('回滚快照已过期或已被清理'), 'L28: revertMessageDirectly 必须从 IndexedDB 回查完整快照并在缺失时报错');
       assert.ok(autoDiagSrc25.includes('varRolledBack = Boolean(MKW_VariableBridge.rollback(item.varSnapId))') && autoDiagSrc25.includes('变量内存快照已因刷新页面失效'), 'L28: rollbackVariableFix 必须校验变量回滚返回值');
@@ -3141,7 +3143,7 @@ assert.ok(probeApi, '探针应成功挂载');
         false
       );
       assert.ok(diffRes300.lineDiff.lines.length >= 250, `L36.1: 文本差异默认展示行数应放宽至 300 行级别（实测 ${diffRes300.lineDiff.lines.length}）`);
-      const psUiSrc36 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+      const psUiSrc36 = readPresetUiSource(ROOT);
       assert.ok(!psUiSrc36.includes('max-height:220px') && psUiSrc36.includes('mkw-ps-v-diff-expand'), 'L36.1: 统筹对比弹窗不得残留写死的 max-height:220px，并应提供展开全部差异按钮');
 
       // L36.2: 工具人空切不记账 + 切回提示一次性消费 + 去模板化开场规范
@@ -3301,7 +3303,7 @@ assert.ok(probeApi, '探针应成功挂载');
       const trPackBtn = Array.from(packBtns).find((b) => b.dataset.pack === 'troubleshoot');
       trPackBtn.click();
       assert.ok(probeApi.loadConfig().presetTools.selected.includes('inspect_st_environment'), 'L37.3: 点击「排雷/查插件」套餐应一键选中环境与插件扫描工具');
-      const psUiSrc37 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+      const psUiSrc37 = readPresetUiSource(ROOT);
       assert.ok(psUiSrc37.includes("'mkw_ps_tools_drawer'") && psUiSrc37.includes('mkw-ps-fold'), 'L37.3: 滚动保存列表必须包含 mkw_ps_tools_drawer 且抽屉应使用折叠分组');
 
       // L37.4: 质检模块补充读取全局正则
@@ -3317,7 +3319,7 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(probeApi.isTaopiWorldbook('幕后工坊_通用套皮资料库', { entries: {} }), 'L38.1: 新版通用库应识别为套皮世界书');
       assert.ok(probeApi.isTaopiWorldbook('魔卡_通用套皮资料库', { entries: {} }), 'L38.1: 旧版通用库也应兼容识别为套皮世界书');
 
-      const wbUiSrc38 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+      const wbUiSrc38 = readWorkbenchUiSource(ROOT);
       assert.ok(wbUiSrc38.includes('套皮正文标准字段模板') && wbUiSrc38.includes('DEFAULT_TAOPI_TEMPLATE'), 'L38.2: 策划联动套皮规范必须注入标准字段模板');
       assert.ok(wbUiSrc38.includes('tr_tp_migrate_legacy_btn') && wbUiSrc38.includes('手动删除旧书'), 'L38.2: 选角页仅在检测到旧库时动态显示迁移按钮并提醒核对后手动删除旧书');
 
@@ -3329,7 +3331,7 @@ assert.ok(probeApi, '探针应成功挂载');
       const parsedPatch38 = probeApi.MKW_PresetAi.parsePresetAiReply('```json\n{"summary":"局部改写","wbOperations":[{"book":"测试书","action":"patch","uid":1,"find":"旧文本","replace":"新文本"}]}\n```');
       assert.ok(parsedPatch38 && parsedPatch38.worldbookOperations[0].patches?.[0]?.find === '旧文本', 'L38.3: wbOperations 扁平 find/replace 应归一化为 patches 数组');
 
-      const psUiSrc38 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+      const psUiSrc38 = readPresetUiSource(ROOT);
       assert.ok(psUiSrc38.includes('mkw-ps-wb-apply') && psUiSrc38.includes('mkw-ps-wb-undo') && psUiSrc38.includes('applyOperationsWithSnapshot') && psUiSrc38.includes('rollbackSnapshot'), 'L38.4: 统筹界面必须支持世界书补丁卡片确认写入与一键撤回');
       assert.ok(psUiSrc38.includes('Array.isArray(obj.worldbookOperations)'), 'L38.4: 统筹聊天正文清洗必须剥离 worldbookOperations 原始 JSON 块');
       assert.ok(psUiSrc38.includes('cleanBook === GLOBAL_TAOPI_BOOK') && psUiSrc38.includes('!isAnyGlobalPrefixedEntry(op)') && psUiSrc38.includes('syncGlobalTaopiBookActivation'), 'L38.4: 统筹通用套皮资料库前缀补齐与动态隔离必须严格限定在 GLOBAL_TAOPI_BOOK，绝不干扰普通世界书与他卡前缀');
@@ -3338,11 +3340,11 @@ assert.ok(probeApi, '探针应成功挂载');
       const pmSrc39 = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/presetManager.js'), 'utf8');
       assert.ok(pmSrc39.includes('buildSafePresetPayloadForSave') && pmSrc39.includes('mergedExt'), 'L39.1: 预设覆盖落盘必须无损合并保留原有 extensions 正则与脚本');
       assert.ok(pmSrc39.includes('const reqId = String(item?.id') && pmSrc39.includes('op.insertMode || op.position'), 'L39.1: addDraftEntryAt 必须保留传入 id 且兼容 position/afterId 别名');
-      const psUiSrc39 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+      const psUiSrc39 = readPresetUiSource(ROOT);
       assert.ok(psUiSrc39.includes('id="mkw_ps_basket_list"'), 'L39.2: 统筹文件篮滚动容器必须带 id=mkw_ps_basket_list 以防止勾选/删除后跳顶');
       const adUiSrc39 = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiagUi.js'), 'utf8');
       assert.ok(adUiSrc39.includes('const prevChatTop = chatBox.scrollTop || 0') && adUiSrc39.includes('else if (prevChatTop > 0)'), 'L39.2: 质检聊天区非跳底重绘必须保留原滚动位置');
-      const storSrc39 = fs.readFileSync(path.join(ROOT, 'src/core/storage.js'), 'utf8');
+      const storSrc39 = readStorageSource(ROOT);
       assert.ok(storSrc39.includes('_memConfigCache'), 'L39.3: 配置读写必须具备内存热缓存兜底，防 localStorage 满配额导致开关弹回');
       // 模拟 localStorage.setItem 抛出配额异常，验证 diagFastMode 开关依然生效不弹回
       const origSetItem39 = sandbox.localStorage.setItem;
@@ -3357,9 +3359,9 @@ assert.ok(probeApi, '探针应成功挂载');
       sandbox.localStorage.setItem = origSetItem39;
 
       // L40 (v1.6.5): 清空对话双步确认 + 运维元文件更新封存 + 请求日志持久化/全通道/折叠 + 网页版酒馆性能优化
-      const psUiSrc40 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+      const psUiSrc40 = readPresetUiSource(ROOT);
       assert.ok(psUiSrc40.includes('clearChatArmed') && psUiSrc40.includes('确认清空?'), 'L40.1: 统筹清空对话必须具备二次确认防误触');
-      const wbUiSrc40 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+      const wbUiSrc40 = readWorkbenchUiSource(ROOT);
       assert.ok(wbUiSrc40.includes('wbClearArmed') && wbUiSrc40.includes('确认清空?'), 'L40.1: 策划清空对话必须具备二次确认防误触');
       assert.ok(wbUiSrc40.includes('tr-orig-update-btn') && wbUiSrc40.includes('🔄 更新封存') && wbUiSrc40.includes('deleteOriginBackup(existingRec.id)'), 'L40.2: 运维元文件必须提供手动更新封存按钮并在确认后删旧封新');
       assert.ok(wbUiSrc40.includes('<details class="tr-api-log-item"'), 'L40.3: 请求诊断日志必须采用单条折叠形式展示');
@@ -3400,7 +3402,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 {
   const mainCss = fs.readFileSync(path.join(ROOT, 'src/styles/main.css'), 'utf8');
   const diagCss = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/style.css'), 'utf8');
-  const uiJs = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const uiJs = readWorkbenchUiSource(ROOT);
   assert.ok(mainCss.includes('--tr-accent: #285446;') && mainCss.includes('--tr-accent: #C9A96E;'), 'L41: 松烟暗金日/夜核心色阶应就位');
   assert.ok(mainCss.includes('--tr-chat-pattern:') && diagCss.includes('var(--tr-chat-pattern'), 'L41: 对话区斜纹底景应统一覆盖统筹/策划/质检');
   assert.ok(mainCss.includes('@supports (-webkit-touch-callout: none)') && mainCss.includes('font-size: 16px !important;'), 'L41: 苹果手机 iOS Safari 16px 防自动放大规则应就位');
@@ -3412,7 +3414,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 
 // L42: v1.6.7 声明文案去二传 + 质检「自动诊断」按钮直接展开下拉设置 + 去除截断文字 + 暗色输入框防白底
 {
-  const uiJs = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const uiJs = readWorkbenchUiSource(ROOT);
   const adJs = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiagUi.js'), 'utf8');
   const idxJs = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/index.js'), 'utf8');
   const diagCss = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/style.css'), 'utf8');
@@ -3425,9 +3427,9 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 
 // L43: v1.6.8 Git插件扫描 + 统筹三层联动思维链/仅新建局部正则 + 未勾选盲区提醒(不提工具) + 顶栏去魔法棒与小号版本号
 {
-  const uiJs = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const uiJs = readWorkbenchUiSource(ROOT);
   const mainCss = fs.readFileSync(path.join(ROOT, 'src/styles/main.css'), 'utf8');
-  const psUi = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+  const psUi = readPresetUiSource(ROOT);
   const psAi = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetAi.js'), 'utf8');
   const teJs = fs.readFileSync(path.join(ROOT, 'src/core/toolEngine.js'), 'utf8');
   assert.ok(!uiJs.includes('tr-brand-mark') && mainCss.includes('font-size: 9.5px !important;'), 'L43: 顶栏应去除魔法棒图标并调小版本号');
@@ -3440,7 +3442,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 
 // L44: v1.6.9 Git插件真实源码按需同源拉取 + 移除#extensionsMenu空壳 + 配置合并与版本升级
 {
-  const psUi = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+  const psUi = readPresetUiSource(ROOT);
   const teJs = fs.readFileSync(path.join(ROOT, 'src/core/toolEngine.js'), 'utf8');
   const cJs = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8');
   assert.ok(!psUi.includes('#extensionsMenu'), 'L44: 应彻底移除 #extensionsMenu 空壳兜底扫描，避免与脚本重复');
@@ -3588,11 +3590,11 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   const cJs = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8');
   assert.ok(/EXT_VERSION = '(?:1\.(?:7\.[3-9]|[8-9]\.\d+)|[2-9]\.\d+\.\d+)'/.test(cJs), 'L48: 版本号应 >= 1.7.3');
 
-  const stJs = fs.readFileSync(path.join(ROOT, 'src/core/storage.js'), 'utf8');
+  const stJs = readStorageSource(ROOT);
   assert.ok(stJs.includes('MAX_PERSONA_MEM_MSGS = 600') && stJs.includes('function loadPersonaMemory') && stJs.includes('function appendPersonaMemory'), 'L48-1: storage.js 应提供 400 条上限的个人跨卡记忆读写');
 
   // 1) 零 UI 暴露校验：运维或工作台不得出现“清除个人记忆”按钮或“好感度/熟络度”面板
-  const wbJs = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const wbJs = readWorkbenchUiSource(ROOT);
   assert.ok(!wbJs.includes('清除个人记忆') && !wbJs.includes('清空个人记忆'), 'L48-2: 绝不能出现清除个人记忆按钮');
 
   // 2) 去攻略边界 + 自然记忆感（不自知机制）
@@ -3907,7 +3909,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 
   // 4) 三个对话框 UI 均已接入 computeVisibleMessageFlags
   for (const rel of ['src/modules/diag_assistant/autoDiagUi.js', 'src/modules/preset_studio/presetStudioUi.js', 'src/modules/workbench/ui.js']) {
-    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const src = readUiSource(ROOT, rel);
     assert.ok(src.includes('computeVisibleMessageFlags'), `L50-10: ${rel} 必须接入按当前值班人隐藏他人私聊的视图过滤`);
   }
 }
@@ -3959,7 +3961,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   assert.ok(ctxOff.includes('当前未勾选（你看不到正文）') && ctxOff.includes('严禁提示玩家开启「工具」'), 'L51-5: 工具关闭时必须维持未勾选盲区提醒且严禁诱导开工具');
 
   // 4) 顶部提示条源码应随工具开关联动
-  const puSrc = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+  const puSrc = readPresetUiSource(ROOT);
   assert.ok(puSrc.includes('已开启只读工具：未勾选的') && puSrc.includes('无需手动勾选'), 'L51-6: 顶部提示条应在工具开启时切换为自动检索提示');
 }
 
@@ -3973,7 +3975,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   const pmSrc = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/presetManager.js'), 'utf8');
   assert.ok(!pmSrc.includes("eventSource?.emit?.(evType") && !pmSrc.includes('updateChatCompletionPreset?.()'), 'L52-1: syncNativeTavernPresetUi 不得再广播 PRESET_CHANGED 或调 updateChatCompletionPreset 导致酒馆闪屏');
 
-  const puSrc = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+  const puSrc = readPresetUiSource(ROOT);
   assert.ok(puSrc.includes('Array.isArray(op.patches) && op.patches.length > 0') && puSrc.includes('末尾追加片段') && puSrc.includes('开头插入片段'), 'L52-2: patch 改前/改后对比必须完整渲染 op.patches 数组（含替换/追加/插入）');
   assert.ok(puSrc.includes('lastAppliedOps = stagedOps.map') && puSrc.includes('stageOperationsToDraft(restored)'), 'L52-3: 撤回上次应用后必须将原改动自动退回草稿箱以支持再次一键应用');
   assert.ok(puSrc.includes('去酒馆预设栏点一下保存'), 'L52-4: 应用成功与草稿条应提醒玩家确认无误后顺手去酒馆预设栏手动保存确保落盘');
@@ -3985,7 +3987,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   const cJs = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8');
   assert.ok(/EXT_VERSION = '(?:1\.(?:7\.[8-9]|[8-9]\.\d+)|[2-9]\.\d+\.\d+)'/.test(cJs), 'L53: 版本号应 >= 1.7.8');
 
-  const puSrc = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+  const puSrc = readPresetUiSource(ROOT);
   assert.ok(puSrc.includes('let topPanelOpen = false;'), 'L53-1: 统筹顶部控制抽屉默认应处于收起状态');
   assert.ok(puSrc.includes('id="mkw_ps_top_toggle"') && puSrc.includes('id="mkw_ps_top_drawer"') && !puSrc.includes('id="mkw_ps_top_collapse"'), 'L53-2: 统筹应包含右上角展开/收起按钮与可折叠控制抽屉（已删除左下角重复收起按钮）');
   assert.ok(puSrc.includes("'mkw_ps_top_drawer'") && puSrc.includes('if (!scrollChatToBottom) setTimeout(restoreScrolls, 40);'), 'L53-3: scrollIds 必须包含 mkw_ps_top_drawer 并带异步兜底还原，杜绝下拉后勾选底部条目自动跳顶');
@@ -4006,7 +4008,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 
   // 再次核验三个对话框均已接入 computeVisibleMessageFlags
   for (const rel of ['src/modules/diag_assistant/autoDiagUi.js', 'src/modules/preset_studio/presetStudioUi.js', 'src/modules/workbench/ui.js']) {
-    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const src = readUiSource(ROOT, rel);
     assert.ok(src.includes('computeVisibleMessageFlags'), `L53-9: ${rel} 必须已接入按当前值班人隐藏他人私聊`);
   }
 }
@@ -4083,7 +4085,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   assert.ok(swHtml.includes('(上班)'), 'L54-13: v1.8.27 人设下拉框必须标注当前(上班)同事');
 
   for (const rel of ['src/modules/preset_studio/presetStudioUi.js', 'src/modules/workbench/ui.js', 'src/modules/diag_assistant/autoDiagUi.js']) {
-    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const src = readUiSource(ROOT, rel);
     assert.ok(src.includes('formatCompactMsgTime') && src.includes('mkw-msg-ts'), `L54-14: ${rel} 必须渲染极小紧凑时间戳`);
   }
   const paSrc54 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetAi.js'), 'utf8');
@@ -4096,8 +4098,8 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   const cJs = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8');
   assert.ok(/EXT_VERSION = '(1\.(8|9)|[2-9]\.\d+)\.\d+'/.test(cJs), 'L55: 版本号应 >= 1.8.0');
 
-  const psUi55 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
-  const wbUi55 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const psUi55 = readPresetUiSource(ROOT);
+  const wbUi55 = readWorkbenchUiSource(ROOT);
   const adUi55 = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiagUi.js'), 'utf8');
   const adCore55 = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiag.js'), 'utf8');
 
@@ -4161,7 +4163,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   probeApi.MKW_Personas.resetRouteBannerForTest();
 
   // 6) 运维页总开关 UI 与三对话框外挂接入核验
-  const wbUi56 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const wbUi56 = readWorkbenchUiSource(ROOT);
   assert.ok(wbUi56.includes('id="tr_casual_enabled"') && wbUi56.includes('id="tr_casual_save_btn"'), 'L56-14: 运维页必须提供日常闲聊总开关与显式保存按钮');
 }
 
@@ -4217,14 +4219,14 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 
   const pa57 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetAi.js'), 'utf8');
   assert.ok(pa57.indexOf('decideCasualOrWorkRoute') < pa57.lastIndexOf('buildPresetAiContext(') && pa57.includes("const ctxText = usedCasualModel ? '' : buildPresetAiContext("), 'L57-5: 统筹必须先分流再决定是否拼装重型预设目录上下文');
-  const wb57 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const wb57 = readWorkbenchUiSource(ROOT);
   assert.ok(wb57.indexOf('decideCasualOrWorkRoute') < wb57.indexOf('wbCasualSys'), 'L57-6: 策划必须先分流再按双通道组装提示词');
 }
 
 
 // L58: v1.8.5 纯工作等距压缩(x / +x轮) + 本地/AI压缩均保留[时间·经手人]标签且跳过纯闲聊 + 个人私聊记忆扩容(50轮注入/300轮存储) + 顶栏仅统计工作轮次
 {
-  const stSrc58 = fs.readFileSync(path.join(ROOT, 'src/core/storage.js'), 'utf8');
+  const stSrc58 = readStorageSource(ROOT);
   assert.ok(stSrc58.includes('MAX_PERSONA_MEM_MSGS = 600'), 'L58-1: 个人跨卡私聊记忆存储上限应扩容至 600 条(300轮)');
   const pSrc58 = fs.readFileSync(path.join(ROOT, 'src/core/personas.js'), 'utf8');
   assert.ok(pSrc58.includes('maxRecentMsgs = 100'), 'L58-2: 单次闲聊个人记忆注入应放宽至 100 条(50轮)');
@@ -4271,7 +4273,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   assert.equal(probeApi.MKW_Personas.extractWorkMessagesForCompression(hCycle).length, 0, 'L58-10: 压缩后未归档工作计数归零，下一次需再满 +x 轮');
   probeApi.saveConfig(baseCfg58);
 
-  const wbSrc58 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const wbSrc58 = readWorkbenchUiSource(ROOT);
   assert.ok(wbSrc58.includes('每满 25 轮（推荐）') && wbSrc58.includes('每满 60 轮'), 'L58-11: 运维页工作压缩周期档位应升级为 10/15/25/40/60 轮');
   assert.ok(wbSrc58.includes('工作 ${workRounds}/${cycleRounds}轮'), 'L58-12: 策划顶栏应只统计工作轮次，不统计闲聊');
 }
@@ -4551,6 +4553,136 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   probeApi.MKW_BackstageLedger.record({ dept: 'preset', actor: '林小橘', cardName: '测试卡', summary: '精简了母猪文风冲突条目', kind: 'preset' });
   const relayBlk = probeApi.MKW_Personas.buildShiftRosterBlock({ dept: 'diag', cardKey: 'card_x', nowMs: Date.now() + 60000 });
   assert.ok(relayBlk.includes('跨部门热接力') && relayBlk.includes('林小橘'), 'L57-23: 15分钟内跨部门操作应注入自然热接力提示');
+}
+
+// QA 第二批专项：变量编辑器跨分组全局搜索 + 含点键路径序列化防碰撞
+{
+  sandbox.TavernHelper._msgVars.clear();
+  const veQaPayload = {
+    stat_data: {
+      '基础属性': { 力量: 1 },
+      '好感度': { 林: 75 },
+      'dot.key': { 'inner.dot': 123 },
+      'dot': { key: { inner: { dot: 456 } } },
+    },
+  };
+  sandbox.SillyTavern.getContext().chatMetadata.variables = veQaPayload;
+  sandbox.TavernHelper.replaceVariables(veQaPayload);
+  probeApi.MKW_VarEditor.loadFromBridge();
+  const veQa = mockDoc.createElement('div');
+  probeApi.MKW_VarEditor.mount(veQa, () => {});
+  const searchEl = veQa.querySelector('#mkw_ve_search');
+  assert.ok(searchEl, '变量编辑器搜索框必须存在');
+  searchEl.value = '好感';
+  searchEl.dispatchEvent({ type: 'input', target: searchEl });
+  await new Promise((r) => setTimeout(r, 220));
+  const bodyEl = veQa.querySelector('#mkw_ve_body');
+  const allNodes = bodyEl._walk();
+  assert.ok(allNodes.some((el) => el.textContent === '好感度'), 'QA2-1: 全局搜索必须显示命中的分组标题「好感度」');
+  assert.ok(allNodes.some((el) => String(el._innerHTML || '').includes('title="好感度 › 林"')), 'QA2-1: 全局搜索必须显示其他分组字段');
+  assert.equal(allNodes.some((el) => String(el.textContent || '').includes('无匹配字段')), false, 'QA2-1: 跨分组搜索不得报无匹配');
+  searchEl.value = 'dot';
+  searchEl.dispatchEvent({ type: 'input', target: searchEl });
+  await new Promise((r) => setTimeout(r, 220));
+  const leafRows = () => bodyEl._walk().filter((el) => el.classList && el.classList.contains('mkw-tree-leaf'));
+  let rows = leafRows();
+  const rowA = rows.find((row) => String(row._innerHTML || '').includes('title="dot.key › inner.dot"'));
+  const rowB = rows.find((row) => String(row._innerHTML || '').includes('title="dot › key › inner › dot"'));
+  assert.ok(rowA && rowB, 'QA2-2: 含点键与同形嵌套路径必须同时独立显示');
+  const inputA = rowA.querySelector('input');
+  inputA.value = '999';
+  inputA.dispatchEvent({ type: 'input', target: inputA });
+  assert.equal(rowA.classList.contains('is-dirty'), true, 'QA2-2: 修改含点键叶子应标脏');
+  assert.equal(rowB.classList.contains('is-dirty'), false, 'QA2-2: 编辑含点键叶子不得误标脏同形嵌套路径');
+  rowA.querySelector('.mkw-lock-btn').click();
+  rows = leafRows();
+  const rowA2 = rows.find((row) => String(row._innerHTML || '').includes('title="dot.key › inner.dot"'));
+  const rowB2 = rows.find((row) => String(row._innerHTML || '').includes('title="dot › key › inner › dot"'));
+  assert.ok(rowA2 && rowB2, 'QA2-2: 锁定重绘后两个叶子仍应存在');
+  assert.equal(rowA2.querySelector('.mkw-lock-btn').classList.contains('is-locked'), true, 'QA2-2: 锁定含点键叶子后应显示已锁定');
+  assert.equal(rowB2.querySelector('.mkw-lock-btn').classList.contains('is-locked'), false, 'QA2-2: 锁定含点键叶子不得误锁同形嵌套路径');
+
+  // QA3-1: 变量锁按角色卡持久化，重载后恢复且不误锁同形路径
+  const lockStoreKey = Array.from(storeMap.keys()).find((k) => k.startsWith('mkw_ve_locks_v1::'));
+  assert.ok(lockStoreKey, 'QA3-1: 变量锁必须写入 localStorage');
+  assert.ok(String(storeMap.get(lockStoreKey) || '').includes('inner.dot'), 'QA3-1: 持久化内容必须包含被锁路径');
+  probeApi.MKW_VarEditor.loadFromBridge();
+  const veQaReload = mockDoc.createElement('div');
+  probeApi.MKW_VarEditor.mount(veQaReload, () => {});
+  const searchReload = veQaReload.querySelector('#mkw_ve_search');
+  searchReload.value = 'dot';
+  searchReload.dispatchEvent({ type: 'input', target: searchReload });
+  await new Promise((r) => setTimeout(r, 220));
+  const reloadRows = veQaReload.querySelector('#mkw_ve_body')._walk().filter((el) => el.classList && el.classList.contains('mkw-tree-leaf'));
+  const reloadA = reloadRows.find((row) => String(row._innerHTML || '').includes('title="dot.key › inner.dot"'));
+  const reloadB = reloadRows.find((row) => String(row._innerHTML || '').includes('title="dot › key › inner › dot"'));
+  assert.ok(reloadA && reloadA.querySelector('.mkw-lock-btn').classList.contains('is-locked'), 'QA3-1: 刷新重载后变量锁必须恢复');
+  assert.ok(reloadB && !reloadB.querySelector('.mkw-lock-btn').classList.contains('is-locked'), 'QA3-1: 重载后不得误锁同形嵌套路径');
+
+  // QA2-3: 空字符串根键也必须能从非 stat_data 扁平变量树中删除
+  const vbCtx = sandbox.SillyTavern.getContext();
+  vbCtx.chatMetadata.variables = { '': '旧空根键', keep: 1 };
+  probeApi.MKW_VariableBridge.patchVariables({ keep: 2 }, { createSnapshot: false, removedRootKeys: [''], writeChatVars: true });
+  assert.equal(Object.prototype.hasOwnProperty.call(vbCtx.chatMetadata.variables, ''), false, 'QA2-3: 空字符串根键必须可从变量树清除');
+}
+
+// QA 第三批：桌面拖放上传（统筹文件+图片分流、视觉高亮、阻止浏览器默认打开）
+{
+  const dropBox = mockDoc.createElement('div');
+  probeApi.MKW_PresetStudioUi.mount(dropBox);
+  await new Promise((r) => setTimeout(r, 60));
+  const composerDrop = dropBox.querySelector('#mkw_ps_composer_wrap');
+  assert.ok(composerDrop, 'QA3-2: 统筹输入区必须可挂载拖放');
+  let prevented = 0;
+  const fakeDroppedFile = { name: 'qa_drop_note.txt', type: 'text/plain', size: 12, text: async () => 'drop-content' };
+  const fakeDt = { types: ['Files'], files: [fakeDroppedFile], dropEffect: '' };
+  const mkDragEv = (type) => ({
+    type,
+    dataTransfer: fakeDt,
+    preventDefault() { prevented++; },
+    stopPropagation() {},
+  });
+  composerDrop.dispatchEvent(mkDragEv('dragenter'));
+  composerDrop.dispatchEvent(mkDragEv('dragover'));
+  assert.ok(prevented >= 2, 'QA3-2: dragover 必须阻止浏览器默认打开/跳转文件');
+  assert.ok(String(composerDrop.style?.outline || '').includes('dashed'), 'QA3-2: 拖入文件必须显示高亮');
+  composerDrop.dispatchEvent(mkDragEv('drop'));
+  await new Promise((r) => setTimeout(r, 160));
+  assert.ok(prevented >= 3, 'QA3-2: drop 必须阻止浏览器默认打开文件');
+  const basketData = await probeApi.loadScopedChatSession('preset_basket', '__global__');
+  const droppedHit = (basketData?.history || []).some((x) => x && x.name === 'qa_drop_note.txt' && x.content === 'drop-content');
+  assert.ok(droppedHit, 'QA3-2: 统筹拖放的非图片文件必须进入文件篮并落盘');
+}
+
+// QA 第四批：变量编辑器删除非 stat_data 自定义根子节点必须整树覆盖，不能残留宿主脏键
+{
+  const qa4Ctx = sandbox.SillyTavern.getContext();
+  qa4Ctx.characters[0].data.description = '<UpdateVariable>变量规则';
+  qa4Ctx.chat = [];
+  sandbox.TavernHelper._msgVars.clear();
+  const qa4Vars = {
+    custom_root_single: { last_leaf: 'delete_me' },
+    custom_root_multi: { alpha: 1, beta: 'keep' },
+  };
+  qa4Ctx.chatMetadata.variables = JSON.parse(JSON.stringify(qa4Vars));
+  sandbox.TavernHelper.replaceVariables(JSON.parse(JSON.stringify(qa4Vars)));
+  probeApi.MKW_VarEditor.loadFromBridge();
+  const veDel = mockDoc.createElement('div');
+  probeApi.MKW_VarEditor.mount(veDel, () => {});
+  const qa4Search = veDel.querySelector('#mkw_ve_search');
+  qa4Search.value = '';
+  qa4Search.dispatchEvent({ type: 'input', target: qa4Search });
+  await new Promise((r) => setTimeout(r, 220));
+  const delRow = veDel._walk().find((row) => row.classList && row.classList.contains('mkw-tree-leaf') && String(row._innerHTML || '').includes('title="custom_root_single › last_leaf"'));
+  assert.ok(delRow, 'QA4-1: 应显示非 stat_data 自定义根内的待删除子节点');
+  delRow.querySelector('.mkw-del-btn').click();
+  const qa4DelOk = veDel.querySelector('#mkw_ve_del_ok');
+  if (typeof qa4DelOk.onclick === 'function') qa4DelOk.onclick(); else qa4DelOk.click();
+  veDel.querySelector('#mkw_ve_apply').click();
+  const helperAfterQa4 = sandbox.TavernHelper.getVariables({ type: 'chat' });
+  assert.equal(Object.prototype.hasOwnProperty.call(helperAfterQa4, 'custom_root_single'), false, 'QA4-1: 删除末子节点后空根不应继续残留在 TavernHelper 变量中');
+  assert.equal(Object.prototype.hasOwnProperty.call(qa4Ctx.chatMetadata.variables, 'custom_root_single'), false, 'QA4-1: chatMetadata 不得残留空根对象');
+  assert.deepEqual(qa4Ctx.chatMetadata.variables.custom_root_multi, { alpha: 1, beta: 'keep' }, 'QA4-1: 其他自定义根必须完整保留');
 }
 
 console.log('电脑端沙盒全量自检通过: 30个模块 + 6栏2字导航(统筹→策划→质检→选角→图库→运维) + 全员幕后群像 + 独立预设工作台(AI/手工) + 菜单挂载 + 销毁清理全部正常!');

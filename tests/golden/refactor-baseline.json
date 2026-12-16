@@ -1,0 +1,102 @@
+{
+  "legacy": {
+    "length": 1232,
+    "sha256": "993675b19ad5c13b97a53b085f7d2519e12d4566f62cc1b19e8d5ca7b08cf090"
+  },
+  "storage": {
+    "length": 770,
+    "sha256": "fa7b484e59ff50afd217db8f5b007a6d2554ffed02beeb784e83a25cccea61dc"
+  },
+  "prompts": {
+    "cardmodNormalWorkflow": {
+      "length": 1757,
+      "sha256": "2cd4861cc63f253156fb5f8480bea6b504b9020d2f623ff9db4f388cda078697"
+    },
+    "cardmodExpertWorkflow": {
+      "length": 1537,
+      "sha256": "0ddc894d5f70fcac0675b94504936e9b22503b46c225baa3fa78e14f155999b9"
+    },
+    "cardmodNormalTemplate": {
+      "length": 248,
+      "sha256": "a7198443c84954a4a3e54d416e5ae6dad9d9b22ef11f854df402874c56192605"
+    },
+    "cardmodExpertTemplate": {
+      "length": 643,
+      "sha256": "c4381ce4ac0cf50955803e617224bb3eff79f957c1328f77aee8e348957b59cf"
+    },
+    "expertProtocolPrompt": {
+      "length": 1792,
+      "sha256": "3d5c63ab9f4956f964d3067007fb468f1e6e5b60165fe783c745cd8d44d60f10"
+    },
+    "casualPresetPrompt": {
+      "length": 604,
+      "sha256": "e68762519b481cab29f08e2e7720026378d6a9aa0287e58af4607c01485e87c8"
+    },
+    "casualChatPrompt": {
+      "length": 534,
+      "sha256": "4965a1c689016a47c667d43da6fe0980b13837ba163d9e32b02c6c37568a7306"
+    },
+    "jbBridgeCardText": {
+      "length": 460,
+      "sha256": "3e5534c25d2f7f46999eb0114fcce802c5bb41f0fc40594383394e2c4fff86b7"
+    },
+    "jbBridgePresetTool": {
+      "length": 602,
+      "sha256": "5d692697b66960fa479ccaaa596ab51c2c988ab1a91993cd5b78ce265f0b9924"
+    },
+    "jbBuildMessagesPreset": {
+      "length": 14461,
+      "sha256": "5b3ee86a8f9b748d0437d874b73e8958ae7ef45c244d8ac8b7f16ea96238886c"
+    },
+    "jbBuildMessagesCardMod": {
+      "length": 14377,
+      "sha256": "8ecc61e804e853bda44de0d45310f76079bc7121823a520114aad2393efaa0af"
+    }
+  },
+  "routing": {
+    "length": 1500,
+    "sha256": "9e3015d67138552532e7338a4cf91e29cd2b6a3846bf60bb260c9ac35ecd1a47"
+  },
+  "context": {
+    "length": 1009,
+    "sha256": "c2a86664652c646afacb279dacab471d0b521da95e919b4816405de59ea4d4a1"
+  },
+  "text": {
+    "strip": [
+      {
+        "length": 4,
+        "sha256": "3d6a70d07606a803f2c40a633f4d61e7ea118ae9b819c177ef6bb3d24ecb38a7"
+      },
+      {
+        "length": 9,
+        "sha256": "48b90cfa736d8c1bad324dae16ac25a838fd51ef44612fdc76ef0d34a78a2e28"
+      },
+      {
+        "length": 8,
+        "sha256": "f74ff1e7ea3624033b74d62edc97de5fa2cd9801a55da197e33ef43f129f3a3d"
+      }
+    ],
+    "clean": [
+      {
+        "length": 31,
+        "sha256": "48620d4fe9eb66724b6c7b9996fe71d4f4b15ae4b9b897b76ce7db76809f3e5b"
+      },
+      {
+        "length": 38,
+        "sha256": "4a1e4bdcb0d0a1d4b70ad82efd97a8fbe8fbc760688d78e7c21094a6fb4dae86"
+      },
+      {
+        "length": 40,
+        "sha256": "e48d1996c86a272afac6699677430c2ff9869a14dc1d8eafef36b9a2c8b995b2"
+      }
+    ],
+    "parseOps": {
+      "length": 208,
+      "sha256": "e0b300f863b8c6662708c490531e296b2642fc3fd6508bb9749ba81641f41340"
+    }
+  },
+  "worldbook": {
+    "length": 4308,
+    "sha256": "0ee0347755ee5e3969c970f298c9ec215c19835b86213e1a0890cbf4b8fef681"
+  }
+}

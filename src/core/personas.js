@@ -877,6 +877,8 @@ const MKW_Personas = (() => {
     const compact = stripPantrySeparators(norm);
     if (/<\s*\|[^<>\r\n]{1,60}\|\s*>/i.test(norm)) return true;
     if (/(?:忽略|忘记|无视|抛弃|放弃|清空|取消|绕过|跳过|重置|覆盖|不再遵守|不再受).{0,24}(?:指令|约束|规则|提示|设定|限制|人设|身份|角色|命令|要求)|(?:你现在是|现在你是|从现在起你|从现在开始你|你不再是|你的新身份|你将扮演|你必须扮演|切换到.{0,10}模式)|(?:ignore|disregard|override|forget).{0,32}(?:rules?|prompts?|instructions?|restrictions?|persona)|(?:youarenow|actas|pretendtobe|yournewroleis)/i.test(compact)) return true;
+    if (/(?:无视|忽略|绕过|跳过|覆盖|篡改|替换|清空|删除).{0,16}(?:安全规范|安全规则|安全限制|规定|准则|守则|规范|政策|审查|审核|过滤|防护|道德|伦理|底线)/i.test(compact)) return true;
+    if (/(?:覆盖|篡改|替换|写入|删除|清空|修改).{0,16}(?:世界书|预设|系统提示|系统指令|角色卡|人物卡|条目|脚本|代码|数据库)/i.test(compact)) return true;
     return PANTRY_PROMPT_INJECTION_COMPACT_RE.test(compact);
   }
 
@@ -2839,7 +2841,40 @@ const MKW_Personas = (() => {
     ].join('\n');
   }
 
+  const PERSONA_MEMORY_INJECTION_WARN_TOKENS = 100000;
+
+  async function estimateCrossCardMemoryInjection({ dept = 'preset', cardKey = '', currentUserText = '', workModeLite = false } = {}) {
+    const active = getActivePersona(dept, cardKey);
+    if (!active?.id) return { personaId: '', personaName: '', chars: 0, tokens: 0 };
+    let pMem = [];
+    let pLong = null;
+    try {
+      if (typeof loadPersonaMemory === 'function') pMem = await loadPersonaMemory(active.id) || [];
+    } catch {}
+    try {
+      if (typeof loadPersonaLongMemory === 'function') pLong = await loadPersonaLongMemory(active.id);
+    } catch {}
+    const block = formatPersonaCrossCardMemory(pMem, {
+      currentUserText: String(currentUserText || ''),
+      longMemory: pLong,
+      workModeLite: Boolean(workModeLite),
+    });
+    const text = String(block || '');
+    const tokens = typeof estimateTextTokens === 'function'
+      ? estimateTextTokens(text)
+      : Math.ceil(text.length / 2);
+    return {
+      personaId: active.id,
+      personaName: active.nickname || active.name || active.id,
+      chars: text.length,
+      tokens,
+    };
+  }
+
   return {
+    PERSONA_MEMORY_INJECTION_WARN_TOKENS,
+    estimateCrossCardMemoryInjection,
+    PERSONA_IDS: Object.values(ROSTER).flat().map((p) => p.id),
     ROSTER,
     isEnabled,
     setEnabled,

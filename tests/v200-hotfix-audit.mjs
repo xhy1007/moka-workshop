@@ -17,10 +17,11 @@ import path from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { readWorkbenchUiSource, readUiSource } from './source-helpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const BUNDLE_JSON_PATH = path.join(ROOT, 'dist', '幕后工坊2.0.0.json');
+const BUNDLE_JSON_PATH = path.join(ROOT, 'dist', 'moka-workshop.json');
 const BUNDLE_JS_PATH = path.join(ROOT, 'dist', 'moka-workshop.js');
 
 const bundleObj = JSON.parse(fs.readFileSync(BUNDLE_JSON_PATH, 'utf8'));
@@ -286,13 +287,13 @@ await check('T02 (#2): 版本号 2.0.0、EXT_NAME 动态模板、固定脚本 ID
   assert.ok(/^2\.\d+\.\d+$/.test(pkg.version), '版本号应为 2.x.x');
   assert.equal(manifest.version, pkg.version);
   assert.equal(bundleObj.id, 'st-waneng-assistant-137');
-  assert.equal(bundleObj.name, '幕后工坊2.0.0');
+  assert.equal(bundleObj.name, `幕后工坊${pkg.version}`);
   assert.ok(constantsSrc.includes('`幕后工坊${EXT_VERSION}`'), 'EXT_NAME 应动态拼接 EXT_VERSION');
   assert.equal(distJs.includes('\u0000'), false, '产物不得含 NUL 字节');
   assert.equal(/\(\?<[=!]/.test(distJs), false, '产物不得含正则后行断言');
   const { api } = bootSandbox();
-  assert.equal(api.EXT_VERSION, '2.0.0');
-  assert.equal(api.EXT_NAME, '幕后工坊2.0.0');
+  assert.equal(api.EXT_VERSION, pkg.version);
+  assert.equal(api.EXT_NAME, `幕后工坊${pkg.version}`);
 });
 
 // T03: Item #3 — lorebookService.js native ST fields + parseStrictFiniteNumber + REST _helperMeta strip
@@ -392,7 +393,7 @@ await check('T03 (#3): lorebookService.js 原生条目完整映射 + 拒 null/�
 
 // T04: Item #4 — workbench/ui.js stale data-mkw-dirty + .mkw-ve-modal guard
 await check('T04 (#4): workbench/ui.js 清理非API残留 dirty 标记、保留 API 字段保护、变量弹窗打开暂停同步', () => {
-  const uiSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/ui.js'), 'utf8');
+  const uiSrc = readWorkbenchUiSource(ROOT);
   assert.ok(uiSrc.includes('const clearStaleChatDirtyFlags ='), '应具备 clearStaleChatDirtyFlags');
   assert.ok(uiSrc.includes('const isVeModalVisible ='), '应具备 isVeModalVisible 弹窗检测');
   assert.ok(uiSrc.includes('isVeModalVisible()'), '变量修改器打开时 applySyncedView 应暂停覆写');

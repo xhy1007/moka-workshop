@@ -46,8 +46,8 @@ function registerDiagAssistantPlugin() {
       }
 
       function esc(s) {
-        return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-      }
+  return escapeHtmlFull(s);
+}
 
       function copyText(text, label = '正文') {
         const str = String(text ?? '');

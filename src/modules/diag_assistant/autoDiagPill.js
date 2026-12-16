@@ -135,17 +135,25 @@ const MKW_AutoDiagPill = (function () {
       const win = getHostWin();
       const vw = Number(win.innerWidth) || 390;
       const vh = Number(win.innerHeight) || 844;
+      const w = Number.isFinite(Number(pillW)) && Number(pillW) > 0 ? Number(pillW) : 156;
+      const h = Number.isFinite(Number(pillH)) && Number(pillH) > 0 ? Number(pillH) : 32;
       const minTop = Math.max(8, getSafeTopInset() + 8);
       const minBottom = Math.max(8, getSafeBottomInset() + 8);
-      const maxX = Math.max(1, vw - pillW - 16);
-      const maxY = Math.max(1, vh - pillH - minTop - minBottom);
-      const xRatio = Math.max(0, Math.min(1, (left - 8) / maxX));
-      const yRatio = Math.max(0, Math.min(1, (top - minTop) / maxY));
+      const maxX = Math.max(1, vw - w - 16);
+      const maxY = Math.max(1, vh - h - minTop - minBottom);
+      const clamped = clampCoords(
+        Number.isFinite(Number(left)) ? Number(left) : Math.round((vw - w) / 2),
+        Number.isFinite(Number(top)) ? Number(top) : getDefaultTop(),
+        w,
+        h
+      );
+      const xRatio = Math.max(0, Math.min(1, (clamped.left - 8) / maxX));
+      const yRatio = Math.max(0, Math.min(1, (clamped.top - minTop) / maxY));
       safeStorageSet(POS_KEY, JSON.stringify({
         xRatio: Number(xRatio.toFixed(4)),
         yRatio: Number(yRatio.toFixed(4)),
-        left: Math.round(left),
-        top: Math.round(top)
+        left: clamped.left,
+        top: clamped.top
       }));
     } catch (err) { storageWarning('savePos', err); }
   }
@@ -179,9 +187,11 @@ const MKW_AutoDiagPill = (function () {
     const minBottom = Math.max(8, getSafeBottomInset() + 8);
     const maxL = Math.max(8, vw - pillW - 8);
     const maxT = Math.max(minTop, vh - pillH - minBottom);
+    const safeLeft = Number.isFinite(Number(left)) ? Number(left) : Math.round((vw - pillW) / 2);
+    const safeTop = Number.isFinite(Number(top)) ? Number(top) : getDefaultTop();
     return {
-      left: Math.round(Math.max(8, Math.min(maxL, left))),
-      top: Math.round(Math.max(minTop, Math.min(maxT, top)))
+      left: Math.round(Math.max(8, Math.min(maxL, safeLeft))),
+      top: Math.round(Math.max(minTop, Math.min(maxT, safeTop)))
     };
   }
 
