@@ -183,8 +183,14 @@ const MKW_PresetAi = (function () {
        修改后请以 misses 与「实际改动」为准如实汇报；若未命中或未识别到条目容器，明确说明目标路径/条目与原因，不得声称已完成。严禁绕路编写 .html 缝合器或脚本让用户手动合并，也不要对大体积预设 JSON 使用整文件 rewrite 或易失配的原始 JSON 字符串 patch；
      * 其他大文本文件优先 patch（确认每个 find 为原文逐字存在且唯一的片段），普通 JSON 改键值优先 json_set，小文件或整体重构用 rewrite，从零生成用 create；严禁使用省略号截断内容。
    - 主预设：确认非 add 操作的 id 均来自当前主预设骨架（未误填参考预设 id），未对 12 个系统保护锚点（main, worldInfoBefore, personaDescription, charDescription, charPersonality, scenario, worldInfoAfter, dialogueExamples, chatHistory, jailbreak, nsfw, enhanceDefinitions）执行 delete；确认 role（system/user/assistant）、injection_position（0=相对顺序，1=聊天内深度）、injection_depth 与 anchorId 准确合理。
+   - 新增条目定位铁律：新增预设条目/世界书条目或从附件提取新增时，必须先参考已读同预设/同世界书的相邻条目，按标题/正文语义、角色、触发方式与现有 order/position/displayIndex 判断最合适的插入位置，用 insertMode+anchorId 或相邻条目位置明确落点；禁止一律追加到底部（同人套皮条目仍按现有内置套皮规则执行，不套用本判断）。审阅卡片会展示最终插入位置。
 
-5. 【输出自检】
+5. 【来源优先级铁律】
+   - 本轮玩家最新指令 + 本轮手动勾选的世界书条目（含显示已禁用/未生效的条目）是最高权威来源；历史摘要、旧方案、预设原文、参考预设、模型记忆、未勾选条目只能作参考，不得替换、改名或跨来源缝合。
+   - 工具返回结果必须保留真实来源（当前预设 / 参考预设 / 世界书）；参考预设内容绝不能写成世界书条目；禁止引用本轮未读取、未勾选的书名或 uid。
+   - 发现同名/新旧版本冲突，必须先列出「来源 + 书名/预设名 + uid + 标题 + 差异」让玩家选择，禁止自行判断“最新版”，禁止擅自把玩家勾选的条目改名或换源。
+
+6. 【输出自检】
    - 纯问答(A)不输出 JSON；纯新建/改附件(B/C)确保 presetOperations=[]；JSON 严格合法无注释无尾逗号；正文先用简洁自然的中文直接回答或说明改动思路，再附 JSON 块。
 </内置思维链协议>
 
@@ -192,6 +198,7 @@ const MKW_PresetAi = (function () {
 - 简单闲聊/短问答直接输出清晰中文；涉及改预设、改/建文件或复杂排错时先输出 <preset_cot>...</preset_cot>，再输出中文说明。
 - 仅当需要修改当前主预设、修改世界书或新建/修改可下载文件时，在回复末尾附一个 \`\`\`json ... \`\`\` 代码块：
   - 主预设修改写入 "presetOperations": [...]（兼容 insertMode/position、anchorId/afterId 及 patches 数组或扁平 find/replace）：
+    * 若条目正文是从某条世界书复制/同步而来，在对应 operation 增加 "sourceRef":{"book":"世界书名","uid":123}；来源只能写本轮手动勾选或工具实际读取过的条目，不得编造。
     * 新增：{"action":"add","name":"条目名","role":"system|user|assistant","enabled":true,"content":"正文","insertMode":"after|before|top|bottom","anchorId":"锚点identifier","injection_position":0,"injection_depth":0,"reason":"说明"}
     * 局部补丁：{"action":"patch","id":"条目identifier","patches":[{"find":"精确原片段","replace":"替换片段"}],"reason":"说明"}
     * 整条改写/启停/移动/删除：{"action":"update","id":"identifier","content":"新正文"} / {"action":"toggle","id":"identifier","enabled":false} / {"action":"move","id":"identifier","insertMode":"after","anchorId":"锚点identifier"} / {"action":"delete","id":"identifier"}
@@ -203,7 +210,7 @@ const MKW_PresetAi = (function () {
     * 普通 JSON 字段改值：{"action":"json_set","filename":"原文件名","outputName":"可选新文件名","sets":[{"path":"a.b.c","value":"新值"}],"reason":"说明"}
     * 小文件整份重写：{"action":"rewrite","filename":"原文件名","outputName":"可选新文件名","content":"完整新文件内容","reason":"说明"}
   - 世界书修改写入 "worldbookOperations": [...]（玩家确认后才写入，自带 EJS 语法编译预检与一键撤回）：
-    * 新增：{"book":"世界书名","action":"create","comment":"条目标题","key":["关键词1","关键词2"],"content":"条目正文","constant":false,"selective":true,"order":2000,"position":1,"reason":"说明"}
+    * 新增：{"book":"世界书名","action":"create","comment":"条目标题","key":["关键词1","关键词2"],"content":"条目正文","constant":false,"selective":true,"order":2000,"position":1,"reason":"说明"}（未显式指定 order/position/displayIndex 时，程序会尝试沿用同类相邻条目的触发与顺序设置）
     * 局部补丁（改长条目/含 EJS 模板条目首选）：{"book":"世界书名","action":"patch","comment":"条目标题","uid":123,"patches":[{"find":"精确原片段","replace":"替换片段"}],"reason":"说明"}
     * 整条改写/删除：{"book":"世界书名","action":"update","comment":"条目标题","uid":123,"content":"新正文","reason":"说明"} / {"book":"世界书名","action":"delete","comment":"条目标题","uid":123,"reason":"说明"}
   - 复制新建角色卡局部正则写入 "regexOperations": [...]（仅允许 action="create"，绝不改动原正则，确认后直写当前角色卡并可一键撤回）：
@@ -565,6 +572,16 @@ const MKW_PresetAi = (function () {
     const manifest = collectTavernRuntimeManifest(currentPresetName);
     if (manifest) sections.push(manifest);
 
+    // 0.5 本轮手动勾选的世界书条目：权威来源清单（防止被历史摘要/参考预设/旧内容串源）
+    const authorityWbItems = Array.isArray(wbItems) ? wbItems.filter((w) => w && w.book) : [];
+    if (authorityWbItems.length > 0) {
+      const authorityLines = authorityWbItems.map((w, i) => `${i + 1}. 《${w.book}》uid:${w.uid} 标题:${w.name || ''}${w.enabled === false ? ' [已禁用/未生效]' : ''}`);
+      sections.push(`<本轮手动勾选的世界书条目（权威来源，最高优先级）>
+${authorityLines.join('\n')}
+规则：以这些条目的书名、uid 与正文为准；历史摘要、旧方案、参考预设、预设原文、模型记忆只能参考，不得替换、改名或借用其他条目；发现同名/新版冲突，先列出真实来源+uid+标题+差异让玩家选择；禁止编造未读取的书名或 uid。
+</本轮手动勾选的世界书条目（权威来源，最高优先级）>`);
+    }
+
     // 1. 当前主预设（1M 窗口精准投喂：用户勾选了就 100% 完整发送零截断；若用户显式清空主预设勾选，则静音主预设骨架防串台）
     const curSelSet = (selectedCurrentIds && typeof selectedCurrentIds.has === 'function')
       ? selectedCurrentIds
@@ -882,8 +899,59 @@ const MKW_PresetAi = (function () {
     return null;
   }
 
-  function validatePresetOperations(rawOps, currentEntries = []) {
+  function presetPlacementText_(s) {
+    return String(s || '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  function presetPlacementShingles_(s) {
+    const t = presetPlacementText_(s).replace(/\s+/g, '');
+    const out = new Set();
+    if (t.length < 2) { if (t) out.add(t); return out; }
+    for (let i = 0; i < t.length - 1; i++) out.add(t.slice(i, i + 2));
+    return out;
+  }
+  function findSimilarPresetAnchor_(item, candidates = []) {
+    const srcTitle = presetPlacementText_(item?.name || '');
+    const srcContent = String(item?.content || '').slice(0, 500);
+    if (!srcTitle && !srcContent) return null;
+    const srcTitleSet = presetPlacementShingles_(srcTitle);
+    const srcAllSet = presetPlacementShingles_(`${srcTitle} ${srcContent}`);
+    const srcRole = String(item?.role || '').toLowerCase();
+    let best = null;
+    let bestScore = 0;
+    for (const c of (Array.isArray(candidates) ? candidates : [])) {
+      if (!c || typeof c !== 'object') continue;
+      const cid = String(c.identifier || c.id || '').trim();
+      if (!cid) continue;
+      if (String(item?.id || '') && cid === String(item.id)) continue;
+      const cTitle = presetPlacementText_(c.name || '');
+      const cContent = String(c.content || '').slice(0, 500);
+      let score = 0;
+      if (srcTitle && cTitle) {
+        if (srcTitle === cTitle) score += 12;
+        else if (srcTitle.length >= 2 && cTitle.length >= 2 && (srcTitle.includes(cTitle) || cTitle.includes(srcTitle))) score += 7;
+      }
+      const cTitleSet = presetPlacementShingles_(cTitle);
+      let tInter = 0;
+      for (const x of srcTitleSet) if (cTitleSet.has(x)) tInter++;
+      score += tInter * 2;
+      const cAllSet = presetPlacementShingles_(`${cTitle} ${cContent}`);
+      let aInter = 0;
+      for (const x of srcAllSet) if (cAllSet.has(x)) aInter++;
+      score += Math.min(aInter * 0.25, 4);
+      if (srcRole && srcRole === String(c.role || '').toLowerCase()) score += 0.25;
+      if (score > bestScore) { bestScore = score; best = c; }
+    }
+    return bestScore >= 2.5 ? best : null;
+  }
+
+  function validatePresetOperations(rawOps, currentEntries = [], wbItems = []) {
     const list = Array.isArray(rawOps) ? rawOps : [];
+    const checkedSourceKeys = new Set();
+    (Array.isArray(wbItems) ? wbItems : []).forEach((w) => {
+      if (w && w.book && w.uid !== undefined && w.uid !== null) {
+        checkedSourceKeys.add(`${String(w.book).trim()}::${String(w.uid)}`);
+      }
+    });
     const byId = new Map();
     (Array.isArray(currentEntries) ? currentEntries : []).forEach((e) => {
       if (e && e.id) byId.set(String(e.id), e);
@@ -964,14 +1032,23 @@ const MKW_PresetAi = (function () {
       const depthVal = raw.injection_depth !== undefined ? Number(raw.injection_depth) : (existing?.injection_depth ?? 0);
       const rawAnchor = String(raw.anchorId || raw.afterId || raw.beforeId || '').trim();
       const rawMode = String(raw.insertMode || raw.position || (raw.afterId ? 'after' : (raw.beforeId ? 'before' : '')) || '').toLowerCase();
-      const insertMode = ['top', 'bottom', 'after', 'before'].includes(rawMode) ? rawMode : 'bottom';
-      const anchorId = rawAnchor;
-      const anchorName = anchorId && byId.get(anchorId) ? byId.get(anchorId).name : anchorId;
+      let autoPlaced = false;
+      let autoAnchor = null;
+      if (action === 'add' && !rawAnchor && !rawMode) {
+        autoAnchor = findSimilarPresetAnchor_(raw, currentEntries);
+        if (autoAnchor) autoPlaced = true;
+      }
+      const autoAnchorId = autoAnchor ? String(autoAnchor.identifier || autoAnchor.id || '').trim() : '';
+      const insertMode = autoPlaced ? 'after' : (['top', 'bottom', 'after', 'before'].includes(rawMode) ? rawMode : 'bottom');
+      const anchorId = rawAnchor || autoAnchorId;
+      const anchorName = autoAnchor
+        ? String(autoAnchor.name || autoAnchorId)
+        : (anchorId && byId.get(anchorId) ? byId.get(anchorId).name : anchorId);
 
       let posLabel = posVal === 1 ? `深度 D${depthVal} · ${normRole}` : `相对顺序 · ${normRole}`;
       if (action === 'add' || action === 'move') {
         if (insertMode === 'top') posLabel = `置顶 · ${posLabel}`;
-        else if (insertMode === 'after' && anchorName) posLabel = `插在「${anchorName}」后 · ${posLabel}`;
+        else if (insertMode === 'after' && anchorName) posLabel = `${autoPlaced ? '自动' : ''}插在「${anchorName}」后 · ${posLabel}`;
         else if (insertMode === 'before' && anchorName) posLabel = `插在「${anchorName}」前 · ${posLabel}`;
         else posLabel = `末尾 · ${posLabel}`;
       } else if (action === 'toggle') {
@@ -980,6 +1057,14 @@ const MKW_PresetAi = (function () {
 
       const finalId = id || `ai_${Date.now().toString(36)}_${validOps.length}`;
       usedIds.add(finalId);
+      const rawSrcRef = raw.sourceRef && typeof raw.sourceRef === 'object' ? raw.sourceRef : (raw.source_ref && typeof raw.source_ref === 'object' ? raw.source_ref : null);
+      const sourceRef = rawSrcRef ? { book: String(rawSrcRef.book || rawSrcRef.bookName || '').trim(), uid: String(rawSrcRef.uid ?? '') } : null;
+      let sourceWarning = '';
+      if (sourceRef && sourceRef.book && sourceRef.uid) {
+        if (!checkedSourceKeys.has(`${sourceRef.book}::${sourceRef.uid}`)) {
+          sourceWarning = `条目「${String(raw.name || existing?.name || finalId)}」声明的来源《${sourceRef.book}》uid:${sourceRef.uid} 不在本轮手动勾选的世界书条目中`;
+        }
+      }
       validOps.push({
         action,
         id: finalId,
@@ -990,10 +1075,13 @@ const MKW_PresetAi = (function () {
         patches: Array.isArray(raw.patches) && raw.patches.length > 0 ? raw.patches.filter((p) => p && (typeof p.find === 'string' || typeof p.append === 'string' || typeof p.prepend === 'string')) : ((typeof raw.find === 'string' && raw.find) || typeof raw.append === 'string' || typeof raw.prepend === 'string' ? [{ find: raw.find || '', replace: raw.replace ?? '', append: raw.append, prepend: raw.prepend }] : []),
         insertMode,
         anchorId,
+        _autoPlaced: autoPlaced,
         injection_position: posVal,
         injection_depth: depthVal,
         injection_order: raw.injection_order !== undefined ? Number(raw.injection_order) : existing?.injection_order,
         reason: String(raw.reason || '').trim(),
+        sourceRef,
+        _sourceWarning: sourceWarning,
         _typeLabel: labelMap[action] || action,
         _posLabel: posLabel,
       });
@@ -1753,8 +1841,15 @@ const MKW_PresetAi = (function () {
       }
     }
     const { validOps, blockedOps } = parsed
-      ? validatePresetOperations(parsed.presetOperations, curEntries)
+      ? validatePresetOperations(parsed.presetOperations, curEntries, wbItems)
       : { validOps: [], blockedOps: [] };
+    if (parsed && Array.isArray(validOps)) {
+      const srcWarns = validOps.map((op) => String(op?._sourceWarning || '').trim()).filter(Boolean);
+      if (srcWarns.length > 0) {
+        parsed.conflicts = Array.isArray(parsed.conflicts) ? parsed.conflicts.slice() : [];
+        srcWarns.forEach((w) => parsed.conflicts.push(`来源核对：${w}`));
+      }
+    }
 
     let validWbOps = [];
     let blockedWbOps = [];
@@ -1901,6 +1996,10 @@ const MKW_PresetAi = (function () {
 
     if (typeof extractEscalateWorkDirective === 'function') {
       reply = extractEscalateWorkDirective(reply).cleanText;
+    }
+    if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function') {
+      const localHandoff = MKW_Personas.buildLocalHandoffFallback('preset', cleanText, String(reply || ''));
+      if (localHandoff) reply = String(reply || '') + localHandoff;
     }
     return {
       presetName: curPresetName,
@@ -2453,8 +2552,15 @@ const MKW_PresetAi = (function () {
           };
         }
         const anchorRaw = raw.afterId || raw.beforeId || raw.anchorId || '';
-        const posMode = raw.afterId ? 'after' : (raw.beforeId ? 'before' : String(raw.position || raw.insertMode || 'bottom').toLowerCase());
-        const anchorId = resolveAnchorId(anchorRaw);
+        let posMode = raw.afterId ? 'after' : (raw.beforeId ? 'before' : String(raw.position || raw.insertMode || 'bottom').toLowerCase());
+        let anchorId = resolveAnchorId(anchorRaw);
+        if (!anchorRaw && !raw.position && !raw.insertMode) {
+          const autoAnchor = findSimilarPresetAnchor_(entry, prompts.filter((p) => entryKeyOf(p) !== id));
+          if (autoAnchor) {
+            posMode = 'after';
+            anchorId = resolveAnchorId(entryKeyOf(autoAnchor) || String(autoAnchor.name || ''));
+          }
+        }
 
         const existingIdx = prompts.findIndex((p) => entryKeyOf(p) === id);
         if (existingIdx >= 0) prompts.splice(existingIdx, 1);

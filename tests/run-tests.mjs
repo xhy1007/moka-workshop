@@ -457,6 +457,8 @@ const probe = `
     cleanupDeletedRouteRefs,
     buildModulePresetSplit,
     MKW_Personas,
+    findSimilarWorldbookAnchor_,
+    wbAutoPlaceSkip_,
     MKW_BackstageLedger,
     MKW_PresetTools,
     trimMemoryLines,
@@ -2240,7 +2242,7 @@ assert.ok(probeApi, '探针应成功挂载');
       const mainCssSrc = fs.readFileSync(path.join(process.cwd(), 'src/styles/main.css'), 'utf8');
       assert.ok(wbUiSrc.includes('function syncWorldbookItemDom('), 'L11: 改造页必须提供 syncWorldbookItemDom 原地更新勾选状态');
       assert.ok(wbUiSrc.includes('syncWorldbookItemDom(modal, bName, false);'), 'L11: 勾选世界书子条目必须原地更新而不重建 innerHTML');
-      assert.ok(wbUiSrc.includes('wasFirstSyncForSession && !notify'), 'L11: 切换页签回到改卡时不得覆盖用户手动勾选的世界书');
+      assert.ok(wbUiSrc.includes('worldbookSelectionsByCard') && wbUiSrc.includes('const cardChanged = lastSyncedCharKey !== null && lastSyncedCharKey !== curCharKey;'), 'L11: 切换页签回到改卡时不得覆盖用户手动勾选的世界书（按角色卡持久化）');
       const entriesCssMatch = mainCssSrc.match(/#trtp_wn_modal \.tr-wb-entries\s*\{[^}]*\}/);
       assert.ok(entriesCssMatch && !entriesCssMatch[0].includes('overflow-y'), 'L11: .tr-wb-entries 不得设置嵌套 overflow-y 滚动容器');
 
@@ -4875,6 +4877,110 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   assert.ok(guidePreset.includes('转交策划') && guidePreset.includes('不再重复'), 'QA7-6: 统筹第一轮引导策划且不重复催促');
   assert.ok(guideDiag.includes('策划') && guideDiag.includes('状态栏/变量'), 'QA7-6: 质检角色类移交策划、状态栏变量自行处理');
   assert.ok(guidePreset.includes('[[HANDOFF:dept=') && guideDiag.includes('[[HANDOFF:dept='), 'QA7-6: 交接标记协议必须保留');
+}
+
+// QA 第八批：世界书搜索/刷新性能 + 来源优先级防串源
+{
+  const srcPsUi8 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+  const srcWbUi8 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchWorldbookUi.js'), 'utf8');
+  const srcAdUi8 = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiagUi.js'), 'utf8');
+  const srcPresetAi8 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetAi.js'), 'utf8');
+  const srcWbPrompt8 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchChatPrompt.js'), 'utf8');
+  assert.ok(srcPsUi8.includes('autoExpandedCount >= 1'), 'QA8-1: 统筹搜索命中多本时最多自动展开 1 本，不能全展开卡死');
+  assert.ok(srcPsUi8.includes('schedulePresetSearchRender') && srcPsUi8.includes('wbSearchPreloadRenderTimer'), 'QA8-1: 统筹搜索增量渲染必须节流');
+  assert.ok(srcPsUi8.includes('wbSearchAutoExpanded.forEach((bn) => wbExpandedBooks.delete(bn))') && srcPsUi8.includes('Math.min(4, expandedNow.length)'), 'QA8-1: 刷新前必须收起自动展开书并并发加载已展开书');
+  assert.ok(srcWbUi8.includes('autoAdded >= 1') && srcWbUi8.includes('scheduleWbSearchRender'), 'QA8-2: 策划搜索最多自动展开 1 本且节流渲染');
+  assert.ok(srcAdUi8.includes('await Promise.all(Array.from({ length: Math.min(4, names.length) }, () => worker()));') && !srcAdUi8.includes('if (myGen === diagWbPreloadGen && autoWbFilter.trim()) renderCfgCard();\n            }'), 'QA8-3: 质检搜索预加载不得每本重绘');
+  assert.ok(srcPresetAi8.includes('来源优先级铁律') && srcPresetAi8.includes('本轮手动勾选的世界书条目（权威来源') && srcPresetAi8.includes('历史摘要'), 'QA8-4: 统筹提示词/上下文必须声明手动勾选世界书为权威来源');
+  assert.ok(srcWbPrompt8.includes('本轮来源优先级') && srcWbPrompt8.includes('书名 + uid + 标题 + 差异'), 'QA8-4: 策划提示词必须声明来源优先级与冲突提醒');
+  const srcPsTpl8 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioTemplates.js'), 'utf8'); assert.ok(srcPsTpl8.includes('const bookChecked = selInBook > 0;') && srcPsUi8.includes('chk.indeterminate = false;'), 'QA8-5: 统筹勾选单条世界书条目时父级必须自动勾选（与策划一致）');
+}
+
+// QA 第九批：勾选持久化、搜索命中提示、工具来源标记、来源核对
+{
+  const srcWbUi9 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchWorldbookUi.js'), 'utf8');
+  const srcPsUi9 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+  const srcAdUi9 = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiagUi.js'), 'utf8');
+  const srcTool9 = fs.readFileSync(path.join(ROOT, 'src/core/toolEngine.js'), 'utf8');
+  const srcPresetAi9 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetAi.js'), 'utf8');
+  const srcConst9 = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8');
+  assert.ok(srcWbUi9.includes('worldbookSelectionsByCard') && srcWbUi9.includes('savedByCard[curCharKey]'), 'QA9-1: 策划必须按角色卡保存/恢复上次世界书勾选');
+  assert.ok(srcPsUi9.includes('presetWorldbookSelectionRefsByCard') && srcPsUi9.includes('restorePresetWbSelectionRefs'), 'QA9-2: 统筹必须持久化世界书勾选引用并按卡恢复');
+  assert.ok(srcAdUi9.includes('diagWbSearchKeepBook') && srcAdUi9.includes('diagWbLastSearchQ'), 'QA9-3: 质检搜索手动收起/展开后不得被自动展开覆盖');
+  assert.ok(srcTool9.includes("args.scope || 'current'") && srcTool9.includes('manualSelected: manualKeySet.has'), 'QA9-4: 预设检索默认只查当前预设，世界书检索必须标记手动勾选来源');
+  assert.ok(srcPresetAi9.includes('sourceRef') && srcPresetAi9.includes('_sourceWarning'), 'QA9-5: 预设补丁必须支持来源声明并在来源不匹配时提醒');
+  assert.ok(srcConst9.includes('worldbookSelectionsByCard') && srcConst9.includes('presetWorldbookSelectionRefsByCard'), 'QA9-6: 配置默认字段必须包含新的持久化映射');
+  assert.ok(srcWbUi9.includes('命中') && srcPsUi9.includes('autoExpandedCount') && srcAdUi9.includes('hitCountInBook'), 'QA9-7: 搜索结果必须显示命中数提示');
+}
+
+
+// QA 第十批：搜索清除/缓存/预加载限量/质检多书展开/交接单兜底/新增条目自动定位
+{
+  const srcPsUi10 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+  const srcPsTpl10 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioTemplates.js'), 'utf8');
+  const srcWbUi10 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchWorldbookUi.js'), 'utf8');
+  const srcWbShell10 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchModalShell.js'), 'utf8');
+  const srcWbCtx10 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchWorldbookContextEvents.js'), 'utf8');
+  const srcAdUi10 = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiagUi.js'), 'utf8');
+  const srcPresetAi10 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetAi.js'), 'utf8');
+  const srcLore10 = fs.readFileSync(path.join(ROOT, 'src/bridges/lorebookService.js'), 'utf8');
+  const srcPersonas10 = fs.readFileSync(path.join(ROOT, 'src/core/personas.js'), 'utf8');
+  const srcFinalize10 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchChatFinalize.js'), 'utf8');
+  const srcDiag10 = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiag.js'), 'utf8');
+
+  assert.ok(srcPsTpl10.includes('mkw_ps_wb_search_clear') && srcPsUi10.includes('mkw_ps_wb_search_clear'), 'QA10-1: 统筹搜索框必须有清除按钮并绑定清空');
+  assert.ok(srcWbShell10.includes('tr_wb_search_clear') && srcWbCtx10.includes('tr_wb_search_clear'), 'QA10-1: 策划搜索框必须有清除按钮并绑定清空');
+  assert.ok(srcAdUi10.includes('mkw_ad_wb_q_clear') && srcAdUi10.includes('applyQ(\'\')'), 'QA10-1: 质检搜索框必须有清除按钮并绑定清空');
+  assert.ok(srcAdUi10.includes('const expandedWbBooks = new Set()') && srcAdUi10.includes('expandedWbBooks.has(bName)') && !srcAdUi10.includes('expandedWbBook ='), 'QA10-2: 质检必须支持多本世界书同时展开');
+  assert.ok(srcPsTpl10.includes('_psTplWbSearchTextCache') && srcPsUi10.includes('_psUiWbSearchTextCache') && srcWbUi10.includes('_wbSearchTextCache') && srcAdUi10.includes('_diagWbSearchTextCache'), 'QA10-3: 三部门搜索必须缓存条目检索文本');
+  assert.ok(srcPsUi10.includes('wbSearchPreloadQ') && srcPsUi10.includes('.slice(0, 50)') && srcWbUi10.includes('wbSearchPreloadQ') && srcWbUi10.includes('.slice(0, 50)') && srcAdUi10.includes('diagWbPreloadQ') && srcAdUi10.includes('.slice(0, 50)'), 'QA10-4: 三部门搜索预加载必须按查询限量 50 本');
+  assert.ok(srcPersonas10.includes('buildLocalHandoffFallback') && srcPresetAi10.includes('buildLocalHandoffFallback') && srcFinalize10.includes('buildLocalHandoffFallback') && srcDiag10.includes('buildLocalHandoffFallback'), 'QA10-5: 三部门必须接入交接单本地兜底');
+  assert.ok(srcPresetAi10.includes('findSimilarPresetAnchor_') && srcPresetAi10.includes('_autoPlaced'), 'QA10-6: 统筹新增预设条目必须自动选择相似条目旁插入');
+  assert.ok(srcPresetAi10.includes('findSimilarPresetAnchor_(entry, prompts') && srcPresetAi10.includes('新增条目定位铁律'), 'QA10-6: 附件预设新增与世界书提示必须带自动定位指引');
+  assert.ok(srcWbUi10.includes('workbenchChatPrompt') === false && fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchChatPrompt.js'), 'utf8').includes('新增条目定位'), 'QA10-6: 策划提示词必须带新增条目定位指引');
+
+  const handoffPreset10 = probeApi.MKW_Personas.buildLocalHandoffFallback('preset', '帮我写角色卡开场白', '我可以先看看。');
+  assert.ok(handoffPreset10.includes('dept=chat'), 'QA10-7: 统筹收到角色卡请求且模型漏标记时必须兜底转策划');
+  const handoffDiag10 = probeApi.MKW_Personas.buildLocalHandoffFallback('preset', '帮我修一下状态栏变量报错', '');
+  assert.ok(handoffDiag10.includes('dept=diag'), 'QA10-7: 统筹收到状态栏变量请求时必须兜底转质检');
+  const handoffChat10 = probeApi.MKW_Personas.buildLocalHandoffFallback('chat', '帮我改预设和正则脚本', '');
+  assert.ok(handoffChat10.includes('dept=preset'), 'QA10-7: 策划收到正则脚本请求时必须兜底转统筹');
+  assert.equal(probeApi.MKW_Personas.buildLocalHandoffFallback('preset', '今晚吃什么', ''), '', 'QA10-7: 普通闲聊不得误触发交接兜底');
+  assert.equal(probeApi.MKW_Personas.buildLocalHandoffFallback('preset', '帮我写角色卡', '[[HANDOFF:dept=chat|summary=已有]]'), '', 'QA10-7: 模型已带交接标记时不得重复追加');
+
+  const entries10 = [
+    { id: 'p_style', name: '文风守则', role: 'system', content: '文风要求简洁克制', enabled: true },
+    { id: 'p_other', name: '场景规则', role: 'system', content: '场景切换规则', enabled: true },
+  ];
+  const val10 = probeApi.MKW_PresetAi.validatePresetOperations([
+    { action: 'add', name: '文风补充', role: 'system', content: '补充文风要求，不要堆砌形容词' },
+  ], entries10);
+  assert.equal(val10.validOps[0].insertMode, 'after', 'QA10-6: 预审新增条目应自动选择 after');
+  assert.equal(val10.validOps[0].anchorId, 'p_style', 'QA10-6: 预审新增条目应定位到相似条目之后');
+  assert.equal(val10.validOps[0]._autoPlaced, true, 'QA10-6: 必须标记自动定位供审阅展示');
+
+  const preset10 = {
+    prompts: [
+      { identifier: 'style', name: '文风守则', role: 'system', content: '文风要求简洁克制', enabled: true },
+      { identifier: 'other', name: '场景规则', role: 'system', content: '场景切换规则', enabled: true },
+    ],
+  };
+  const res10 = probeApi.MKW_PresetAi.applyFileOperations(
+    [{ name: 'auto10.json', content: JSON.stringify(preset10) }],
+    [{ action: 'preset_ops', filename: 'auto10.json', ops: [{ action: 'add', id: 'style2', name: '文风补充', role: 'system', content: '补充文风要求', enabled: true }] }]
+  );
+  const after10 = JSON.parse(res10[0].afterContent);
+  assert.deepEqual(after10.prompts.map((p) => p.identifier), ['style', 'style2', 'other'], 'QA10-6: 附件预设新增条目必须插在相似条目之后而不是末尾');
+
+  const mockEntries10 = {
+    '1': { uid: 1, comment: '文风守则', key: ['文风'], content: '文风要求简洁克制', order: 120, position: 1, disable: false, displayIndex: 0 },
+    '2': { uid: 2, comment: '场景规则', key: ['场景'], content: '场景切换规则', order: 100, position: 1, disable: false, displayIndex: 1 },
+  };
+  const anchor10 = probeApi.findSimilarWorldbookAnchor_({ comment: '文风补充', key: ['文风'], content: '补充文风要求' }, mockEntries10);
+  assert.ok(anchor10 && anchor10.comment === '文风守则', 'QA10-6: 世界书新增应能定位到相似条目');
+  assert.ok(srcLore10.includes('findSimilarWorldbookAnchor_') && srcLore10.includes('needDisplayReindex') && srcLore10.includes('displayIndex = anchorDisplay + 0.5'), 'QA10-6: 世界书新增应按相似条目定位并重排 displayIndex');
+  assert.ok(srcLore10.includes('wbAutoPlaceSkip_') && srcLore10.includes('isTaopiUserEntry(op)'), 'QA10-6: 同人套皮条目必须跳过通用自动定位');
+  assert.ok(probeApi.wbAutoPlaceSkip_('幕后工坊_通用套皮资料库', {}, { comment: '角色' }), 'QA10-6: 通用套皮资料库不得套用通用自动定位');
 }
 
 console.log('电脑端沙盒全量自检通过: 30个模块 + 6栏2字导航(统筹→策划→质检→选角→图库→运维) + 全员幕后群像 + 独立预设工作台(AI/手工) + 菜单挂载 + 销毁清理全部正常!');

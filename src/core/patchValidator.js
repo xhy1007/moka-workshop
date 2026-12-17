@@ -362,6 +362,25 @@ async function validateOperations(operations, targetBook, stdRules = {}) {
     const warnings = [];
     const book = sanitizeBookName(op.book || cleanTarget);
     const action = String(op.action || 'create').toLowerCase();
+    let autoPlacement = null;
+    if (action === 'create' && book && typeof wbAutoPlaceSkip_ === 'function' && typeof findSimilarWorldbookAnchor_ === 'function') {
+      const explicitDisp = typeof parseStrictFiniteNumber === 'function' ? parseStrictFiniteNumber(op.displayIndex) : null;
+      if (explicitDisp === null && !wbAutoPlaceSkip_(book, null, op)) {
+        const entriesForPlace = await getBookEntriesForValidation(book);
+        if (entriesForPlace && !wbAutoPlaceSkip_(book, entriesForPlace, op)) {
+          const anchor = findSimilarWorldbookAnchor_(op, entriesForPlace);
+          if (anchor) {
+            autoPlacement = {
+              anchorUid: anchor.uid,
+              anchorComment: String(anchor.comment || '').trim(),
+              anchorOrder: anchor.order,
+              anchorPosition: anchor.position,
+              anchorDisplayIndex: anchor.displayIndex,
+            };
+          }
+        }
+      }
+    }
     if (typeof op.content === 'string') {
       op.content = op.content.replace(/\s*[（(]未(?:验证|核验)[)）]/g, '');
     }
@@ -545,6 +564,9 @@ async function validateOperations(operations, targetBook, stdRules = {}) {
       ctag,
       _idx: i,
       _checked: errors.length === 0,
+      _autoPlacement: autoPlacement,
+      ...(autoPlacement && parseStrictFiniteNumber(op.order) === null && parseStrictFiniteNumber(autoPlacement.anchorOrder) !== null ? { order: parseStrictFiniteNumber(autoPlacement.anchorOrder) } : {}),
+      ...(autoPlacement && parseStrictFiniteNumber(op.position) === null && parseStrictFiniteNumber(autoPlacement.anchorPosition) !== null ? { position: parseStrictFiniteNumber(autoPlacement.anchorPosition) } : {}),
       _hardError: hasHardError,
       _overridable: hasCollision && !hasHardError,
       _atlasChecked: atlasChecked,

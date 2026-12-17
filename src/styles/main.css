@@ -671,6 +671,7 @@
   min-width: 0;
   flex: 1;
 }
+#trtp_wn_modal .mkw-ps-wb-book-chk:indeterminate { outline: 2px solid var(--tr-accent, #285446); outline-offset: -2px; border-radius: 3px; }
 #trtp_wn_modal .tr-wb-head-left input[type="checkbox"] {
   margin: 0;
   flex-shrink: 0;

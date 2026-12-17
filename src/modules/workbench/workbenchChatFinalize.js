@@ -21,6 +21,10 @@ async function finalizeChatTurnSuccess({
     if (typeof extractEscalateWorkDirective === 'function') {
       reply = extractEscalateWorkDirective(reply).cleanText;
     }
+    if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function') {
+      const localHandoff = MKW_Personas.buildLocalHandoffFallback('chat', userText, String(reply || ''));
+      if (localHandoff) reply = String(reply || '') + localHandoff;
+    }
     const effectiveWbCasual = wbUseCasualRoute && !escalatedToWork;
     const totalOpsCheck = (parsedOps?.operations?.length || 0) + (parsedOps?.cardOperations?.length || 0) + (parsedOps?.globalOperations?.length || 0) + (parsedOps?.exportFiles?.length || 0);
     const wbRoutedWork = escalatedToWork || Boolean(wbRouteDec?.casualActive && wbRouteDec.mode === 'work');

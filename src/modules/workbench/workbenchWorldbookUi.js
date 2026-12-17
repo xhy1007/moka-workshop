@@ -9,19 +9,40 @@ let wbSearchAutoSuppressed = new Set();
 let wbLastSearchQ = '';
 let wbSearchPreloadGen = 0;
 let wbSearchPreloadActive = false;
+let wbSearchPreloadQ = '';
+let wbSearchPreloadRenderTimer = null;
+let wbSearchPreloadRenderModal = null;
 const wbSearchPreloadInflight = new Set();
 const wbEntriesCache = new Map();
+function scheduleWbSearchRender(modal) {
+  wbSearchPreloadRenderModal = modal;
+  if (wbSearchPreloadRenderTimer) return;
+  wbSearchPreloadRenderTimer = setTimeout(() => {
+    wbSearchPreloadRenderTimer = null;
+    const m = wbSearchPreloadRenderModal;
+    const curQ = (m?.querySelector?.('#tr_wb_search')?.value || '').trim().toLowerCase();
+    if (m && curQ) renderWorldbookPicker(m);
+  }, 300);
+}
 const expandedBooks = new Set();
 // 工作台世界书展开列表按需渲染（每次 150 行，滚到底部自动续载，UI 与全量渲染一致）
 const WB_ENTRY_RENDER_PAGE = 150;
 const wbEntryRenderLimits = new Map();
+const _wbSearchTextCache = new WeakMap();
+function getWbSearchText(e) {
+  const cached = _wbSearchTextCache.get(e);
+  if (cached !== undefined) return cached;
+  const parts = [e.comment || e.name || ''];
+  if (Array.isArray(e.key)) parts.push(...e.key);
+  if (Array.isArray(e.keysecondary)) parts.push(...e.keysecondary);
+  parts.push(e.content || '');
+  const text = parts.map((v) => String(v ?? '')).join('\n').toLowerCase();
+  _wbSearchTextCache.set(e, text);
+  return text;
+}
 function matchWbEntryQuery(e, q) {
   if (!q || !e) return true;
-  if (String(e.comment || e.name || '').toLowerCase().includes(q)) return true;
-  if (Array.isArray(e.key) && e.key.some((k) => String(k || '').toLowerCase().includes(q))) return true;
-  if (Array.isArray(e.keysecondary) && e.keysecondary.some((k) => String(k || '').toLowerCase().includes(q))) return true;
-  if (String(e.content || '').toLowerCase().includes(q)) return true;
-  return false;
+  return getWbSearchText(e).includes(String(q).toLowerCase());
 }
 function getWbExpandedVisibleEntries(bName, cached, q) {
   if (!Array.isArray(cached)) return [];
@@ -62,8 +83,9 @@ function rebuildWbPickerOrder(boundBook = '') {
 }
 async function preloadWbSearchEntries(modal, rawQ) {
   const q = String(rawQ || '').trim().toLowerCase();
-  if (q.length < 2 || wbSearchPreloadActive) return;
-  const names = scannedBookNames.filter((n) => !wbEntriesCache.has(n) && !wbSearchPreloadInflight.has(n));
+  if (q.length < 2 || q === wbSearchPreloadQ) return;
+  wbSearchPreloadQ = q;
+  const names = scannedBookNames.filter((n) => !wbEntriesCache.has(n) && !wbSearchPreloadInflight.has(n)).slice(0, 50);
   if (names.length === 0) return;
   wbSearchPreloadActive = true;
   const myGen = ++wbSearchPreloadGen;
@@ -84,7 +106,7 @@ async function preloadWbSearchEntries(modal, rawQ) {
         wbSearchPreloadInflight.delete(n);
       }
       const curQ = (modal?.querySelector?.('#tr_wb_search')?.value || '').trim().toLowerCase();
-      if (myGen === wbSearchPreloadGen && curQ) renderWorldbookPicker(modal);
+      if (myGen === wbSearchPreloadGen && curQ) scheduleWbSearchRender(modal);
     }
   };
   try {
@@ -210,25 +232,47 @@ async function scanAllWorldbooks(modal, notify = false) {
     return;
   }
 
-  // 首次打开或切换了角色卡时，仅默认勾选当前角色卡自身绑定的世界书（避免残留上一张卡的勾选）
-  const wasFirstSyncForSession = lastSyncedCharKey === null || lastSyncedCharKey !== curCharKey;
-  if (cfg.context.worldbookSelections === null || wasFirstSyncForSession) {
-    const shouldResetForChar = cfg.context.worldbookSelections === null || (lastSyncedCharKey !== null && lastSyncedCharKey !== curCharKey);
-    lastSyncedCharKey = curCharKey;
-    if (shouldResetForChar) {
-      const nextSel = {};
-      if (boundBook && scannedBookNames.includes(boundBook)) {
-        nextSel[boundBook] = { all: true, uids: [] };
-      }
-      cfg = updateConfig((draft) => {
-        if (!draft.context || typeof draft.context !== 'object') draft.context = {};
-        draft.context.worldbookSelections = nextSel;
-      }, { fieldGroup: 'context' });
-      needPickerRender = true;
+  // 按「角色卡」保存/恢复上次勾选：切卡时先存旧卡，再恢复新卡；首次打开默认绑定书
+  const prevCardKey = lastSyncedCharKey;
+  const cardChanged = lastSyncedCharKey !== null && lastSyncedCharKey !== curCharKey;
+  const curSelSnapshot = cfg.context.worldbookSelections && typeof cfg.context.worldbookSelections === 'object'
+    ? JSON.parse(JSON.stringify(cfg.context.worldbookSelections))
+    : {};
+  const savedByCard = cfg.context.worldbookSelectionsByCard && typeof cfg.context.worldbookSelectionsByCard === 'object'
+    ? cfg.context.worldbookSelectionsByCard
+    : {};
+  if (cardChanged && prevCardKey) {
+    savedByCard[prevCardKey] = curSelSnapshot;
+    cfg = updateConfig((draft) => {
+      if (!draft.context || typeof draft.context !== 'object') draft.context = {};
+      const nextMap = draft.context.worldbookSelectionsByCard && typeof draft.context.worldbookSelectionsByCard === 'object'
+        ? { ...draft.context.worldbookSelectionsByCard }
+        : {};
+      nextMap[prevCardKey] = curSelSnapshot;
+      draft.context.worldbookSelectionsByCard = nextMap;
+    }, { fieldGroup: 'context' });
+  }
+  let restoredFromCard = false;
+  if (cfg.context.worldbookSelections === null || cardChanged) {
+    let nextSel = {};
+    const saved = savedByCard[curCharKey];
+    if (saved && typeof saved === 'object' && !Array.isArray(saved) && Object.keys(saved).length > 0) {
+      nextSel = JSON.parse(JSON.stringify(saved));
+      restoredFromCard = true;
+    } else if (boundBook && scannedBookNames.includes(boundBook)) {
+      nextSel[boundBook] = { all: true, uids: [] };
     }
+    cfg = updateConfig((draft) => {
+      if (!draft.context || typeof draft.context !== 'object') draft.context = {};
+      draft.context.worldbookSelections = nextSel;
+    }, { fieldGroup: 'context' });
+    lastSyncedCharKey = curCharKey;
+    needPickerRender = true;
+  } else {
+    lastSyncedCharKey = curCharKey;
   }
 
-  // 清理已不存在的世界书勾选残留（例如还没创建或已被删除的书）
+  // 清理已不存在的世界书勾选残留（例如已被删除的书）
   if (cfg.context.worldbookSelections && typeof cfg.context.worldbookSelections === 'object' && scannedBookNames.length > 0) {
     let pruned = false;
     for (const k of Object.keys(cfg.context.worldbookSelections)) {
@@ -236,14 +280,6 @@ async function scanAllWorldbooks(modal, notify = false) {
         delete cfg.context.worldbookSelections[k];
         pruned = true;
       }
-    }
-    // 仅在首次加载或切换角色卡时，若勾选里全是别的卡的书且不包含当前绑定书，才重置为当前绑定书（切换页签回改卡时不覆盖用户手动勾选）
-    if (wasFirstSyncForSession && !notify && Object.keys(cfg.context.worldbookSelections).length > 0 && boundBook && !cfg.context.worldbookSelections[boundBook]) {
-      cfg.context.worldbookSelections = {};
-      if (scannedBookNames.includes(boundBook)) {
-        cfg.context.worldbookSelections[boundBook] = { all: true, uids: [] };
-      }
-      pruned = true;
     }
     if (pruned) {
       const nextSel = { ...cfg.context.worldbookSelections };
@@ -424,19 +460,25 @@ function renderWorldbookPicker(modal) {
   if (q !== wbLastSearchQ) {
     wbLastSearchQ = q;
     wbSearchAutoSuppressed.clear();
+    wbSearchAutoExpanded.forEach((bn) => expandedBooks.delete(bn));
+    wbSearchAutoExpanded.clear();
   }
   if (q) {
     if (q.length >= 2) void preloadWbSearchEntries(modal, q);
-    scannedBookNames.forEach((bName) => {
+    // 搜索命中多本书时最多自动展开 1 本，避免一次渲染上千条目导致卡顿
+    let autoAdded = 0;
+    for (const bName of scannedBookNames) {
+      if (autoAdded >= 1) break;
       const cached = wbEntriesCache.get(bName);
-      if (!Array.isArray(cached)) return;
+      if (!Array.isArray(cached)) continue;
       const hit = cached.some((e) => matchWbEntryQuery(e, q));
       if (hit && !expandedBooks.has(bName) && !wbSearchAutoSuppressed.has(bName)) {
         expandedBooks.add(bName);
         wbSearchAutoExpanded.add(bName);
+        autoAdded++;
         if (!wbEntryRenderLimits.has(bName)) wbEntryRenderLimits.set(bName, WB_ENTRY_RENDER_PAGE);
       }
-    });
+    }
   } else if (wbSearchAutoExpanded.size > 0) {
     wbSearchAutoExpanded.forEach((bn) => expandedBooks.delete(bn));
     wbSearchAutoExpanded.clear();
@@ -470,6 +512,7 @@ function renderWorldbookPicker(modal) {
     const cached = wbEntriesCache.get(bName);
     const badge = computeWorldbookBadgeText(bName, s, cached);
     const isPinned = getPresetPinnedBooks().includes(bName);
+    const matchCountInBook = q && Array.isArray(cached) ? cached.filter((e) => matchWbEntryQuery(e, q)).length : 0;
 
     let entriesHtml = '';
     if (isExp) {
@@ -524,6 +567,7 @@ function renderWorldbookPicker(modal) {
             <span class="tr-wb-name" title="${esc(bName)}">${bName === boundBook ? '📌 ' : ''}${esc(bName)}</span>
           </label>
           <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+            ${matchCountInBook > 0 ? `<span class="tr-muted" style="font-size:10px;">命中${matchCountInBook}</span>` : ''}
             <span class="tr-pill tr-wb-badge ${isChecked ? 'ok' : ''}" style="${badge ? '' : 'display:none;'}">${esc(badge)}</span>
             <button type="button" class="tr-btn xs sec tr-wb-pin-btn" data-book="${esc(bName)}" title="${isPinned ? '取消常驻参考书' : '设为常驻参考书（任意卡都自动勾选）'}" style="padding:1px 5px;font-size:11px;min-width:26px;">${isPinned ? '📌' : '📍'}</button>
             <button type="button" class="tr-btn xs sec tr-wb-exp-btn" data-book="${esc(bName)}">${isExp ? '收起▴' : '展开▾'}</button>

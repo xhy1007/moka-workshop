@@ -223,7 +223,10 @@ function ensureModalMounted() {
             <summary id="tr_wb_summary">📚 世界书勾选与新建</summary>
             <div class="tr-mini-fold-body">
               <div class="tr-row" style="gap:4px;flex-wrap:nowrap;">
-                <input id="tr_wb_search" class="tr-input" type="text" placeholder="🔍 搜索书名/条目名/关键词/正文..." style="flex:1;min-width:0;height:26px;min-height:26px;padding:0 6px;font-size:11px;box-sizing:border-box;" />
+                <div style="position:relative;flex:1;min-width:0;display:flex;align-items:center;">
+                  <input id="tr_wb_search" class="tr-input" type="text" placeholder="🔍 搜索书名/条目名/关键词/正文（未展开书需≥2字）" style="width:100%;height:26px;min-height:26px;padding:0 24px 0 6px;font-size:11px;box-sizing:border-box;" />
+                  <button type="button" id="tr_wb_search_clear" title="清空搜索" aria-label="清空搜索" style="position:absolute;right:2px;top:50%;transform:translateY(-50%);width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;border:none;background:transparent;color:var(--tr-muted,#8b95a5);font-size:15px;line-height:1;cursor:pointer;padding:0;">×</button>
+                </div>
                 <button id="tr_wb_scan_btn" class="tr-btn xs" type="button" style="height:26px;min-height:26px;padding:0 6px;font-size:10.5px;box-sizing:border-box;">🔄 扫描</button>
               </div>
               <div class="tr-row" style="gap:4px;flex-wrap:nowrap;">

@@ -1928,6 +1928,10 @@ const MKW_AutoDiag = (function () {
         parsed._isPureChat = true;
       }
       const aiMsgId = `da_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      const localDiagHandoff = (!isAuto && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function')
+        ? String(MKW_Personas.buildLocalHandoffFallback('diag', userPrompt, `${narrative || ''}\n${lastRaw || ''}`) || '')
+        : '';
+      const diagReplyText = narrative || parsed.summary || '诊断完成';
       const aiMsgObj = {
         id: aiMsgId,
         role: 'assistant',
@@ -1937,8 +1941,8 @@ const MKW_AutoDiag = (function () {
         isAuto,
         targetFloor: originFloor,
         userPrompt,
-        content: narrative || parsed.summary || '诊断完成',
-        rawReply: lastRaw,
+        content: diagReplyText + localDiagHandoff,
+        rawReply: localDiagHandoff ? String(lastRaw || '') + localDiagHandoff : lastRaw,
         diagResult: parsed,
         msgApplied: false,
         varApplied: false

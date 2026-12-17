@@ -61,6 +61,7 @@ function renderReviewList(modal) {
           ${op.ctag ? `<span class="tr-pill">${esc(op.ctag)}</span>` : ''}
         </div>
         ${errs || warns ? `<div style="display:flex;gap:5px;flex-wrap:wrap;">${errs}${warns}</div>` : ''}
+        ${op._autoPlacement ? `<div class="tr-muted">插入位置：自动插在「${esc(op._autoPlacement.anchorComment || ('uid:' + op._autoPlacement.anchorUid))}」之后</div>` : ''}
         ${Array.isArray(op.key) && op.key.length > 0 ? `<div class="tr-muted">触发词：${esc(op.key.join(' / '))}</div>` : ''}
         ${bodyHtml}
       </div>`;

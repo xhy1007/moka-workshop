@@ -1379,6 +1379,67 @@ function buildStandardEntry(uid, op, stdRules = {}) {
   };
 }
 
+function wbPlacementText_(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function wbPlacementShingles_(s) {
+  const t = wbPlacementText_(s).replace(/\s+/g, '');
+  const out = new Set();
+  if (t.length < 2) { if (t) out.add(t); return out; }
+  for (let i = 0; i < t.length - 1; i++) out.add(t.slice(i, i + 2));
+  return out;
+}
+function wbAutoPlaceSkip_(bookName, entries, op) {
+  const clean = String(bookName || '').trim();
+  if (!clean) return true;
+  if (clean === GLOBAL_TAOPI_BOOK || (Array.isArray(LEGACY_GLOBAL_TAOPI_BOOKS) && LEGACY_GLOBAL_TAOPI_BOOKS.includes(clean))) return true;
+  if (/(?:_套皮|套皮资料库|套皮库)$/i.test(clean)) return true;
+  if (op && isTaopiUserEntry(op)) return true;
+  return isTaopiWorldbook(clean, { entries: entries || {} });
+}
+function findSimilarWorldbookAnchor_(op, entriesMap) {
+  const entries = entriesMap && typeof entriesMap === 'object' ? Object.values(entriesMap) : [];
+  const srcTitle = wbPlacementText_(op?.comment || op?.name || '');
+  const srcKeyList = Array.isArray(op?.key)
+    ? op.key.map((k) => wbPlacementText_(k)).filter(Boolean)
+    : String(op?.key || '').split(/[,，\n]+/).map((k) => wbPlacementText_(k)).filter(Boolean);
+  const srcContent = String(op?.content || '').slice(0, 600);
+  if (!srcTitle && srcKeyList.length === 0 && !srcContent) return null;
+  const srcTitleSet = wbPlacementShingles_(srcTitle);
+  const srcAllSet = wbPlacementShingles_(`${srcTitle} ${srcKeyList.join(' ')} ${srcContent}`);
+  let best = null;
+  let bestScore = 0;
+  for (const e of entries) {
+    if (!e || typeof e !== 'object') continue;
+    const cTitleRaw = String(e.comment || e.name || '').trim();
+    if (!cTitleRaw && !String(e.content || '').trim()) continue;
+    if (/^元信息[_：:]/.test(cTitleRaw)) continue;
+    const cTitle = wbPlacementText_(cTitleRaw);
+    const cKeys = Array.isArray(e.key) ? e.key.map((k) => wbPlacementText_(k)).filter(Boolean) : [];
+    let score = 0;
+    if (srcTitle && cTitle) {
+      if (srcTitle === cTitle) score += 12;
+      else if (srcTitle.length >= 2 && cTitle.length >= 2 && (srcTitle.includes(cTitle) || cTitle.includes(srcTitle))) score += 7;
+    }
+    const cTitleSet = wbPlacementShingles_(cTitle);
+    let tInter = 0;
+    for (const x of srcTitleSet) if (cTitleSet.has(x)) tInter++;
+    score += tInter * 2;
+    let keyHits = 0;
+    for (const sk of srcKeyList) {
+      if (cKeys.some((ck) => ck === sk)) keyHits += 2;
+      else if (sk.length >= 2 && cKeys.some((ck) => ck.includes(sk) || sk.includes(ck))) keyHits += 1;
+    }
+    score += Math.min(keyHits, 4);
+    const cAllSet = wbPlacementShingles_(`${cTitle} ${cKeys.join(' ')} ${String(e.content || '').slice(0, 600)}`);
+    let aInter = 0;
+    for (const x of srcAllSet) if (cAllSet.has(x)) aInter++;
+    score += Math.min(aInter * 0.15, 2.5);
+    if (score > bestScore) { bestScore = score; best = e; }
+  }
+  return bestScore >= 3.5 ? best : null;
+}
+
 function getNextUid(entriesMap) {
   const nums = Object.keys(entriesMap || {})
     .map((k) => Number(k))
@@ -1512,6 +1573,7 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
     }
 
     const entries = st.data.entries;
+    let needDisplayReindex = false;
     for (const op of ops) {
       if (bName === GLOBAL_TAOPI_BOOK && op && op.action !== 'delete' && isTaopiUserEntry(op)) {
         op.comment = String(op.comment || 'user_主角').replace(/^\[[^\]]+\]\s*/, '').trim() || 'user_主角';
@@ -1519,7 +1581,36 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
       const action = String(op.action || 'create').toLowerCase();
       if (action === 'create') {
         const uid = getNextUid(entries);
-        entries[String(uid)] = buildStandardEntry(uid, op, stdRules);
+        const explicitDisplay = parseStrictFiniteNumber(op.displayIndex);
+        let autoAnchor = null;
+        const autoAllowed = explicitDisplay === null && !wbAutoPlaceSkip_(bName, entries, op);
+        if (autoAllowed) {
+          const hintUid = op && op._autoPlacement && op._autoPlacement.anchorUid !== undefined && op._autoPlacement.anchorUid !== null
+            ? String(op._autoPlacement.anchorUid)
+            : '';
+          if (hintUid && entries[hintUid]) autoAnchor = entries[hintUid];
+          if (!autoAnchor) autoAnchor = findSimilarWorldbookAnchor_(op, entries);
+        }
+        const built = buildStandardEntry(uid, op, stdRules);
+        if (autoAnchor) {
+          if (parseStrictFiniteNumber(op.order) === null && parseStrictFiniteNumber(autoAnchor.order) !== null) {
+            built.order = parseStrictFiniteNumber(autoAnchor.order);
+          }
+          if (parseStrictFiniteNumber(op.position) === null && parseStrictFiniteNumber(autoAnchor.position) !== null) {
+            built.position = parseStrictFiniteNumber(autoAnchor.position);
+          }
+        }
+        if (explicitDisplay !== null) {
+          built.displayIndex = explicitDisplay;
+          needDisplayReindex = true;
+        } else if (autoAnchor) {
+          const anchorDisplay = parseStrictFiniteNumber(autoAnchor.displayIndex);
+          if (anchorDisplay !== null) {
+            built.displayIndex = anchorDisplay + 0.5;
+            needDisplayReindex = true;
+          }
+        }
+        entries[String(uid)] = built;
         stats.created++;
       } else if (action === 'update') {
         const targetUid = resolveTargetUid(entries, op);
@@ -1573,6 +1664,11 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
           stats.deleted++;
         }
       }
+    }
+    if (needDisplayReindex) {
+      const numericEntries = Object.values(entries).filter((e) => e && Number.isFinite(Number(e.displayIndex)));
+      numericEntries.sort((a, b) => (Number(a.displayIndex) - Number(b.displayIndex)) || (Number(a.uid || 0) - Number(b.uid || 0)));
+      numericEntries.forEach((e, i) => { e.displayIndex = i; });
     }
   }
 

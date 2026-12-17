@@ -1,9 +1,14 @@
 {
-  "version": "2.1.9",
-  "releasedAt": "2026-12-16T16:34:44.456Z",
-  "size": 2611313,
-  "sha256": "ae4839d0ea54bef0898017e053cba296a3f4e0a2859adca11f530d0214c205e5",
+  "version": "2.2.2",
+  "releasedAt": "2026-12-17T07:06:03.648Z",
+  "size": 2639793,
+  "sha256": "4258e733f4c7077239e65a00e329e223e396fdcd8f89630f7b16c43cfd3984ae",
   "changelog": [
+    "2.2.2：三部门搜索框加清除 ×；质检支持多本世界书同时展开；搜索正文匹配文本缓存与按查询限量预加载；新增预设/世界书条目自动定位到相似条目旁并同步位置/顺序；模型漏交接待办时本地兜底交接；",
+    "2.2.1：三部门勾选体验与来源核对收尾（策划按角色卡记忆世界书勾选、统筹持久化勾选并恢复、质检搜索手动收起不被覆盖、搜索命中数提示、预设/世界书检索默认范围与来源标记、预设补丁 sourceRef 来源提醒）",
+    "2.2.0：修复统筹世界书刷新卡死与多书命中时搜索卡顿（自动展开限制为最多 1 本、搜索增量渲染节流、刷新收起自动展开并并发加载）",
+    "2.2.0：新增来源优先级防串源（手动勾选世界书条目为权威来源，历史摘要/参考预设/其他条目不得替换；提示词与上下文明确来源并禁止编造书名/uid）",
+    "2.2.0：统筹世界书父级复选框与策划一致（勾选单条自动勾父级，整本全选/取消语义不变）；保留 2.1.9 搜索/触摸/常驻书/质检追加规则/交接单优化",
     "2.1.9：三部门世界书搜索统一（书名/标题/主次关键词/正文，命中自动展开、按需加载、稳定排序）、触摸勾选统一（点框或点名称都可勾选，展开用独立按钮）",
     "策划页新增常驻参考书（仅策划、跨卡、全局配置），勾选过程不再实时重排；质检手动勾选改为追加自动规则而不是替换；统筹搜索工具补次关键词与跨书扫描",
     "图库采集默认勾选隐藏/轮播备选图；手机端策划页世界书搜索框与新建书区域收紧；交接单按角色优先策划/质检移交策划、软硬交接提示与职责文案统一",
@@ -13,12 +18,12 @@
     "分流补强：上轮文件补丁有未命中/0 处生效也计为待办，扩充「没缝好/找不到/没生效/漏了/返工」等追问词，并在闲聊提示词中按需附加上轮工作交接提醒（默认提示词逐字不变）",
     "兼容性：不改提示词黄金基线、内置破限与旧数据格式；世界书/角色卡/plot 预设不会被误判为预设"
   ],
-  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.1.9",
-  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.1.9/moka-workshop.json",
+  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.2.2",
+  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.2.2/moka-workshop.json",
   "jsUrls": [
-    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.9/dist/moka-workshop.js",
-    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.9/dist/moka-workshop.js",
-    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.1.9/dist/moka-workshop.js",
-    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.1.9/dist/moka-workshop.js"
+    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.2.2/dist/moka-workshop.js",
+    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.2.2/dist/moka-workshop.js",
+    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.2.2/dist/moka-workshop.js",
+    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.2.2/dist/moka-workshop.js"
   ]
 }

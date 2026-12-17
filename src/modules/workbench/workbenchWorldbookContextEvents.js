@@ -5,6 +5,10 @@ function bindWorldbookAndContextEvents(modal) {
   modal.querySelector('#tr_wb_scan_btn')?.addEventListener('click', () => {
     wbEntriesCache.clear();
     wbEntryRenderLimits.clear();
+    wbSearchPreloadGen++;
+    wbSearchPreloadQ = '';
+    wbSearchPreloadActive = false;
+    wbSearchPreloadInflight.clear();
     scanAllWorldbooks(modal, true);
   });
   (() => {
@@ -37,6 +41,13 @@ function bindWorldbookAndContextEvents(modal) {
     wbSearchEl.addEventListener('compositionstart', () => { wbComposing = true; });
     wbSearchEl.addEventListener('compositionend', () => { wbComposing = false; triggerWbSearch(); });
     wbSearchEl.addEventListener('input', () => { if (!wbComposing) triggerWbSearch(); });
+    modal.querySelector('#tr_wb_search_clear')?.addEventListener('click', () => {
+      if (wbSearchTimer) { clearTimeout(wbSearchTimer); wbSearchTimer = null; }
+      wbComposing = false;
+      wbSearchEl.value = '';
+      wbSearchEl.focus();
+      renderWorldbookPicker(modal);
+    });
   })();
   modal.querySelector('#tr_wb_clear_sel_btn')?.addEventListener('click', () => {
     const pinnedNow = typeof getPresetPinnedBooks === 'function' ? getPresetPinnedBooks() : [];

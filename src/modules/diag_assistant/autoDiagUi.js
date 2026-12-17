@@ -46,12 +46,27 @@ const MKW_AutoDiagUi = (function () {
   let diagCtxTokSeq = 0;
   let scrollTimers = [];
   let scrollRafIds = [];
-  let expandedWbBook = '';
+  const expandedWbBooks = new Set();
+  let diagWbSearchKeepBook = '';
+  let diagWbLastSearchQ = '';
   let wbBooksCache = null;
   let diagWbOrderNames = null;
   let diagWbPreloadGen = 0;
+  let diagWbPreloadQ = '';
   const diagWbPreloadInflight = new Set();
   const wbEntriesCache = new Map();
+  const _diagWbSearchTextCache = new WeakMap();
+  function getDiagWbSearchText(e) {
+    const cached = _diagWbSearchTextCache.get(e);
+    if (cached !== undefined) return cached;
+    const parts = [e.comment || e.name || ''];
+    if (Array.isArray(e.key)) parts.push(...e.key);
+    if (Array.isArray(e.keysecondary)) parts.push(...e.keysecondary);
+    parts.push(e.content || '');
+    const text = parts.map((v) => String(v ?? '')).join('\n').toLowerCase();
+    _diagWbSearchTextCache.set(e, text);
+    return text;
+  }
 
   function clearScrollHandles() {
     while (scrollTimers.length > 0) {
@@ -168,7 +183,7 @@ const MKW_AutoDiagUi = (function () {
     activeSyncAutoBtn = null;
   }
 
-  function resetWbCache() { wbBooksCache = null; wbEntriesCache.clear(); expandedWbBook = ''; diagWbOrderNames = null; diagWbPreloadGen++; diagWbPreloadInflight.clear(); }
+  function resetWbCache() { wbBooksCache = null; wbEntriesCache.clear(); expandedWbBooks.clear(); diagWbOrderNames = null; diagWbPreloadGen++; diagWbPreloadQ = ''; diagWbPreloadInflight.clear(); }
 
   let editingDiagMsgId = '';
   async function render(body, { notify, esc, SVG, formatTs, copyText, scrollBottom = true } = {}) {
@@ -444,11 +459,7 @@ const MKW_AutoDiagUi = (function () {
 
         function matchDiagWbEntryQuery(e, q) {
           if (!q || !e) return true;
-          if (String(e.comment || e.name || '').toLowerCase().includes(q)) return true;
-          if (Array.isArray(e.key) && e.key.some((k) => String(k || '').toLowerCase().includes(q))) return true;
-          if (Array.isArray(e.keysecondary) && e.keysecondary.some((k) => String(k || '').toLowerCase().includes(q))) return true;
-          if (String(e.content || '').toLowerCase().includes(q)) return true;
-          return false;
+          return getDiagWbSearchText(e).includes(String(q).toLowerCase());
         }
 
         function ensureDiagWbOrder() {
@@ -471,9 +482,10 @@ const MKW_AutoDiagUi = (function () {
 
         async function preloadDiagWbEntriesForSearch(rawQ) {
           const q = String(rawQ || '').trim().toLowerCase();
-          if (q.length < 2) return;
+          if (q.length < 2 || q === diagWbPreloadQ) return;
+          diagWbPreloadQ = q;
           const books = Array.isArray(wbBooksCache) ? wbBooksCache : [];
-          const names = books.map((b) => b.name).filter((n) => !wbEntriesCache.has(n) && !diagWbPreloadInflight.has(n));
+          const names = books.map((b) => b.name).filter((n) => !wbEntriesCache.has(n) && !diagWbPreloadInflight.has(n)).slice(0, 50);
           if (names.length === 0) return;
           const myGen = ++diagWbPreloadGen;
           let idx = 0;
@@ -488,10 +500,10 @@ const MKW_AutoDiagUi = (function () {
               } catch {} finally {
                 diagWbPreloadInflight.delete(n);
               }
-              if (myGen === diagWbPreloadGen && autoWbFilter.trim()) renderCfgCard();
             }
           };
           await Promise.all(Array.from({ length: Math.min(4, names.length) }, () => worker()));
+          if (myGen === diagWbPreloadGen && !disposed && autoWbFilter.trim()) renderCfgCard();
         }
 
         function renderCfgCard() {
@@ -528,16 +540,22 @@ const MKW_AutoDiagUi = (function () {
           const books = Array.isArray(wbBooksCache) ? wbBooksCache : [];
           const q = autoWbFilter.trim().toLowerCase();
           ensureDiagWbOrder();
-          // 搜索时自动展开第一条有缓存命中条目的书（不因勾选状态改排序）
-          if (q) {
-            const curCached = expandedWbBook ? wbEntriesCache.get(expandedWbBook) : null;
-            const curMatches = Boolean(curCached && curCached.some((e) => matchDiagWbEntryQuery(e, q)));
-            if (!curMatches) {
+          // 搜索时只在玩家没有手动展开/收起动作时自动展开第一条命中书；手动操作后不再覆盖
+          if (q !== diagWbLastSearchQ) {
+            diagWbLastSearchQ = q;
+            diagWbSearchKeepBook = '';
+          }
+          if (q && !diagWbSearchKeepBook) {
+            const hasExpandedHit = Array.from(expandedWbBooks).some((bn) => {
+              const c = wbEntriesCache.get(bn);
+              return Array.isArray(c) && c.some((e) => matchDiagWbEntryQuery(e, q));
+            });
+            if (!hasExpandedHit) {
               const hitBook = books.find((b) => {
                 const c = wbEntriesCache.get(b.name);
                 return Array.isArray(c) && c.some((e) => matchDiagWbEntryQuery(e, q));
               });
-              if (hitBook) expandedWbBook = hitBook.name;
+              if (hitBook) expandedWbBooks.add(hitBook.name);
             }
           }
           const filteredBooks = books
@@ -569,12 +587,13 @@ const MKW_AutoDiagUi = (function () {
               wbListHtml = filteredBooks.map((b) => {
                 const selUids = new Set((wbMap[b.name] || []).map(String));
                 const cachedEntries = wbEntriesCache.get(b.name);
-                const isExp = expandedWbBook === b.name;
+                const isExp = expandedWbBooks.has(b.name);
                 const isBookChecked = selUids.size > 0;
                 const bookTokens = cachedEntries && selUids.size > 0
                   ? cachedEntries.reduce((acc, e) => acc + (selUids.has(String(e.uid)) ? MKW_AutoDiag.estimateTokens(`${e.comment || ''} ${e.content || ''}`) : 0), 0)
                   : 0;
-                const statLabel = `${b.isBound ? '绑定·' : ''}${selUids.size > 0 ? `已选${selUids.size}${cachedEntries ? `(${MKW_AutoDiag.formatTokens(bookTokens)}t)` : ''}` : (cachedEntries ? `${cachedEntries.length}条` : '展开')}`;
+                const hitCountInBook = q && Array.isArray(cachedEntries) ? cachedEntries.filter((e) => matchDiagWbEntryQuery(e, q)).length : 0;
+                const statLabel = `${b.isBound ? '绑定·' : ''}${selUids.size > 0 ? `已选${selUids.size}${cachedEntries ? `(${MKW_AutoDiag.formatTokens(bookTokens)}t)` : ''}` : (cachedEntries ? `${cachedEntries.length}条` : '展开')}${hitCountInBook > 0 ? ` · 命中${hitCountInBook}` : ''}`;
                 return `
                   <div class="mkw-ad-wb-book">
                     <div class="mkw-ad-wb-book-head">
@@ -655,7 +674,10 @@ const MKW_AutoDiagUi = (function () {
                 ${autoWbOpen ? `
                 <div class="mkw-ad-subbody">
                   <div style="display:flex;gap:5px;align-items:center;">
-                    <input type="text" id="mkw_ad_wb_q" class="mkw-input" placeholder="筛选世界书、条目标题/关键词/正文..." value="${esc(autoWbFilter)}" style="flex:1;min-width:0;padding:4px 8px;font-size:11.5px;" />
+                    <div style="position:relative;flex:1;min-width:0;display:flex;align-items:center;">
+                      <input type="text" id="mkw_ad_wb_q" class="mkw-input" placeholder="筛选书名/条目标题/关键词/正文（未展开书需≥2字）" value="${esc(autoWbFilter)}" style="width:100%;padding:4px 24px 4px 8px;font-size:11.5px;box-sizing:border-box;" />
+                      <button type="button" id="mkw_ad_wb_q_clear" title="清空搜索" aria-label="清空搜索" style="position:absolute;right:2px;top:50%;transform:translateY(-50%);width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;border:none;background:transparent;color:var(--tr-muted,#8b95a5);font-size:15px;line-height:1;cursor:pointer;padding:0;">×</button>
+                    </div>
                     <button type="button" class="mkw-btn ${autoWbOnlySelected ? 'mkw-btn-primary' : ''}" id="mkw_ad_wb_only_sel" style="padding:4px 7px;font-size:11px;flex-shrink:0;">仅看已选</button>
                     <button type="button" class="mkw-btn" id="mkw_ad_wb_clear_all" style="padding:4px 7px;font-size:11px;flex-shrink:0;">清空勾选</button>
                     <button type="button" class="mkw-btn" id="mkw_ad_wb_refresh" style="padding:4px 7px;font-size:11px;flex-shrink:0;" title="重新扫描世界书">🔄</button>
@@ -820,6 +842,7 @@ const MKW_AutoDiagUi = (function () {
             wbEntriesCache.clear();
             diagWbOrderNames = null;
             diagWbPreloadGen++;
+            diagWbPreloadQ = '';
             diagWbPreloadInflight.clear();
             renderCfgCard();
             wbBooksCache = await MKW_AutoDiag.listDiagWorldbooks();
@@ -848,13 +871,20 @@ const MKW_AutoDiagUi = (function () {
             qInp.addEventListener('compositionstart', () => { qComp = true; });
             qInp.addEventListener('compositionend', (e) => { qComp = false; scheduleQ(e.target.value); });
             qInp.addEventListener('input', (e) => { if (qComp) return; scheduleQ(e.target.value); });
+            cfgCard.querySelector('#mkw_ad_wb_q_clear')?.addEventListener('click', () => {
+              if (wbFilterTimer) { clearTimeout(wbFilterTimer); wbFilterTimer = null; }
+              qComp = false;
+              applyQ('');
+            });
           })();
           cfgCard.querySelectorAll('.mkw-ad-wb-book-btn').forEach((btn) => {
             btn.addEventListener('click', async () => {
               const bName = btn.dataset.book;
-              expandedWbBook = expandedWbBook === bName ? '' : bName;
+              if (expandedWbBooks.has(bName)) expandedWbBooks.delete(bName);
+              else expandedWbBooks.add(bName);
+              if (autoWbFilter.trim()) diagWbSearchKeepBook = bName;
               renderCfgCard();
-              if (expandedWbBook && !wbEntriesCache.has(bName)) {
+              if (expandedWbBooks.has(bName) && !wbEntriesCache.has(bName)) {
                 const entries = await MKW_AutoDiag.loadDiagWorldbookEntries(bName);
                 if (disposed || myEpoch !== renderEpoch) return;
                 wbEntriesCache.set(bName, entries);

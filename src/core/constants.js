@@ -32,7 +32,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.1.9';
+const EXT_VERSION = '2.2.2';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -178,6 +178,8 @@ const DEFAULT_CONFIG = {
     includeCharCard: true,
     includeSourceBooks: true,
     worldbookSelections: null,
+    worldbookSelectionsByCard: {},
+    presetWorldbookSelectionRefsByCard: {},
     presetPinnedWorldbooks: [],
     floorMode: 'none',
     recentFloors: 6,

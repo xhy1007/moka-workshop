@@ -2830,6 +2830,33 @@ const MKW_Personas = (() => {
     return `<div class="mkw-msg-handoff-chip"><span class="mkw-msg-handoff-chip-tag">📨 ${safeEsc(deptTitle)}${safeEsc(who)}转交</span><span class="mkw-msg-handoff-chip-sum">${safeEsc(sum)}</span></div>`;
   }
 
+  const LOCAL_HANDOFF_ACTION_RE = /(帮我|帮忙|给我|把|改|修改|调整|修复|修|新增|添加|加|删|删除|创建|写|编写|做|生成|导出|更换|换|处理|优化|重做|制作|排查|检查|看看|查下|查一下|弄一下|调一下|改一下|报错|出错|异常|坏了|失效|不显示|打不开|无法)/i;
+  const LOCAL_HANDOFF_TARGET_RES = {
+    preset: /预设|正则|脚本|插件|文件篮|独立文件|导出文件|全局设置|全局改动|更新脚本|安装脚本|写脚本|改脚本|正则脚本|助手脚本/,
+    chat: /角色卡|开场白|人设|角色设定|角色描述|新角色|新增角色|加个角色|加一个角色|角色条目|世界书角色|角色本体|写角色|改角色|角色卡本体|对话示例|备选开场白/,
+    diag: /实时楼层|楼层报错|楼层异常|状态栏|变量修复|修变量|变量报错|变量异常|变量更新|数值修复|修正变量|诊断|报错修复|消除报错/,
+  };
+
+  function buildLocalHandoffFallback(fromDept = 'preset', userText = '', replyText = '') {
+    const from = String(fromDept || '').trim().toLowerCase();
+    if (!['preset', 'chat', 'diag'].includes(from)) return '';
+    const replySrc = String(replyText || '');
+    if (/\[\[\s*HANDOFF\s*[:：]/i.test(replySrc)) return '';
+    const text = String(userText || '').replace(/\s+/g, ' ').trim();
+    if (!text || !LOCAL_HANDOFF_ACTION_RE.test(text)) return '';
+    const order = from === 'preset' ? ['diag', 'chat'] : (from === 'chat' ? ['diag', 'preset'] : ['chat', 'preset']);
+    let target = '';
+    for (const t of order) {
+      if (LOCAL_HANDOFF_TARGET_RES[t] && LOCAL_HANDOFF_TARGET_RES[t].test(text)) {
+        target = t;
+        break;
+      }
+    }
+    if (!target) return '';
+    const summary = Array.from(text).slice(0, 50).join('');
+    return '\n[[HANDOFF:dept=' + target + '|summary=' + summary + ']]';
+  }
+
   function buildHandoffGuideBlock(currentDept = 'preset') {
     const cur = String(currentDept || 'preset').trim().toLowerCase();
     const curLabel = HANDOFF_DEPT_LABELS[cur] || cur;
@@ -2960,5 +2987,6 @@ const MKW_Personas = (() => {
     buildHandoffReceipt,
     renderHandoffReceiptHtml,
     buildHandoffGuideBlock,
+    buildLocalHandoffFallback,
   };
 })();

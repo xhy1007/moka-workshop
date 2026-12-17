@@ -12,7 +12,7 @@ const MKW_PresetTools = (() => {
         properties: {
           keyword: { type: 'string', description: '可选：检索关键词（匹配标题、identifier或正文）；留空则列出全部条目目录（含identifier/标题/开关/字数）' },
           identifier: { type: 'string', description: '可选：精确指定某条目的 identifier 或标题以读取其完整未截断正文' },
-          scope: { type: 'string', description: '检索范围：current(当前目标预设) | external(外部参考预设) | all(全部，默认)' },
+          scope: { type: 'string', description: '检索范围：current(当前目标预设，默认) | external(外部参考预设) | all(全部)' },
           includeFull: { type: 'boolean', description: '是否返回完整未截断正文（传 identifier 或命中<=5条时默认 true；列出全目录时为 false）' },
           limit: { type: 'integer', description: '最多返回条数，检索默认 15（上限 40），列全目录上限 150' },
         },
@@ -437,7 +437,7 @@ const MKW_PresetTools = (() => {
       if (fnName === 'search_presets') {
         const kw = String(args.keyword || '').trim().toLowerCase();
         const targetId = String(args.identifier || '').trim().toLowerCase();
-        const scope = String(args.scope || 'all').trim().toLowerCase();
+        const scope = String(args.scope || 'current').trim().toLowerCase();
         const isDirListing = !kw && !targetId;
         const lim = isDirListing
           ? Math.min(150, Math.max(1, Number(args.limit) || 120))
@@ -1064,22 +1064,43 @@ const MKW_PresetTools = (() => {
           if (typeof raw === 'string' && raw.trim()) return raw.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
           return [];
         };
+        const checkedWbForFlag = Array.isArray(ctxBag.wbItems) ? ctxBag.wbItems : [];
+        const manualKeySet = new Set();
+        const addManualKeys = (bookLabel, e) => {
+          if (!e || typeof e !== 'object' || e.uid === undefined || e.uid === null) return;
+          const bn = String(bookLabel || e.book || e.bookName || '');
+          manualKeySet.add(`${bn}::${String(e.uid)}`);
+        };
+        checkedWbForFlag.forEach((item) => {
+          if (!item || typeof item !== 'object') return;
+          if (Array.isArray(item.entries)) {
+            const bl = item.bookName || item.book || item.name || '';
+            item.entries.forEach((e) => addManualKeys(bl, e));
+          } else if (item.entries && typeof item.entries === 'object') {
+            const bl = item.bookName || item.book || item.name || '';
+            Object.values(item.entries).forEach((e) => addManualKeys(bl, e));
+          } else {
+            addManualKeys(item.book || item.bookName || '', item);
+          }
+        });
         const pushIfMatch = (bookLabel, e, snippetCap = 800) => {
           if (!e || typeof e !== 'object') return;
           const comment = String(e.comment || e.name || '');
           const keys = normalizeKeyList(e.key !== undefined ? e.key : e.keys);
           const keysSecondary = normalizeKeyList(e.keysecondary !== undefined ? e.keysecondary : e.secondary_keys);
           const content = String(e.content || '');
+          const bookName = String(bookLabel || e.book || e.bookName || '');
           const txt = `${comment}\n${keys.join(',')}\n${keysSecondary.join(',')}\n${content}`.toLowerCase();
           if (!kw || txt.includes(kw)) {
             const enabled = e.enabled !== undefined ? Boolean(e.enabled) : !e.disable;
             hits.push({
-              book: String(bookLabel || e.book || e.bookName || ''),
+              book: bookName,
               uid: e.uid,
               comment,
               key: keys,
               keysecondary: keysSecondary,
               enabled,
+              manualSelected: manualKeySet.has(`${bookName}::${String(e.uid)}`),
               snippet: content.slice(0, snippetCap),
             });
           }
