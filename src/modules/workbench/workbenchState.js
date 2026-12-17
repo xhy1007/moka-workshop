@@ -15,6 +15,13 @@ let wbChatClearSeq = 0;
 let _resetWbClearConfirmFn = null;
 let _diagRefreshPending = true;
 
+function isWbWaitingPlaceholder(msg) {
+  if (!msg || msg.role !== 'assistant') return false;
+  if (msg._streamReqId) return true;
+  const c = String(msg.content || '');
+  return c === '正在接收回复...' || c === '正在回复…' || c.startsWith('⏳ 正在整理角色卡与世界书');
+}
+
 let editingUserMsgIdx = -1;
 let currentAbortCtrl = null;
 let chatTurnSending = false;

@@ -696,10 +696,17 @@ const MKW_PresetTools = (() => {
             out.gitPlugins = out.gitPlugins.slice(0, 40);
           } catch {}
         }
+        out.scanLimits = {
+          globalRegexes: 30,
+          globalScripts: 20,
+          presetRegexes: 25,
+          gitPlugins: 40,
+          note: '列表有显示上限；若目标正则/脚本未出现，请用 keyword 缩小检索，并检查导入层级（角色卡局部/全局/预设正则）及启用/绑定开关。',
+        };
         const total = out.cardRegexes.length + out.cardScripts.length + out.globalRegexes.length + out.globalScripts.length + out.presetRegexes.length + out.gitPlugins.length;
         return {
           ok: true,
-          summary: `勘察到 ${total} 项正则/脚本`,
+          summary: `勘察到 ${total} 项正则/脚本（含显示上限提示）`,
           resultText: JSON.stringify(out, null, 2).slice(0, 18000),
         };
       }

@@ -275,6 +275,9 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
   if (sendTemp) {
     body.temperature = overrides.temperature ?? ep.temperature ?? 1;
   }
+  if (overrides.top_p !== undefined && Number.isFinite(Number(overrides.top_p))) body.top_p = Number(overrides.top_p);
+  if (overrides.presence_penalty !== undefined && Number.isFinite(Number(overrides.presence_penalty))) body.presence_penalty = Number(overrides.presence_penalty);
+  if (overrides.frequency_penalty !== undefined && Number.isFinite(Number(overrides.frequency_penalty))) body.frequency_penalty = Number(overrides.frequency_penalty);
   if (tools) {
     body.tools = tools;
     body.tool_choice = overrides.toolChoice || 'auto';
@@ -1927,7 +1930,16 @@ async function sendCasualChatCompletion(cfg, messages, overrides = {}) {
   const taggedSrc = rawSrc
     ? (rawSrc.includes('闲聊') ? rawSrc : `${rawSrc}·闲聊`)
     : `[日常闲聊 · ${cr.apiLabel}]`;
+  const casualDefaults = cr.apiMode === 'custom' && overrides.sendTemperature !== false
+    ? {
+        temperature: overrides.temperature !== undefined ? overrides.temperature : 0.95,
+        top_p: overrides.top_p !== undefined ? overrides.top_p : 0.95,
+        presence_penalty: overrides.presence_penalty !== undefined ? overrides.presence_penalty : 0.4,
+        frequency_penalty: overrides.frequency_penalty !== undefined ? overrides.frequency_penalty : 0.1,
+      }
+    : {};
   return await sendChatCompletion(effCfg, safeMessages, {
+    ...casualDefaults,
     ...overrides,
     stripImagesForNonVision: stripForNonVision || Boolean(overrides.stripImagesForNonVision),
     source: taggedSrc,
@@ -2132,21 +2144,23 @@ function buildCasualPendingWorkNote(lastAssistantMsg = null) {
   return lines.join('\n');
 }
 
-function buildCasualSystemPrompt({ dept = 'preset', staticPersonaBlock = '', summary = '', pendingWorkNote = '' } = {}) {
+function buildCasualSystemPrompt({ dept = 'preset', staticPersonaBlock = '', summary = '', pendingWorkNote = '', rhythmSeed = '', recentMood = '', repeatNote = '' } = {}) {
   const deptName = dept === 'chat' ? '策划' : (dept === 'diag' ? '质检' : '统筹');
   return [
-    `当前是玩家在幕后工坊「${deptName}」对话框里与你的日常闲聊（无需改预设/世界书/角色卡/变量，严禁输出 JSON 补丁、代码块或工程模板）。`,
-    '按下方值班同事性格用自然现代白话像微信好友一样轻松聊天：字数跟老板的话走，对方只发一句短话时直接回 1~2 句短口语（约 15~60 字，默认 1 段，聊兴起最多拆 2 个短段、段间空一行），严禁为了凑段数硬写三段长文；严禁每轮主动报备自己此刻在干嘛、喝什么或播报同事排班，严禁每轮末尾固定抛反问句或催睡觉，接完梗自然收住即可；若对方托你给其他同事带话，按自己性格自然应下即可。',
-    '工坊六部门常识：统筹管预设/正则/脚本/独立文件，策划管世界书/角色卡/通用套皮资料库，质监管实时变量与正文纠偏，选角管同人图鉴匹配与批量套皮写入通用资料库，图库管生图/相册，运维管接口与记忆。',
-    '若本轮消息或附带图片实际上是具体的酒馆/预设/世界书/变量/同人套皮匹配/修 Bug 工程需求，或是老板在追问/质疑刚才交付的工作漏做了什么、要求补做或返工（例如“你没做XX吗”“漏了XX”“重新匹配一下”），严禁用闲聊口吻敷衍或反问老板自己报名单，必须在回复最开头输出 [MKW_ESCALATE_WORK] 并紧跟一句简短的交接提示。',
+    `当前是玩家在「${deptName}」对话框里和你日常闲聊（不用改预设/世界书/角色卡/变量）。`,
+    '遵守【全员活人感规则 v2】和你的风格卡：先接对方话里最具体的点，再给看法 / 细节 / 问题三选一。',
+    '字数跟对方走，别为了凑段数硬写；不要每轮报备自己在干嘛或播报排班，不要每轮结尾固定反问或催睡。',
+    '称呼与自报按角色设定；不输出 JSON、代码块或工程模板。',
+    '工坊六部门常识（只在话题相关时用）：统筹管预设/正则/脚本/独立文件，策划管世界书/角色卡/通用套皮资料库，质监管实时变量与正文纠偏，选角管同人图鉴匹配与批量套皮写入通用资料库，图库管生图/相册，运维管接口与记忆。',
+    '如果这轮其实是具体工作需求（改预设/世界书/变量/套皮匹配/修 Bug），或你被追问刚才漏做了什么、要求返工，就在回复最开头输出 [MKW_ESCALATE_WORK] 并紧跟一句简短交接（该标记只用于程序分流，不给玩家看）。',
+    recentMood ? `【上一轮气氛：${recentMood}】保持情绪连贯：上一轮被夸别立刻摆冷脸；上一轮刚怼过别马上变软；上一轮对方认真倾诉别突然打哈哈。` : '',
+    rhythmSeed ? `【本轮节奏种子】${rhythmSeed}（自然落到回复里，不必说明你收到了什么）` : '',
+    repeatNote ? `【避免重复提醒】${repeatNote}` : '',
     pendingWorkNote ? `<上轮工作交接提醒>\n${pendingWorkNote}\n</上轮工作交接提醒>` : '',
     staticPersonaBlock,
-    summary ? `<较早一起共事时的大概印象（仅作自然回忆参考，勿提“压缩/摘要/备忘录”，时间只用模糊口语）>
-${summary}
-</较早一起共事时的大概印象>` : '',
+    summary ? `<较早一起共事时的大概印象（仅作自然回忆参考，勿提“压缩/摘要/备忘录”，时间只用模糊口语）>\n${summary}\n</较早一起共事时的大概印象>` : '',
   ].filter(Boolean).join('\n\n');
 }
-
 function parseCasualRouterVerdict(rawText) {
   const cleaned = stripAiThinkingAndWrappers(rawText).trim();
   if (!cleaned) return '';

@@ -932,7 +932,9 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.equal(delRes.ok, true, '单条删除必须成功');
       assert.equal(probeApi.MKW_AutoDiag.getHistory().length, beforeDelLen - 1, '删除后记忆条数必须同步减少');
 
-      // 模拟切存档 CHAT_CHANGED 事件：自动诊断应自动重载新存档空记忆
+      // 模拟切存档 CHAT_CHANGED 事件：自动诊断开启时才挂载监听并清理新存档记忆
+      probeApi.MKW_AutoDiag.updateSetting('masterEnabled', true);
+      probeApi.MKW_AutoDiag.updateSetting('autoTrigger', true);
       ctx.chatId = 'brand_new_chat_999';
       ctx.eventSource.emit('chat_changed');
       await new Promise((r) => setTimeout(r, 30));
@@ -1267,19 +1269,20 @@ assert.ok(probeApi, '探针应成功挂载');
         await new Promise((r) => setTimeout(r, 100));
         assert.equal(veFetchHits, 0, '外部脚本刷新酒馆（仅触发 character_message_rendered）绝不能误触发自动诊断');
 
-        // (3) 真实 AI 新回复（message_received + 紧随 character_message_rendered）应恰好触发 1 次并持久化 dedupeKey；软重载后再收到同楼层事件仍拦截
+        // (3) 真实 AI 新回复（新楼层 + message_received + 紧随 character_message_rendered）应恰好触发 1 次并持久化 dedupeKey；软重载后再收到同楼层事件仍拦截
         veFetchHits = 0;
-        ctx.eventSource.emit('message_received', 2);
+        ctx.chat.push({ is_user: false, mes: '真实 AI 新回复', swipe_id: 0, send_date: 'tNewReply133' });
+        ctx.eventSource.emit('message_received', 3);
         await new Promise((r) => setTimeout(r, 5));
-        ctx.eventSource.emit('character_message_rendered', 2);
+        ctx.eventSource.emit('character_message_rendered', 3);
         await new Promise((r) => setTimeout(r, 120));
         assert.equal(veFetchHits, 1, '真实 AI 新回复（message_received + character_message_rendered）必须恰好触发 1 次自动诊断');
         const persistedKeys = JSON.parse(sandbox.localStorage.getItem('mkw_auto_diag_done_keys_v1') || '[]');
-        assert.ok(persistedKeys.some((k) => k.includes('tExtReload133')), '已诊断楼层的防重键必须持久化到 localStorage');
+        assert.ok(persistedKeys.some((k) => k.includes('tNewReply133')), '已诊断楼层的防重键必须持久化到 localStorage');
 
         ctx.eventSource.emit('chat_changed');
-        ctx.eventSource.emit('character_message_rendered', 2);
-        ctx.eventSource.emit('message_received', 2);
+        ctx.eventSource.emit('character_message_rendered', 3);
+        ctx.eventSource.emit('message_received', 3);
         await new Promise((r) => setTimeout(r, 100));
         assert.equal(veFetchHits, 1, '软重载后同一楼层因持久化防重键保护绝不能重复发起请求');
 
@@ -2922,7 +2925,7 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(!uiSrc26.includes('我们不可能全都看过'), 'L26: 选角介绍文案不得使用“我们”');
 
       // L27 实测：三对话框提示词去暗发/休眠同步/两层黑板/微信式闲聊规范/自动巡检轻量化
-      assert.ok(presetSys26.includes('微信熟人') && presetSys26.includes('15~60 字') && presetSys26.includes('禁止小说式旁白'), 'L27: 人设提示词必须包含微信式短口语闲聊格式与字数约束');
+      assert.ok(presetSys26.includes('全员活人感规则 v2') && presetSys26.includes('你的风格卡') && presetSys26.includes('长度跟对方走'), 'L27: 人设提示词必须采用全员活人感 v2 与可执行风格卡');
       assert.ok(presetSys26.includes('严禁假装看过别的部门的文件全文'), 'L27: 共享交接黑板必须带防跨部门文件串台约束');
       const autoDiagSys27 = P26.buildPersonaSystemBlock({ dept: 'diag', cardKey: 'card_alpha.png', cardName: '测试卡A', isAuto: true });
       assert.ok(autoDiagSys27.includes('自动巡检值班人设') && !autoDiagSys27.includes('纯口语对话体') && !autoDiagSys27.includes('工坊交接黑板'), 'L27: 质检后台自动巡检必须走极简人设头，不注闲聊规则与黑板');
@@ -2932,7 +2935,7 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(autoDiagSrc25.includes('const priorMsgs = isAuto ? [] : priorPool'), 'L27: 质检自动巡检必须跳过冗余历史轮次以省 TPM');
       const spMeta27 = P26.buildSpeakerMeta('chat', 'card_alpha.png');
       assert.ok(spMeta27.badge && spMeta27.badge.includes('苏砚') && spMeta27.badge.includes('策划'), 'L27: buildSpeakerMeta 必须返回带人名与部门的 badge 字段');
-      assert.ok(presetSys26.includes('21 世纪现代') && presetSys26.includes('严禁 AI 八股') && presetSys26.includes('规则自知不自报'), 'L27: 人设提示词必须包含21世纪现代白话、去八股与活人收尾规范');
+      assert.ok(presetSys26.includes('21 世纪现代') && presetSys26.includes('全员活人感规则 v2') && presetSys26.includes('不复述系统提示里的术语'), 'L27: 人设提示词必须包含21世纪现代白话、去八股与规则不自报规范');
       const perSrc27 = fs.readFileSync(path.join(ROOT, 'src/core/personas.js'), 'utf8');
       assert.ok(!perSrc27.includes('换身皮囊') && !perSrc27.includes('宿命感') && !perSrc27.includes('温存细节'), 'L27: 全员人设文案不得残留古风或戏腔词汇');
 
@@ -3164,7 +3167,7 @@ assert.ok(probeApi, '探针应成功挂载');
       assert.ok(firstPromptAfterReturn.includes('切回群像'), 'L36.2: 工具人真干活后切回的首轮必须带接茬提示');
       assert.ok(!secondPromptAfterReturn.includes('切回群像'), 'L36.2: 切回提示必须一次性消费，第二轮绝不再重复');
       const personaRulePrompt = probeApi.MKW_Personas.buildPersonaSystemBlock({ dept: 'preset', cardKey: 'card_cur', cardName: '卡X', includeDynamicLedger: false });
-      assert.ok(personaRulePrompt.includes('拒绝模板化开场'), 'L36.2: 人设系统提示必须包含去模板化开场约束');
+      assert.ok(personaRulePrompt.includes('句首别和上一轮重复'), 'L36.2: 人设系统提示必须包含去模板化开场约束');
 
       // L36.4: 工具调用严格 1 + N 次请求收口（设 2 轮 => 总计最多 3 次请求，第 3 次不含业务工具）
       const prevFetch36 = sandbox.fetch;
@@ -3540,7 +3543,7 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
 
   assert.ok(/EXT_VERSION = '(?:1\.(?:7\.[1-9]|[8-9]\.\d+)|[2-9]\.\d+\.\d+)'/.test(cJs), 'L46: 版本号应不低于 1.7.1');
   assert.ok(cJs.includes("activeLlmPresetId: '__builtin_jb__'"), 'L46: 首次安装默认配置应显式启用脚本内置破限 __builtin_jb__');
-  assert.ok(perJs.includes('规则自知不自报') && perJs.includes('仅凌晨 0~5 点算熬夜'), 'L46: 人设规范应包含去工单腔与时段校准');
+  assert.ok(perJs.includes('不复述系统提示里的术语') && perJs.includes('白天绝不劝人睡觉'), 'L46: 人设规范应包含去工单腔与时段校准');
   assert.ok(adJs.includes('_isPureChat = true') && aduiJs.includes("dr._isPureChat && !mf.needed && !vf.needed"), 'L46: 质检纯闲聊时应隐藏工单状态条');
 
   // 运行时实测：全新配置默认命中 __builtin_jb__，老配置 jbToolSink:false 仍兼容迁移为 none
@@ -3602,8 +3605,8 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   // 2) 去攻略边界 + 自然记忆感（不自知机制）
   probeApi.MKW_Personas.setEnabled(true);
   const fullLwq = probeApi.MKW_Personas.buildPersonaSystemBlock({ dept: 'diag', cardKey: 'cardA', cardName: '修仙卡', liteMode: false });
-  assert.ok(fullLwq.includes('绝非随便一撩就脸红倒贴的恋爱攻略对象'), 'L48-3: 全量人设应包含独立成年同事去攻略边界');
-  assert.ok(fullLwq.includes('理所当然') && fullLwq.includes('绝不提及任何“记忆库、数据库、跨卡存储、好感度、熟络度、后台机制”'), 'L48-4: 全量人设应包含自然记忆感与不自知规则');
+  assert.ok(fullLwq.includes('独立平等的成年同事'), 'L48-3: 全量人设应包含独立成年同事去攻略边界');
+  assert.ok(fullLwq.includes('记得的事要带具体细节') && fullLwq.includes('绝不提记忆库/数据库/摘要/压缩/好感度/熟络度/后台/上下文'), 'L48-4: 全量人设应包含自然记忆感与不自知规则');
 
   // 3) 跨卡记忆拼接：时间升序 + 分段口语标题（仅跨卡或超30分钟）+ 去重 + 停用词过滤本地关键词召回
   const baseTs = new Date('2026-12-10T14:00:00').getTime();
@@ -3673,9 +3676,9 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   probeApi.MKW_Personas.setEnabled(true);
   const fullP49 = probeApi.MKW_Personas.buildPersonaSystemBlock({ dept: 'diag', cardKey: 'c49', cardName: '修仙卡', liteMode: false });
   assert.ok(
-    fullP49.includes('你面向的永远是屏幕前的玩家本人') &&
-    fullP49.includes('严禁把戏里 {{user}} 的性别、身份、性格、遭遇或高尺度XP带入现实闲聊') &&
-    fullP49.includes('绝不拿卡里的 {{user}} 名字当玩家本人的现实名字'),
+    fullP49.includes('玩家本人和 {{user}} 分开') &&
+    fullP49.includes('不要把戏里 {{user}} 的性别、身份、性格、遭遇、XP 当玩家本人') &&
+    fullP49.includes('不拿 {{user}} 名字当玩家真名'),
     'L49-1: 人设提示词必须清晰定义玩家本人与戏中{{user}}并严防戏内污染戏外'
   );
 
@@ -4983,4 +4986,61 @@ assert.equal(mockDoc.getElementById('trtp_wn_modal'), null, '销毁后弹窗 DOM
   assert.ok(probeApi.wbAutoPlaceSkip_('幕后工坊_通用套皮资料库', {}, { comment: '角色' }), 'QA10-6: 通用套皮资料库不得套用通用自动定位');
 }
 
+
+// QA 第十一批：活人感 v2、EJS/MVU 边界、保存卡顿、交接误判、等待提示、思维链清理、正则刷新、图库崩溃防护
+{
+  const srcPer11 = fs.readFileSync(path.join(ROOT, 'src/core/personas.js'), 'utf8');
+  const srcChatPrompt11 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchChatPrompt.js'), 'utf8');
+  const srcPresetAi11 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetAi.js'), 'utf8');
+  const srcPresetUi11 = fs.readFileSync(path.join(ROOT, 'src/modules/preset_studio/presetStudioUi.js'), 'utf8');
+  const srcWbDialog11 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchDialogEvents.js'), 'utf8');
+  const srcChatReq11 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchChatRequest.js'), 'utf8');
+  const srcChatHist11 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchChatHistory.js'), 'utf8');
+  const srcDiag11 = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiag.js'), 'utf8');
+  const srcDiagUi11 = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiagUi.js'), 'utf8');
+  const srcAlbum11 = fs.readFileSync(path.join(ROOT, 'src/modules/album/albumService.js'), 'utf8');
+
+  assert.ok(probeApi.MKW_Personas.HUMAN_CHAT_RULES && probeApi.MKW_Personas.HUMAN_CHAT_RULES.includes('全员活人感规则 v2'), 'QA11-1: 必须提供共享活人感 v2 规则');
+  assert.ok(probeApi.MKW_Personas.PERSONA_STYLE_CARDS && probeApi.MKW_Personas.PERSONA_STYLE_CARDS.P1 && probeApi.MKW_Personas.PERSONA_STYLE_CARDS.D3, 'QA11-1: 必须提供 10 人可执行风格卡');
+  const v2Sys11 = probeApi.MKW_Personas.buildPersonaSystemBlock({ dept: 'preset', cardKey: '', includeDynamicLedger: false });
+  assert.ok(v2Sys11.includes('全员活人感规则 v2') && v2Sys11.includes('你的风格卡') && v2Sys11.includes('先接话，再给料'), 'QA11-1: 人设提示必须接入 v2 规则与风格卡');
+  const v2Casual11 = probeApi.buildCasualSystemPrompt({ dept: 'chat', staticPersonaBlock: '人设块', recentMood: '被夸', rhythmSeed: '这轮只回半句就收住，别补全。' });
+  assert.ok(v2Casual11.includes('全员活人感规则 v2') && v2Casual11.includes('上一轮气氛') && v2Casual11.includes('本轮节奏种子'), 'QA11-1: 闲聊提示必须接入 v2、短程气氛与节奏种子');
+  assert.ok(srcPer11.includes('HUMAN_CHAT_RULES') && srcPer11.includes('PERSONA_STYLE_CARDS') && srcPer11.includes('CASUAL_RHYTHM_SEEDS'), 'QA11-1: 源码必须保留 v2 共享规则/风格卡/节奏种子');
+  const mood11 = probeApi.MKW_Personas.detectCasualMood('谢谢你，今天真好');
+  assert.ok(mood11.includes('夸'), 'QA11-1: 短程气氛应识别被夸');
+  assert.ok(probeApi.MKW_Personas.pickCasualRhythmSeed(), 'QA11-1: 节奏种子应能随机返回');
+  assert.ok(fs.readFileSync(path.join(ROOT, 'src/core/llmClient.js'), 'utf8').includes('presence_penalty'), 'QA11-1: 闲聊采样默认参数必须存在且可被覆盖');
+
+  assert.ok(srcChatPrompt11.includes('EJS/MVU 权限边界') && srcPresetAi11.includes('EJS/MVU 权限边界') && srcPer11.includes('EJS/MVU 世界书边界'), 'QA11-2: 三处必须声明 EJS/MVU 世界书权限边界');
+
+  assert.ok(srcWbDialog11.includes('void saveRollbackSnapshot') && srcWbDialog11.includes('_hostHandled') && srcWbDialog11.includes('refreshHostWorldbookUI([bookName], false'), 'QA11-3: 手动保存应快照异步化并避免冗余强制重载');
+
+  const handoffConstraint11 = probeApi.MKW_Personas.buildLocalHandoffFallback('preset', '调整预设时遵循角色卡世界观，人物设定做成通用自适应', '');
+  assert.equal(handoffConstraint11, '', 'QA11-4: 预设约束句提及角色卡/人物设定不得误转策划');
+  const handoffCard11 = probeApi.MKW_Personas.buildLocalHandoffFallback('preset', '帮我改角色卡本体字段', '');
+  assert.ok(handoffCard11.includes('dept=chat'), 'QA11-4: 明确修改角色卡本体仍应转策划');
+  assert.equal(probeApi.MKW_Personas.buildLocalHandoffFallback('preset', '帮我改角色卡', '', { hasOwnWork: true }), '', 'QA11-4: 本轮已有本部门工作产物时不得追加误转交');
+  assert.ok(srcPresetAi11.includes('isExplicitCrossDeptRequest') && srcPresetAi11.includes('hasOwnWorkPreset'), 'QA11-4: 统筹流程必须接入显式跨部门判定');
+
+  assert.ok(probeApi.MKW_Personas.getWaitingHint('preset', true).includes('回复'), 'QA11-5: 闲聊等待提示必须通用');
+  assert.ok(probeApi.MKW_Personas.getWaitingHint('preset', false).includes('预设'), 'QA11-5: 统筹工作等待提示应专属');
+  assert.ok(probeApi.MKW_Personas.getWaitingHint('chat', false).includes('角色卡'), 'QA11-5: 策划工作等待提示应专属');
+  assert.ok(probeApi.MKW_Personas.getWaitingHint('diag', false).includes('诊断'), 'QA11-5: 质检工作等待提示应专属');
+  assert.ok(srcPresetUi11.includes('getPresetWaitingHint') && srcPresetUi11.includes('onRouteDecided'), 'QA11-5: 统筹等待提示必须按路由切换');
+  assert.ok(srcChatHist11.includes("getWaitingHint('chat', wbUseCasualRoute)") && srcChatReq11.includes("getWaitingHint('chat', wbUseCasualRoute)"), 'QA11-5: 策划等待提示必须按路由切换');
+  assert.ok(srcDiag11.includes('getActiveRunIsCasual') && srcDiagUi11.includes("getWaitingHint('diag', adCasualRun)"), 'QA11-5: 质检等待提示必须按路由切换');
+
+  const leaked11 = probeApi.MKW_Personas.stripInternalMetaInstructions('把事说清楚。\n按沈知微的口吻（松弛、熟女调侃）直接回答。不用等下一轮，导入启用就能当场生效。\n最终答复。');
+  assert.ok(!leaked11.includes('按沈知微') && !leaked11.includes('不用等下一轮') && leaked11.includes('最终答复'), 'QA11-6: 可见回复必须清理内部指令/下一轮规划');
+  assert.ok(srcPresetAi11.includes('stripInternalMetaInstructions') && srcChatPrompt11.includes('只输出最终答复') && srcPresetAi11.includes('只输出最终答复'), 'QA11-6: 三部门必须防内部指令泄露');
+
+  assert.ok(srcPresetAi11.includes('默认用 regexOperations 直接新建当前角色卡局部正则') && srcPresetUi11.includes('reloadCurrentChat') && srcPresetUi11.includes('新建局部正则'), 'QA11-7: 新增正则默认直写局部正则并刷新当前聊天');
+  assert.ok(srcPresetAi11.includes('不能只生成文件却声称已添加生效'), 'QA11-7: 统筹不得把仅生成文件说成已添加正则');
+
+  const srcAlbumUi11 = fs.readFileSync(path.join(ROOT, 'src/modules/album/albumUi.js'), 'utf8');
+  assert.ok(srcAlbum11.includes('openCursor()') && srcAlbum11.includes('processFloorList') && srcAlbum11.includes('yieldCollectUi(0)') && !srcAlbum11.includes('ALBUM_COLLECT_BATCH_LIMIT'), 'QA11-8: 图库采集必须按楼层流式处理并让出主线程，不再一刀切批量上限');
+  assert.ok(srcAlbum11.includes('legacyThumbIds') && srcAlbum11.includes('cur.value') && srcAlbum11.includes('cur.continue()') && srcAlbum11.includes('scheduleLegacyThumbMigration'), 'QA11-8: 图库元数据读取必须用游标剥离旧缩略图，避免全量 Blob 进入内存');
+  assert.ok(srcAlbumUi11.includes('maybeNotifyAlbumArchive') && srcAlbumUi11.includes('不会自动删除任何图片') && srcAlbumUi11.includes('count:10000'), 'QA11-8: 图库达到数量/容量阈值必须提醒批量保存且不自动删除');
+}
 console.log('电脑端沙盒全量自检通过: 30个模块 + 6栏2字导航(统筹→策划→质检→选角→图库→运维) + 全员幕后群像 + 独立预设工作台(AI/手工) + 菜单挂载 + 销毁清理全部正常!');

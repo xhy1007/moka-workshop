@@ -403,6 +403,34 @@ function syncWorldbookItemDom(modal, bName, syncEntries = true) {
   syncWorldbookSummaryDom(modal);
 }
 
+function syncWorldbookEntryRowDom(modal, bName, entry) {
+  if (!modal || !bName || !entry) return;
+  const listEl = modal.querySelector('#tr_wb_list');
+  if (!listEl) return;
+  const uid = Number(entry.uid);
+  let itemEl = null;
+  for (const el of listEl.querySelectorAll('.tr-wb-item')) {
+    if (el.getAttribute('data-book') === bName) { itemEl = el; break; }
+  }
+  if (!itemEl) return;
+  let btnEl = null;
+  for (const btn of itemEl.querySelectorAll('.tr-wb-edit-btn')) {
+    if (btn.getAttribute('data-book') === bName && Number(btn.getAttribute('data-uid')) === uid) { btnEl = btn; break; }
+  }
+  const rowEl = btnEl ? btnEl.closest('.tr-wb-entry-row') : null;
+  if (!rowEl) return;
+  rowEl.classList.toggle('disabled', Boolean(entry.disable));
+  const titleEl = rowEl.querySelector('.tr-wb-entry-title');
+  if (titleEl) {
+    titleEl.innerHTML = `${esc(entry.comment || '未命名条目')}${entry.disable ? ' <span class="tr-wb-off-tag">已禁用</span>' : ''}`;
+  }
+  const lenEl = rowEl.querySelector('.tr-wb-entry-len');
+  if (lenEl) lenEl.textContent = `${String(entry.content || '').length}字`;
+  const keysPreview = Array.isArray(entry.key) && entry.key.length > 0 ? entry.key.slice(0, 4).join(' / ') : '无关键词';
+  const titleTip = `${entry.comment || '未命名条目'} | 词：${keysPreview} | ${String(entry.content || '').length}字`;
+  rowEl.title = titleTip;
+}
+
 function getSelectedSummaryText() {
   const sel = cfg.context.worldbookSelections || {};
   let bookCnt = 0;

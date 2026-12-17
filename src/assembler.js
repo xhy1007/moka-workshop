@@ -73,6 +73,7 @@ export const JS_MODULE_ORDER = [
   'src/modules/workbench/workbenchChatRequest.js',
   'src/modules/workbench/workbenchChatFinalize.js',
   'src/modules/workbench/workbenchChatTurnLifecycle.js',
+  'src/modules/workbench/workbenchPrewarm.js',
   'src/modules/workbench/ui.js',
   'src/entry/index.js'
 ];

@@ -100,7 +100,7 @@ async function handleChatTurnFailure({ err, modal, userText, reqAbortCtrl, reqCl
         const originSess = await loadCardChatSession(reqOriginCardKey).catch(() => ({ history: [], summary: '' }));
         const origHist = Array.isArray(originSess.history) ? originSess.history.slice() : [];
         let phIdx = origHist.findIndex((m) => m && m._streamReqId === reqStreamId);
-        if (phIdx < 0 && origHist.length > 0 && origHist[origHist.length - 1]?.role === 'assistant' && origHist[origHist.length - 1]?.content === '正在接收回复...') {
+        if (phIdx < 0 && origHist.length > 0 && isWbWaitingPlaceholder(origHist[origHist.length - 1])) {
           phIdx = origHist.length - 1;
         }
         if (phIdx >= 0) {
@@ -120,7 +120,7 @@ async function handleChatTurnFailure({ err, modal, userText, reqAbortCtrl, reqCl
       return;
     }
     let curPhIdx = chatHistory.findIndex((m) => m && m._streamReqId === reqStreamId);
-    if (curPhIdx < 0 && chatHistory.length > 0 && chatHistory[chatHistory.length - 1]?.role === 'assistant' && chatHistory[chatHistory.length - 1]?.content === '正在接收回复...') {
+    if (curPhIdx < 0 && chatHistory.length > 0 && isWbWaitingPlaceholder(chatHistory[chatHistory.length - 1])) {
       curPhIdx = chatHistory.length - 1;
     }
     if (curPhIdx >= 0) {

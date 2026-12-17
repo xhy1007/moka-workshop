@@ -197,9 +197,8 @@ function bindBackupAndCrashEvents(modal) {
       showToast('当前未定位到角色卡，无法清空快照', true);
       return;
     }
-    const allSnaps = await listRollbackSnapshots();
-    const cardSnaps = allSnaps.filter((s) => String(s?.cardKey || '') === curKey);
-    if (cardSnaps.length === 0) {
+    const cardSnapIds = await listRollbackSnapshotIdsByCard(curKey);
+    if (cardSnapIds.length === 0) {
       showToast('当前角色卡暂无可清空的快照');
       return;
     }
@@ -207,10 +206,8 @@ function bindBackupAndCrashEvents(modal) {
       const btn = modal.querySelector('#tr_snap_clear_all');
       if (btn) btn.disabled = true;
       try {
-        for (const s of cardSnaps) {
-          if (s?.id) await deleteRollbackSnapshot(s.id);
-        }
-        showToast(`🗑 已清空当前角色卡的 ${cardSnaps.length} 条回滚快照`);
+        await deleteRollbackSnapshots(cardSnapIds);
+        showToast(`🗑 已清空当前角色卡的 ${cardSnapIds.length} 条回滚快照`);
         await renderSnapshotList(modal);
       } catch (err) {
         showToast(`清空快照失败：${err?.message || err}`, true);
@@ -220,7 +217,7 @@ function bindBackupAndCrashEvents(modal) {
     if (typeof modal._openLlmDelConfirm === 'function') {
       modal._openLlmDelConfirm(
         '确认清空本卡快照',
-        `确定要清空当前角色卡的全部 <b>${cardSnaps.length}</b> 条回滚快照吗？清空后将无法通过快照回滚，此操作不可撤销。`,
+        `确定要清空当前角色卡的全部 <b>${cardSnapIds.length}</b> 条回滚快照吗？清空后将无法通过快照回滚，此操作不可撤销。`,
         doClearAll
       );
     } else {

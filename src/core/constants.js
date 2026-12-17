@@ -32,7 +32,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.2.2';
+const EXT_VERSION = '2.3.3';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -46,7 +46,7 @@ function storageWarning(operation, err) {
 }
 const STORAGE_KEY = 'st_tongren_taopi_cfg_v1';
 const SNAPSHOT_DB_NAME = 'ST_Tongren_Taopi_DB_v1';
-const SNAPSHOT_DB_VER = 3;
+const SNAPSHOT_DB_VER = 4;
 const ALBUM_DB_NAME = 'ST_Moka_Album_DB_v1';
 const ALBUM_DB_VER = 3;
 const PENDING_TX_KEY = 'st_tongren_taopi_pending_tx_v1';

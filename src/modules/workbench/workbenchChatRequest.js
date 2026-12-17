@@ -27,7 +27,9 @@ async function sendChatTurnRequest({
       streamMsgIdx = chatHistory.length;
       chatHistory.push({
         role: 'assistant',
-        content: '正在接收回复...',
+        content: (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.getWaitingHint === 'function')
+          ? MKW_Personas.getWaitingHint('chat', wbUseCasualRoute)
+          : (wbUseCasualRoute ? '正在回复…' : '正在整理角色卡与世界书…'),
         parsedOps: null,
         appliedSnapshot: null,
         targetBook,

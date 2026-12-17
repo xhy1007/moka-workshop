@@ -99,7 +99,12 @@ function bindModalDialogEvents(modal) {
         return;
       }
 
-      await saveRollbackSnapshot({
+      const snapshotEntry = {
+        ...target,
+        ...(Array.isArray(target.key) ? { key: target.key.slice() } : {}),
+        ...(Array.isArray(target.keysecondary) ? { keysecondary: target.keysecondary.slice() } : {}),
+      };
+      const rollbackSnapshot = {
         id: `snap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         cardKey: getSnapshotCardKey(),
         createdAt: Date.now(),
@@ -107,11 +112,15 @@ function bindModalDialogEvents(modal) {
         deltas: {
           [bookName]: {
             existed: true,
-            modified: { [String(entryKey)]: JSON.parse(JSON.stringify(target)) },
+            modified: { [String(entryKey)]: snapshotEntry },
             createdUids: [],
           },
         },
-      }).catch(() => {});
+      };
+      // 快照写入彻底移出点击保存的同步/微任务链路，并延迟到界面刷新后再写，避免大条目 JSON 克隆与 IndexedDB 写入阻塞保存
+      setTimeout(() => {
+        void saveRollbackSnapshot(rollbackSnapshot).catch(() => {});
+      }, 80);
 
       target.comment = nextComment;
       target.key = nextKeys;
@@ -121,20 +130,20 @@ function bindModalDialogEvents(modal) {
       await saveWorldbookData(bookName, data, false);
       const freshArr = sortEntriesInHostOrder(data.entries);
       wbEntriesCache.set(bookName, freshArr);
-      if (expandedBooks.has(bookName)) renderWorldbookPicker(modal);
-      else {
-        syncWorldbookItemDom(modal, bookName, false);
-        updateWbBudgetBadge(modal);
-      }
+      // 手动保存只增量刷新这一条条目与本书徽标，绝不重建整个世界书列表（大世界书/多世界书时重建会卡死）
+      syncWorldbookItemDom(modal, bookName, true);
+      syncWorldbookEntryRowDom(modal, bookName, data.entries[entryKey]);
+      updateWbBudgetBadge(modal);
       const activePaneAfterSave = modal.querySelector('.tr-pane.active')?.getAttribute('data-pane') || '';
       if (activePaneAfterSave === 'settings') renderSnapshotList(modal);
       else _wbPostApplyDirty.snapshots = true;
       refreshChatHeaderBadges(modal);
       const _wbWriteMeta = typeof getLastWorldbookWriteMeta === 'function' ? getLastWorldbookWriteMeta(bookName) : { hostManaged: false, editorHandledByHost: false };
-      await refreshHostWorldbookUI([bookName], true, {
+      const _hostHandled = Boolean(_wbWriteMeta.hostManaged || _wbWriteMeta.editorHandledByHost);
+      await refreshHostWorldbookUI([bookName], false, {
         skipWorldInfoList: true,
-        skipEditorReload: Boolean(_wbWriteMeta.editorHandledByHost),
-        skipEventEmit: Boolean(_wbWriteMeta.hostManaged),
+        skipEditorReload: _hostHandled,
+        skipEventEmit: _hostHandled,
       }).catch(() => {});
       closeWbEditor();
       showToast(`✅ 已保存《${bookName}》[#${uid}]`);

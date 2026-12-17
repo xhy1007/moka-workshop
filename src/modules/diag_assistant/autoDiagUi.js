@@ -965,6 +965,12 @@ const MKW_AutoDiagUi = (function () {
           const hist = MKW_AutoDiag.getHistory();
           refreshDiagMemStat(hist);
           const busy = MKW_AutoDiag.getIsBusy();
+          const adCasualRun = Boolean(busy && typeof MKW_AutoDiag.getActiveRunIsCasual === 'function' && MKW_AutoDiag.getActiveRunIsCasual());
+          const adWaitingHint = busy
+            ? ((typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.getWaitingHint === 'function')
+              ? MKW_Personas.getWaitingHint('diag', adCasualRun)
+              : (adCasualRun ? '正在回复…' : '⏳ 正在诊断楼层并生成修复方案…'))
+            : '';
           const profile = typeof MKW_VariableBridge !== 'undefined' && MKW_VariableBridge.detectCardVariableProfile
             ? MKW_VariableBridge.detectCardVariableProfile()
             : { isVariableCard: false };
@@ -975,7 +981,7 @@ const MKW_AutoDiagUi = (function () {
           const _adPersonaOn = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.isEnabled === 'function' ? MKW_Personas.isEnabled() : false;
           const _adPersonaId = adWg?.persona?.id || 'tool';
           const _adLimCheck = Number(chatBox._adVisLimit) || 30;
-          let _adStreamSig = `${_adPersonaOn ? 1 : 0}|${_adPersonaId}|${busy ? 1 : 0}|${profile.isVariableCard ? 1 : 0}|${editingDiagMsgId || ''}|${_adLimCheck}|${hist.length}`;
+          let _adStreamSig = `${_adPersonaOn ? 1 : 0}|${_adPersonaId}|${busy ? 1 : 0}|${adCasualRun ? 1 : 0}|${adWaitingHint}|${profile.isVariableCard ? 1 : 0}|${editingDiagMsgId || ''}|${_adLimCheck}|${hist.length}`;
           for (let _ai = 0; _ai < hist.length; _ai++) {
             const _am = hist[_ai];
             if (!_am) continue;
@@ -989,7 +995,7 @@ const MKW_AutoDiagUi = (function () {
             const quickBtnFast = body.querySelector('#mkw_ad_run_now');
             if (sendBtnFast) { sendBtnFast.disabled = busy; sendBtnFast.style.display = busy ? 'none' : ''; }
             if (stopBtnFast) { stopBtnFast.disabled = !busy; stopBtnFast.style.display = busy ? '' : 'none'; }
-            if (quickBtnFast) { quickBtnFast.disabled = busy; quickBtnFast.textContent = busy ? '诊断中...' : '🩺 诊本楼'; }
+            if (quickBtnFast) { quickBtnFast.disabled = busy; quickBtnFast.textContent = busy ? (adCasualRun ? '🩺 诊本楼' : '诊断中...') : '🩺 诊本楼'; }
             renderDiagHandoffBanner();
             if (followLatest) chatBox.scrollTop = chatBox.scrollHeight;
             return;
@@ -1183,7 +1189,7 @@ const MKW_AutoDiagUi = (function () {
                     </div>
                   </div>
                 `;
-              }).join('');
+              }).join('') + (busy && adWaitingHint ? `<div id="mkw_ad_wait_hint" class="mkw-muted-xs" style="padding:6px 2px;font-weight:600;">${esc(adWaitingHint)}</div>` : '');
               })();
           chatBox.querySelector('#mkw_ad_load_more_btn')?.addEventListener('click', () => { chatBox._adVisLimit = (Number(chatBox._adVisLimit) || 30) + 30; chatBox._lastAdStreamSig = ''; scrollBottom = false; renderChatStream(); });
           chatBox.querySelectorAll('details.mkw-ad-details').forEach((det) => {
@@ -1226,7 +1232,7 @@ const MKW_AutoDiagUi = (function () {
           }
           if (quickBtn) {
             quickBtn.disabled = busy;
-            quickBtn.textContent = busy ? '诊断中...' : '🩺 诊本楼';
+            quickBtn.textContent = busy ? (adCasualRun ? '🩺 诊本楼' : '诊断中...') : '🩺 诊本楼';
           }
 
           clearScrollHandles();

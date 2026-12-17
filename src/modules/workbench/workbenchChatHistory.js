@@ -30,7 +30,11 @@ async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCo
     if (activeModKey === 'card_mod' && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.selectHistoryWindowWithWorkReserve === 'function') {
       activePool = MKW_Personas.selectHistoryWindowWithWorkReserve(allActivePool, keepMsgLimit, { isCasualTurn: wbUseCasualRoute });
     }
-    if (statusEl) statusEl.textContent = '正在思考中...';
+    if (statusEl) {
+      statusEl.textContent = (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.getWaitingHint === 'function')
+        ? MKW_Personas.getWaitingHint('chat', wbUseCasualRoute)
+        : (wbUseCasualRoute ? '正在回复…' : '正在整理角色卡与世界书…');
+    }
 
     // 先过滤掉其他同事的私聊消息，再计算历史文本预算与 4 图滑动窗口，避免被隐藏消息挤占窗口名额
     const visibleActivePool = activePool.filter((m, idx) => {
@@ -231,6 +235,16 @@ async function buildChatTurnMessages({ chatHandoffCommitBlock, turnAttachments, 
       } catch {}
     }
 
+    const prevUserForMood = [...(Array.isArray(activePool) ? activePool : [])].reverse().find((m) => m && m.role === 'user' && String(m.content || '').trim() && String(m.content || '').trim() !== String(userText || '').trim());
+    const recentMood = (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.detectCasualMood === 'function')
+      ? MKW_Personas.detectCasualMood(prevUserForMood?.content || '')
+      : '';
+    const rhythmSeed = (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.pickCasualRhythmSeed === 'function')
+      ? MKW_Personas.pickCasualRhythmSeed()
+      : '';
+    const repeatNote = (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildCasualRepeatGuardNote === 'function')
+      ? MKW_Personas.buildCasualRepeatGuardNote(validHistory || activePool)
+      : '';
     const wbCasualSys = (wbUseCasualRoute && typeof buildCasualSystemPrompt === 'function')
       ? buildCasualSystemPrompt({
           dept: 'chat',
@@ -239,6 +253,9 @@ async function buildChatTurnMessages({ chatHandoffCommitBlock, turnAttachments, 
             : '',
           summary: (chatSummary && modRoute.memMode !== 'disabled') ? chatSummary : '',
           pendingWorkNote: typeof buildCasualPendingWorkNote === 'function' ? buildCasualPendingWorkNote(lastWbAi) : '',
+          recentMood,
+          rhythmSeed,
+          repeatNote,
         })
       : '';
     const messages = [

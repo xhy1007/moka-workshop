@@ -29,12 +29,12 @@
       "sha256": "3d5c63ab9f4956f964d3067007fb468f1e6e5b60165fe783c745cd8d44d60f10"
     },
     "casualPresetPrompt": {
-      "length": 604,
-      "sha256": "e68762519b481cab29f08e2e7720026378d6a9aa0287e58af4607c01485e87c8"
+      "length": 473,
+      "sha256": "2153a1e04686e18b1ea29115834bf668b105a4802af0d0246ca5e65f20ee7144"
     },
     "casualChatPrompt": {
-      "length": 534,
-      "sha256": "4965a1c689016a47c667d43da6fe0980b13837ba163d9e32b02c6c37568a7306"
+      "length": 403,
+      "sha256": "9b82a331da31530808ad5e555889cb546b5e695f87ab88f1f03aaa894db3b9a5"
     },
     "jbBridgeCardText": {
       "length": 460,

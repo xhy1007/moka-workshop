@@ -493,12 +493,10 @@ async function renderSnapshotList(modal) {
   const clearBtn = modal.querySelector('#tr_snap_clear_all');
   if (!sel) return;
   try {
-    const allSnaps = await listRollbackSnapshots();
     const curKey = getSnapshotCardKey();
-    const cardSnaps = curKey
-      ? allSnaps.filter((s) => String(s?.cardKey || '') === curKey)
-      : [];
-    const snaps = cardSnaps.slice(0, 5);
+    // 只按当前角色卡的索引读取最近 5 条，绝不 getAll 整库快照（旧版会在运维页直接卡死/崩溃）
+    const snaps = curKey ? await listRollbackSnapshotsByCard(curKey, 5) : [];
+    const cardSnaps = snaps;
     if (sumEl) {
       sumEl.textContent = `↩️ 世界书操作回滚快照（当前卡 ${snaps.length}/5 条）`;
     }

@@ -21,12 +21,22 @@ async function finalizeChatTurnSuccess({
     if (typeof extractEscalateWorkDirective === 'function') {
       reply = extractEscalateWorkDirective(reply).cleanText;
     }
+    if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.stripInternalMetaInstructions === 'function') {
+      reply = MKW_Personas.stripInternalMetaInstructions(reply);
+    }
+    const totalOpsCheck = (parsedOps?.operations?.length || 0) + (parsedOps?.cardOperations?.length || 0) + (parsedOps?.globalOperations?.length || 0) + (parsedOps?.exportFiles?.length || 0);
+    const hasOwnWorkChat = totalOpsCheck > 0;
+    const explicitCrossChat = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.isExplicitCrossDeptRequest === 'function'
+      ? MKW_Personas.isExplicitCrossDeptRequest('chat', userText)
+      : false;
+    if (hasOwnWorkChat && !explicitCrossChat && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.parseHandoffDirective === 'function') {
+      reply = MKW_Personas.parseHandoffDirective(reply).cleanText;
+    }
     if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function') {
-      const localHandoff = MKW_Personas.buildLocalHandoffFallback('chat', userText, String(reply || ''));
+      const localHandoff = MKW_Personas.buildLocalHandoffFallback('chat', userText, String(reply || ''), { hasOwnWork: hasOwnWorkChat });
       if (localHandoff) reply = String(reply || '') + localHandoff;
     }
     const effectiveWbCasual = wbUseCasualRoute && !escalatedToWork;
-    const totalOpsCheck = (parsedOps?.operations?.length || 0) + (parsedOps?.cardOperations?.length || 0) + (parsedOps?.globalOperations?.length || 0) + (parsedOps?.exportFiles?.length || 0);
     const wbRoutedWork = escalatedToWork || Boolean(wbRouteDec?.casualActive && wbRouteDec.mode === 'work');
     const isPureChatWb = totalOpsCheck === 0 && !parsedOps && (effectiveWbCasual || (!looksLikeChatWork && !wbRoutedWork));
     const finalAssistantMsg = {
@@ -56,7 +66,7 @@ async function finalizeChatTurnSuccess({
           }
         }
         let replaceIdx = origHist.findIndex((m) => m && m._streamReqId === reqStreamId);
-        if (replaceIdx < 0 && origHist.length > 0 && origHist[origHist.length - 1]?.role === 'assistant' && origHist[origHist.length - 1]?.content === '正在接收回复...') {
+        if (replaceIdx < 0 && origHist.length > 0 && isWbWaitingPlaceholder(origHist[origHist.length - 1])) {
           replaceIdx = origHist.length - 1;
         }
         if (replaceIdx >= 0) {

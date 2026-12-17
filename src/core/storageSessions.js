@@ -3,8 +3,49 @@
 
 const LS_CHAT_PREFIX = 'st_moka_chat_last_v1::';
 
+// 后台静默预加载读取缓存：预加载只填缓存，正常打开时一次性消费，避免打开时再等 IndexedDB。
+const SESSION_READ_CACHE_TTL_MS = 30 * 60 * 1000;
+const SESSION_READ_CACHE_MAX = 24;
+const _sessionReadCache = new Map();
+const _sessionReadEpoch = new Map();
+const _sessionPrewarmInFlight = new Map();
+function _sessionCacheTake(key) {
+  const ent = _sessionReadCache.get(key);
+  if (!ent) return null;
+  _sessionReadCache.delete(key);
+  if (Date.now() - ent.ts > SESSION_READ_CACHE_TTL_MS) return null;
+  return ent.value;
+}
+function _sessionCachePut(key, value, epoch) {
+  if ((_sessionReadEpoch.get(key) || 0) !== epoch) return;
+  _sessionReadCache.set(key, { ts: Date.now(), value });
+  while (_sessionReadCache.size > SESSION_READ_CACHE_MAX) {
+    const firstKey = _sessionReadCache.keys().next().value;
+    if (firstKey === undefined) break;
+    _sessionReadCache.delete(firstKey);
+  }
+}
+function _sessionCacheInvalidate(key) {
+  _sessionReadEpoch.set(key, (_sessionReadEpoch.get(key) || 0) + 1);
+  _sessionReadCache.delete(key);
+}
+async function _sessionPrewarm(key, loader) {
+  if (_sessionReadCache.has(key) || _sessionPrewarmInFlight.has(key)) return;
+  const epoch = _sessionReadEpoch.get(key) || 0;
+  const p = (async () => {
+    try {
+      const value = await loader();
+      _sessionCachePut(key, value, epoch);
+    } catch {}
+  })();
+  _sessionPrewarmInFlight.set(key, p);
+  try { await p; } finally {
+    if (_sessionPrewarmInFlight.get(key) === p) _sessionPrewarmInFlight.delete(key);
+  }
+}
 
-async function loadCardChatSession(cardKey) {
+
+async function _loadCardChatSessionFromStorage(cardKey) {
   const cleanKey = String(cardKey || '__global_unassigned__');
   const key = `chat_session::${cleanKey}`;
   try {
@@ -57,8 +98,22 @@ async function loadCardChatSession(cardKey) {
   return { history: [], summary: '' };
 }
 
+async function loadCardChatSession(cardKey) {
+  const cleanKey = String(cardKey || '__global_unassigned__');
+  const cacheKey = `card::${cleanKey}`;
+  const hit = _sessionCacheTake(cacheKey);
+  if (hit) return hit;
+  return await _loadCardChatSessionFromStorage(cleanKey);
+}
+
+async function prewarmCardChatSession(cardKey) {
+  const cleanKey = String(cardKey || '__global_unassigned__');
+  await _sessionPrewarm(`card::${cleanKey}`, () => _loadCardChatSessionFromStorage(cleanKey));
+}
+
 async function saveCardChatSession(cardKey, history = [], summary = '') {
   const cleanKey = String(cardKey || '__global_unassigned__');
+  _sessionCacheInvalidate(`card::${cleanKey}`);
   const key = `chat_session::${cleanKey}`;
   const rawHistory = Array.isArray(history) ? history : [];
   const leanHistory = rawHistory.slice(-60).map(_mapCardChatMessageLean);
@@ -100,7 +155,7 @@ async function saveCardChatSession(cardKey, history = [], summary = '') {
 // ==================== 自动诊断对话框按角色卡/聊天双通道持久化 (IndexedDB + localStorage 兜底，含时间戳) ====================
 const LS_DIAG_CHAT_PREFIX = 'st_moka_diag_last_v1::';
 
-async function loadDiagChatSession(diagKey) {
+async function _loadDiagChatSessionFromStorage(diagKey) {
   const cleanKey = String(diagKey || '__global_diag__');
   const key = `diag_session::${cleanKey}`;
   try {
@@ -129,8 +184,22 @@ async function loadDiagChatSession(diagKey) {
   return { history: [], summary: '', archivedHistory: [] };
 }
 
+async function loadDiagChatSession(diagKey) {
+  const cleanKey = String(diagKey || '__global_diag__');
+  const cacheKey = `diag::${cleanKey}`;
+  const hit = _sessionCacheTake(cacheKey);
+  if (hit) return hit;
+  return await _loadDiagChatSessionFromStorage(cleanKey);
+}
+
+async function prewarmDiagChatSession(diagKey) {
+  const cleanKey = String(diagKey || '__global_diag__');
+  await _sessionPrewarm(`diag::${cleanKey}`, () => _loadDiagChatSessionFromStorage(cleanKey));
+}
+
 async function saveDiagChatSession(diagKey, history = [], summary = '') {
   const cleanKey = String(diagKey || '__global_diag__');
+  _sessionCacheInvalidate(`diag::${cleanKey}`);
   const key = `diag_session::${cleanKey}`;
   const rawHistory = Array.isArray(history) ? history : [];
   const leanHistory = rawHistory.slice(-60).map(_mapDiagChatMessageLean);
@@ -215,7 +284,7 @@ async function loadPresetFilePayload(fileKey) {
 }
 
 // ==================== 统一命名空间隔离记忆引擎 (diag / card_mod / preset_chat 等) ====================
-async function loadScopedChatSession(namespace, scopeKey) {
+async function _loadScopedChatSessionFromStorage(namespace, scopeKey) {
   const ns = String(namespace || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
   const cleanKey = String(scopeKey || '__global__');
   const key = `scoped_session::${ns}::${cleanKey}`;
@@ -246,9 +315,25 @@ async function loadScopedChatSession(namespace, scopeKey) {
   return { history: [], summary: '', archivedHistory: [] };
 }
 
+async function loadScopedChatSession(namespace, scopeKey) {
+  const ns = String(namespace || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cleanKey = String(scopeKey || '__global__');
+  const cacheKey = `scoped::${ns}::${cleanKey}`;
+  const hit = _sessionCacheTake(cacheKey);
+  if (hit) return hit;
+  return await _loadScopedChatSessionFromStorage(namespace, scopeKey);
+}
+
+async function prewarmScopedChatSession(namespace, scopeKey) {
+  const ns = String(namespace || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cleanKey = String(scopeKey || '__global__');
+  await _sessionPrewarm(`scoped::${ns}::${cleanKey}`, () => _loadScopedChatSessionFromStorage(namespace, scopeKey));
+}
+
 async function saveScopedChatSession(namespace, scopeKey, history = [], summary = '') {
   const ns = String(namespace || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
   const cleanKey = String(scopeKey || '__global__');
+  _sessionCacheInvalidate(`scoped::${ns}::${cleanKey}`);
   const key = `scoped_session::${ns}::${cleanKey}`;
   const lsKey = `st_moka_scoped_${ns}_v1::${cleanKey}`;
   // 自动防膨胀：最多保留 120 条，超出时优先裁掉最老的已归档原文（精华已保存在 summary 备忘录中）

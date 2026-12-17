@@ -14,6 +14,8 @@ function openModal() {
   syncViewportBox();
   if (typeof cancelIdleUnloadLocalKb === 'function') cancelIdleUnloadLocalKb();
   bd.classList.add('open');
+  try { if (typeof MKW_WorkbenchPrewarm !== 'undefined') MKW_WorkbenchPrewarm.cancel?.(); } catch {}
+  try { if (typeof MKW_AutoDiag !== 'undefined' && typeof MKW_AutoDiag.warmupAutoDiagNow === 'function') MKW_AutoDiag.warmupAutoDiagNow(); } catch {}
   maybeNotifyOrRecheckUpdateOnOpen();
   const _tOpen = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
@@ -256,6 +258,7 @@ function closeModal() {
   const topDoc = getTopWin().document;
   const bd = topDoc.getElementById(BACKDROP_ID);
   if (bd) bd.classList.remove('open');
+  try { if (typeof MKW_WorkbenchPrewarm !== 'undefined') MKW_WorkbenchPrewarm.schedule?.(); } catch {}
   if (typeof scheduleIdleUnloadLocalKb === 'function') scheduleIdleUnloadLocalKb();
   try {
     if (typeof albRevokeFull === 'function') albRevokeFull();

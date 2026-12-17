@@ -475,9 +475,10 @@ const MKW_VariableBridge = (function () {
     const hsArr = Array.isArray(ext.tavern_helper?.scripts) ? ext.tavern_helper.scripts : (Array.isArray(ext.tavern_helper) ? ext.tavern_helper : []);
     const rxArr = Array.isArray(ext.regex_scripts) ? ext.regex_scripts : [];
     const descStr = String(charObj?.data?.description ?? charObj?.description ?? '');
-    const cacheKey = charObj ? `${charKey}::${chatIdKey}::${hsArr.length}::${rxArr.length}::${descStr.length}:${_mkwFastStrHash(descStr)}` : '';
+    const descSig = descStr.length > 20000 ? String(descStr.length) : _mkwFastStrHash(descStr);
+    const cacheKey = charObj ? `${charKey}::${chatIdKey}::${hsArr.length}::${rxArr.length}::${descStr.length}:${descSig}` : '';
     const nowMs = Date.now();
-    if (cacheKey && _cardVarProfileCache.key === cacheKey && _cardVarProfileCache.profile && (nowMs - _cardVarProfileCache.ts) < 12000) {
+    if (cacheKey && _cardVarProfileCache.key === cacheKey && _cardVarProfileCache.profile && (nowMs - _cardVarProfileCache.ts) < 300000) {
       return _cardVarProfileCache.profile;
     }
 

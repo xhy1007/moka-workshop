@@ -59,6 +59,7 @@ const MKW_AutoDiag = (function () {
   let isCompressingDiagMem = false;
   let loadedKey = '';
   let isBusy = false;
+  let activeRunIsCasual = false;
   let diagReqToken = 0;
   let selfFixUntil = 0;
   let selfFixKey = '';
@@ -115,6 +116,15 @@ const MKW_AutoDiag = (function () {
   let pendingTimers = [];
   let prePopupDelayMs = 1000;
   let graceCancelMs = 2000;
+  // v2.3.1 切卡后静默预热：不阻塞切卡，45 秒后或在玩家打开工坊时再按需准备
+  const AUTO_WARMUP_DELAY_MS = 45000;
+  let lastContextSwitchAt = 0;
+  let contextBaselineKey = '';
+  let contextBaselineLen = 0;
+  let warmupTimer = null;
+  let warmupPromise = null;
+  let warmupKey = '';
+  let warmupReadyKey = '';
 
   function clearPendingTimers() {
     while (pendingTimers.length > 0) {
@@ -290,6 +300,7 @@ const MKW_AutoDiag = (function () {
     }
     saveSettings();
     syncMvuButtonsTakeover();
+    try { if (typeof bindAutoListener === 'function') bindAutoListener(); } catch {}
   }
 
   function getDiagSessionKey() {
@@ -609,6 +620,9 @@ const MKW_AutoDiag = (function () {
 
   function getIsBusy() {
     return isBusy;
+  }
+  function getActiveRunIsCasual() {
+    return activeRunIsCasual;
   }
 
   function setOnUpdate(fn) {
@@ -1521,7 +1535,7 @@ const MKW_AutoDiag = (function () {
     const hadInFlight = Boolean(currentAbortCtrl || isBusy);
     if (hadInFlight) {
       diagReqToken += 1;
-      isBusy = false;
+      isBusy = false; activeRunIsCasual = false;
     }
     if (currentAbortCtrl) {
       userAbortedFlag = true;
@@ -1649,6 +1663,7 @@ const MKW_AutoDiag = (function () {
       }
 
       const isCasualMode = diagHandoffCommitBlock ? false : isCasualDiagPrompt(userPrompt, isAuto);
+      activeRunIsCasual = Boolean(isCasualMode);
 
       if (floor < 0 && !isCasualMode) {
         history.push({
@@ -1670,7 +1685,7 @@ const MKW_AutoDiag = (function () {
 
       const { systemPrompt, promptText } = isCasualMode
         ? {
-            systemPrompt: '当前是玩家在「质检」对话框里与你的日常闲聊（并非下达诊断、查错或改数任务）。请完全以当前值班同事的现代白话像微信聊天一样自然接话：字数跟老板的话走，短句就回 1~2 句（约 15~60 字，默认 1 段，聊兴起最多拆 2 个短段、段间空一行），不要硬凑三段长文，不要每轮报备自己在干嘛或反复播报排班/宵夜，也不用每轮末尾固定反问或催睡觉；严禁主动检查或汇报任何楼层正文、状态栏或变量数据，也不要输出 JSON。',
+            systemPrompt: '当前是玩家在「质检」对话框里与你的日常闲聊（并非下达诊断、查错或改数任务）。遵守【全员活人感规则 v2】和你的风格卡：先接对方话里最具体的点，再给看法 / 细节 / 问题三选一；字数跟老板的话走，短句就短回，别为了凑段数硬写；不要每轮报备自己在干嘛或播报排班/宵夜，不用每轮末尾固定反问或催睡觉；严禁主动检查或汇报任何楼层正文、状态栏或变量数据，也不要输出 JSON、代码块或工程模板。',
             promptText: userPrompt,
           }
         : await collectDiagContext(floor, userPrompt, [], isAuto);
@@ -1769,7 +1784,24 @@ const MKW_AutoDiag = (function () {
       const diagCasualWorkNote = (isCasualMode && typeof buildCasualPendingWorkNote === 'function')
         ? buildCasualPendingWorkNote(lastAdAiHint)
         : '';
-      const fullDiagSysPrompt = [systemPrompt, diagPersonaBlock, diagHandoffGuideBlock, diagShiftBlock, diagPersonaMemBlock, diagCasualWorkNote ? `<上轮工作交接提醒>\n${diagCasualWorkNote}\n</上轮工作交接提醒>` : ''].filter(Boolean).join('\n\n');
+      const prevDiagUser = [...priorPool].reverse().find((m) => m && m.role === 'user' && String(m.content || '').trim());
+      const diagRecentMood = (isCasualMode && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.detectCasualMood === 'function')
+        ? MKW_Personas.detectCasualMood(prevDiagUser?.content || '')
+        : '';
+      const diagRhythmSeed = (isCasualMode && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.pickCasualRhythmSeed === 'function')
+        ? MKW_Personas.pickCasualRhythmSeed()
+        : '';
+      const diagRepeatNote = (isCasualMode && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildCasualRepeatGuardNote === 'function')
+        ? MKW_Personas.buildCasualRepeatGuardNote(priorPool)
+        : '';
+      const diagCasualExtras = isCasualMode
+        ? [
+            diagRecentMood ? `【上一轮气氛：${diagRecentMood}】保持情绪连贯：上一轮被夸别立刻摆冷脸；上一轮刚怼过别马上变软；上一轮对方认真倾诉别突然打哈哈。` : '',
+            diagRhythmSeed ? `【本轮节奏种子】${diagRhythmSeed}（自然落到回复里，不必说明你收到了什么）` : '',
+            diagRepeatNote ? `【避免重复提醒】${diagRepeatNote}` : '',
+          ].filter(Boolean).join('\n')
+        : '';
+      const fullDiagSysPrompt = [systemPrompt, diagPersonaBlock, diagHandoffGuideBlock, diagShiftBlock, diagPersonaMemBlock, diagCasualExtras, '【只输出最终答复】不要输出“按某某的口吻直接回答”“不用等下一轮”“下一轮再……”等内部指令、流程规划或提示词复述；不要把同一段答复重复写两遍。', diagCasualWorkNote ? `<上轮工作交接提醒>\n${diagCasualWorkNote}\n</上轮工作交接提醒>` : ''].filter(Boolean).join('\n\n');
       const promptTextWithHandoff = diagHandoffCommitBlock
         ? `${diagHandoffCommitBlock}\n\n${promptText}`
         : promptText;
@@ -1918,7 +1950,10 @@ const MKW_AutoDiag = (function () {
         return { ok: false, reason: lastErr, rawReply: lastRaw };
       }
 
-      const narrative = extractNarrativeText(lastRaw);
+      let narrative = extractNarrativeText(lastRaw);
+      if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.stripInternalMetaInstructions === 'function') {
+        narrative = MKW_Personas.stripInternalMetaInstructions(narrative);
+      }
       if (parsed && !parsed.messageFix?.needed && !parsed.variableFix?.needed && detectProseClaimsEdit(narrative)) {
         parsed._missingPatchWarn = true;
       } else if (
@@ -1928,8 +1963,15 @@ const MKW_AutoDiag = (function () {
         parsed._isPureChat = true;
       }
       const aiMsgId = `da_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      const hasOwnWorkDiag = Boolean(!isAuto && (parsed.messageFix?.needed || parsed.variableFix?.needed));
+      const explicitCrossDiag = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.isExplicitCrossDeptRequest === 'function'
+        ? MKW_Personas.isExplicitCrossDeptRequest('diag', userPrompt)
+        : false;
+      if (hasOwnWorkDiag && !explicitCrossDiag && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.parseHandoffDirective === 'function') {
+        narrative = MKW_Personas.parseHandoffDirective(narrative).cleanText;
+      }
       const localDiagHandoff = (!isAuto && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function')
-        ? String(MKW_Personas.buildLocalHandoffFallback('diag', userPrompt, `${narrative || ''}\n${lastRaw || ''}`) || '')
+        ? String(MKW_Personas.buildLocalHandoffFallback('diag', userPrompt, `${narrative || ''}\n${lastRaw || ''}`, { hasOwnWork: hasOwnWorkDiag }) || '')
         : '';
       const diagReplyText = narrative || parsed.summary || '诊断完成';
       const aiMsgObj = {
@@ -2098,7 +2140,7 @@ const MKW_AutoDiag = (function () {
         : (reqToken === diagReqToken && getDiagSessionKey() === originDiagKey);
       if (isCurrentFlight) {
         currentAbortCtrl = null;
-        isBusy = false;
+        isBusy = false; activeRunIsCasual = false;
         activeAutoFloor = -1;
         activeAutoPhase = 'idle';
         onUpdateCb?.();
@@ -2235,7 +2277,97 @@ const MKW_AutoDiag = (function () {
     try { if (typeof MKW_DiagAssistant !== 'undefined') MKW_DiagAssistant.dispose?.(); } catch {}
   }
 
+  function isAutoDiagEnabled() {
+    return Boolean(settings && settings.masterEnabled && settings.autoTrigger);
+  }
+  function isWorkshopModalOpenForAuto() {
+    try {
+      const doc = getTopWin().document;
+      const md = doc.getElementById(MODAL_ID);
+      const bd = doc.getElementById(BACKDROP_ID);
+      return Boolean(md && bd && bd.classList.contains('open'));
+    } catch { return false; }
+  }
+  function captureAutoContextBaseline() {
+    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    const lastIdx = chat.length - 1;
+    contextBaselineLen = chat.length;
+    contextBaselineKey = lastIdx >= 0
+      ? getFloorDedupeKey(ctx, lastIdx)
+      : `${String(ctx?.chatId || 'default_chat')}::empty`;
+    lastContextSwitchAt = Date.now();
+  }
+  function clearAutoWarmupTimer() {
+    if (warmupTimer) { clearTimeout(warmupTimer); warmupTimer = null; }
+  }
+  async function runAutoWarmup(force = false) {
+    if (!isAutoDiagEnabled() || isDisposed) return false;
+    const key = getDiagSessionKey();
+    if (!force && warmupReadyKey === key) return true;
+    if (warmupPromise && warmupKey === key) return warmupPromise;
+    clearAutoWarmupTimer();
+    warmupKey = key;
+    const p = (async () => {
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isAutoDiagEnabled() || isDisposed || getDiagSessionKey() !== key) return false;
+        const profile = typeof MKW_VariableBridge !== 'undefined' && typeof MKW_VariableBridge.detectCardVariableProfile === 'function'
+          ? MKW_VariableBridge.detectCardVariableProfile()
+          : { isVariableCard: false, kind: 'text_card' };
+        const skipText = Boolean(profile && !profile.isVariableCard && settings.skipAutoOnTextCard);
+        if (!skipText) {
+          await ensureSessionLoaded(false);
+          if (getDiagSessionKey() !== key || !isAutoDiagEnabled() || isDisposed) return false;
+        }
+        warmupReadyKey = key;
+        return true;
+      } catch { return false; } finally {
+        if (warmupKey === key) warmupPromise = null;
+      }
+    })();
+    warmupPromise = p;
+    return p;
+  }
+  function scheduleAutoWarmup() {
+    clearAutoWarmupTimer();
+    if (!isAutoDiagEnabled() || isDisposed) return;
+    const key = getDiagSessionKey();
+    if (warmupReadyKey === key) return;
+    warmupTimer = setTimeout(() => {
+      warmupTimer = null;
+      if (!isAutoDiagEnabled() || isDisposed) return;
+      if (getDiagSessionKey() !== key) return;
+      void runAutoWarmup();
+    }, AUTO_WARMUP_DELAY_MS);
+  }
+  function warmupAutoDiagNow() {
+    if (!isAutoDiagEnabled() || isDisposed) return;
+    const key = getDiagSessionKey();
+    if (warmupReadyKey === key) return;
+    clearAutoWarmupTimer();
+    void runAutoWarmup();
+  }
+  function unbindAutoListener() {
+    listenerBound = false;
+    clearAutoWarmupTimer();
+    autoRunToken += 1;
+    clearPendingTimers();
+    warmupKey = '';
+    warmupPromise = null;
+    if (activeAutoPhase === 'pre_popup' || activeAutoPhase === 'grace') {
+      activeAutoPhase = 'idle';
+      activeAutoFloor = -1;
+      activeAutoSig = '';
+      if (typeof MKW_AutoDiagPill !== 'undefined') { try { MKW_AutoDiagPill.hide(); } catch {} }
+    }
+    while (listenerCleanups.length > 0) {
+      const fn = listenerCleanups.pop();
+      try { fn(); } catch {}
+    }
+  }
   function bindAutoListener() {
+    if (!isAutoDiagEnabled()) { unbindAutoListener(); return true; }
     if (listenerBound && !isDisposed) return true;
     isDisposed = false;
     const initCtx = typeof getSTContext === 'function' ? getSTContext() : null;
@@ -2245,6 +2377,8 @@ const MKW_AutoDiag = (function () {
     const eon = (typeof eventOn === 'function' ? eventOn : null) || topWin?.eventOn;
     if (!es?.on && typeof eon !== 'function') return false;
     listenerBound = true;
+    warmupReadyKey = '';
+    captureAutoContextBaseline();
     syncMvuButtonsTakeover();
 
     const triggerAutoForLatest = async (sourceEvent = 'message_received', eventFloorId = null) => {
@@ -2273,6 +2407,16 @@ const MKW_AutoDiag = (function () {
         }
       } else if (dedupeKey === lastAutoFloorSig) {
         return;
+      }
+      // 只响应切卡后真正新增的 AI 回复；MVU/酒馆助手重放旧消息事件一律忽略
+      if (sourceEvent === 'message_received') {
+        if (!contextBaselineKey) captureAutoContextBaseline();
+        if (!dedupeKey || dedupeKey === contextBaselineKey) return;
+        if (contextBaselineLen > 0 && Array.isArray(curCtx?.chat) && curCtx.chat.length < contextBaselineLen) return;
+      }
+      // AI 返回前若预热尚未完成，先等预热把画像/会话准备好，避免返回瞬间做全卡重活
+      if (warmupReadyKey !== getDiagSessionKey()) {
+        try { await runAutoWarmup(); } catch {}
       }
 
       const profile = typeof MKW_VariableBridge !== 'undefined' && MKW_VariableBridge.detectCardVariableProfile
@@ -2340,11 +2484,8 @@ const MKW_AutoDiag = (function () {
     let lastCtxSwitchAt = 0;
     let ctxSwitchTimer = null;
     const runContextSwitch = async () => {
-      if (isDisposed) return;
-      const nextKey = getDiagSessionKey();
-      syncMvuButtonsTakeover();
-      if (loadedKey && nextKey === loadedKey) return;
-      // v1.9.25 切卡时仅取消尚未发出的倒计时 pendingTimers，绝不 abort 正在运行中的 AI 请求，也不递增 diagReqToken
+      if (isDisposed || !isAutoDiagEnabled()) return;
+      // 切卡只做轻量状态重置；绝不在这里加载会话/扫描卡内脚本/读变量/渲染隐藏面板
       if (pendingTimers.length > 0) {
         autoRunToken += 1;
         clearPendingTimers();
@@ -2357,21 +2498,28 @@ const MKW_AutoDiag = (function () {
       }
       if (currentAbortCtrl || isBusy) {
         currentAbortCtrl = null;
-        isBusy = false;
+        isBusy = false; activeRunIsCasual = false;
       }
       loadedKey = '';
+      history = [];
+      diagSummary = '';
+      if (typeof ensureSessionSeq === 'number') ensureSessionSeq += 1;
+      ensureSessionPromise = null;
+      ensureSessionPromiseKey = '';
       lastAutoFloorSig = '';
-      await ensureSessionLoaded(true);
-      const latestAfter = getDiagSessionKey();
-      if (!isDisposed && latestAfter && latestAfter !== loadedKey) {
-        await ensureSessionLoaded(true);
+      warmupReadyKey = '';
+      warmupKey = '';
+      captureAutoContextBaseline();
+      if (isWorkshopModalOpenForAuto()) {
+        warmupAutoDiagNow();
+        try { onUpdateCb?.({ chatChanged: true }); } catch {}
+      } else {
+        scheduleAutoWarmup();
       }
-      if (!isDisposed) onUpdateCb?.({ chatChanged: true });
     };
     const onContextSwitched = () => {
-      if (isDisposed) return;
+      if (isDisposed || !isAutoDiagEnabled()) return;
       const now = Date.now();
-      const nextKey = getDiagSessionKey();
       if (ctxSwitchTimer) {
         clearTimeout(ctxSwitchTimer);
         ctxSwitchTimer = null;
@@ -2379,7 +2527,7 @@ const MKW_AutoDiag = (function () {
       if (now - lastCtxSwitchAt >= 180) {
         lastCtxSwitchAt = now;
         void runContextSwitch();
-      } else if (!loadedKey || nextKey !== loadedKey) {
+      } else {
         ctxSwitchTimer = setTimeout(() => {
           ctxSwitchTimer = null;
           lastCtxSwitchAt = Date.now();
@@ -2399,6 +2547,10 @@ const MKW_AutoDiag = (function () {
     let boundRenderedEs = false;
     let boundReceivedEs = false;
     let boundChatEs = false;
+    let boundGenEs = false;
+    const onGenerationStarted = () => {
+      if (isAutoDiagEnabled() && !isDisposed) warmupAutoDiagNow();
+    };
 
     const addEs = (evName, fn) => {
       if (!es?.on || !evName) return false;
@@ -2430,6 +2582,7 @@ const MKW_AutoDiag = (function () {
         if (et.MESSAGE_RECEIVED) boundReceivedEs = addEs(et.MESSAGE_RECEIVED, onReceived);
         if (et.CHAT_CHANGED) boundChatEs = addEs(et.CHAT_CHANGED, onContextSwitched);
         if (et.CHARACTER_SELECTED) addEs(et.CHARACTER_SELECTED, onContextSwitched);
+        if (et.GENERATION_STARTED) boundGenEs = addEs(et.GENERATION_STARTED, onGenerationStarted);
       }
     } catch {}
     try {
@@ -2437,6 +2590,7 @@ const MKW_AutoDiag = (function () {
         if (!boundRenderedEs) addEon('character_message_rendered', onRendered);
         if (!boundReceivedEs) addEon('message_received', onReceived);
         if (!boundChatEs) addEon('chat_changed', onContextSwitched);
+        if (!boundGenEs) addEon('generation_started', onGenerationStarted);
       }
     } catch {}
     try {
@@ -2449,6 +2603,10 @@ const MKW_AutoDiag = (function () {
           } catch {}
         });
       }
+    } catch {}
+    try {
+      if (isWorkshopModalOpenForAuto()) warmupAutoDiagNow();
+      else scheduleAutoWarmup();
     } catch {}
     return true;
   }
@@ -2481,6 +2639,7 @@ const MKW_AutoDiag = (function () {
     getCardPinNote,
     setCardPinNote,
     getIsBusy,
+    getActiveRunIsCasual,
     setOnUpdate,
     runDiagnosis,
     rerunDiagnosis,
@@ -2497,6 +2656,8 @@ const MKW_AutoDiag = (function () {
     safeRefreshFloor: refreshHostFloorUi,
     mergeRemoteDiagSummary,
     bindAutoListener,
+    unbindAutoListener,
+    warmupAutoDiagNow,
     dispose
   };
 })();

@@ -1263,7 +1263,9 @@ async function saveWorldbookData(bookName, dataObj, isCreateNew = false) {
       if (isCreateNew && typeof mod.createNewWorldInfo === 'function') {
         await mod.createNewWorldInfo(name, { interactive: false });
       }
-      await mod.saveWorldInfo(name, payload, true);
+      // 交给宿主默认的 debounced 写盘：与酒馆本体编辑条目一致，点击保存立即返回、不在手势回调里
+      // 同步 JSON 序列化 + 等待 /api/worldinfo/edit + 等待 WORLDINFO_UPDATED 事件链，避免大世界书保存卡死/崩溃。
+      await mod.saveWorldInfo(name, payload, false);
       // 仅新建世界书需要刷新列表；已有书目改写不触发 /api/settings/get 全量设置拉取
       if (isCreateNew && typeof mod.updateWorldInfoList === 'function') {
         try { await mod.updateWorldInfoList(); } catch (err) { storageWarning('saveWorldbookData', err); }
@@ -1979,20 +1981,9 @@ async function refreshHostWorldbookUI(affectedBookNames = [], forceReloadOpenEdi
     }
   } catch {}
 
-  // 1.5) 提示词模板（ST-Prompt-Template / EjsTemplate）世界书缓存改为空闲/延迟刷新，不阻塞应用流程
-  try {
-    const ejs = topWin?.EjsTemplate;
-    if (ejs && typeof ejs.refreshWorldInfo === 'function') {
-      const runRefresh = () => {
-        try { Promise.resolve(ejs.refreshWorldInfo()).catch(() => {}); } catch {}
-      };
-      if (typeof topWin.requestIdleCallback === 'function') {
-        try { topWin.requestIdleCallback(runRefresh, { timeout: 1500 }); } catch { setTimeout(runRefresh, 60); }
-      } else {
-        setTimeout(runRefresh, 60);
-      }
-    }
-  } catch {}
+  // 1.5) 不再主动调用 EjsTemplate.refreshWorldInfo()：它会全量预加载世界书并重新渲染聊天中的每一条消息，
+  // 长聊天/复杂模板下直接卡死。提示词模板本身已监听 WORLDINFO_UPDATED 并通过 ev(name) 只刷新被修改书籍的预加载缓存；
+  // 本函数会在下方按需发出 WORLDINFO_UPDATED，因此不再需要（也不能）做全局刷新。
 
   // 2) 触发酒馆事件总线通知（宿主助手 API 已自行持久化并广播时不再重复手动广播）
   if (!skipEventEmit) {

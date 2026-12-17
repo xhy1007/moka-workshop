@@ -430,7 +430,7 @@ function openSnapDB() {
     req.onupgradeneeded = () => {
       const db = req.result;
       if (typeof ensureLocalDBStores === 'function') {
-        ensureLocalDBStores(db);
+        ensureLocalDBStores(db, req.transaction);
       } else {
         if (!db.objectStoreNames.contains('snapshots')) {
           db.createObjectStore('snapshots', { keyPath: 'id' });

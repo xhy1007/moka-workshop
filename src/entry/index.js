@@ -286,6 +286,7 @@ function disposeWorkshop() {
   try { if (typeof MKW_DraftStore !== 'undefined') MKW_DraftStore.flush?.(); } catch {}
   try { if (typeof closeSharedLocalDB === 'function') closeSharedLocalDB(); } catch {}
   try { if (typeof closeSharedAlbumDB === 'function') closeSharedAlbumDB(); } catch {}
+  try { if (typeof MKW_WorkbenchPrewarm !== 'undefined') MKW_WorkbenchPrewarm.dispose?.(); } catch {}
   try { if (typeof MKW_AutoDiag !== 'undefined') { MKW_AutoDiag.dispose?.(); MKW_AutoDiag.cancelOrAbort?.({ silent: true }); MKW_AutoDiag.restoreMvuButtons?.(); } } catch {}
   try { if (typeof MKW_AutoDiagPill !== 'undefined') MKW_AutoDiagPill.destroy?.(); } catch {}
   try {
@@ -584,6 +585,7 @@ function finishBoot() {
   try { if (typeof loadConfigFromIDB === 'function') loadConfigFromIDB().catch(() => {}); } catch {}
   try { if (typeof registerDiagAssistantPlugin === 'function') registerDiagAssistantPlugin(); } catch (e) { console.warn(e); }
   try { if (typeof MKW_AutoDiag !== 'undefined') MKW_AutoDiag.bindAutoListener?.(); } catch (e) { console.warn(e); }
+  try { if (typeof MKW_WorkbenchPrewarm !== 'undefined') MKW_WorkbenchPrewarm.init?.(); } catch (e) { console.warn(e); }
   try {
     if (typeof syncAllCloudStateFromHost === 'function') {
       const res = syncAllCloudStateFromHost();

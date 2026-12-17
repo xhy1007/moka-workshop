@@ -202,21 +202,49 @@ async function albumListAllPhotos(force = false) {
   const mySeq = ++_albumPhotosSeq;
   const p = (async () => {
     const db = await openAlbumDB();
-    const tx = db.transaction('photos', 'readonly');
-    const all = (await idbReq(tx.objectStore('photos').getAll())) || [];
+    const topWin = getTopWin();
+    const IDBKeyRangeRef = topWin?.IDBKeyRange || (typeof IDBKeyRange !== 'undefined' ? IDBKeyRange : null);
+    // 轻量元数据读取：用游标逐条剥离 legacy thumbBlob，避免 getAll() 把大量旧 Blob 一次读入内存。
+    // 每 200 条让出一次主线程，几千/上万张图时首屏与滚动不会被长事务卡死。
     const legacyThumbIds = [];
     const list = [];
-    for (let i = 0; i < all.length; i++) {
-      const p = all[i];
-      if (!p || !p.id) continue;
-      const hasLegacyBlob = Boolean(p.thumbBlob);
-      if (hasLegacyBlob) legacyThumbIds.push(p.id);
-      list.push({
-        ...p,
-        ratingId: p.ratingId === 'nsfw' ? 'nsfw' : 'sfw',
-        thumbBlob: null,
-        hasSplitThumb: Boolean(p.hasSplitThumb || hasLegacyBlob),
+    const CHUNK = IDBKeyRangeRef ? 200 : Number.MAX_SAFE_INTEGER;
+    let lastKey = null;
+    let done = false;
+    while (!done) {
+      const tx = db.transaction('photos', 'readonly');
+      const store = tx.objectStore('photos');
+      const range = lastKey !== null && IDBKeyRangeRef
+        ? IDBKeyRangeRef.lowerBound(lastKey, true)
+        : null;
+      await new Promise((resolve, reject) => {
+        const req = range ? store.openCursor(range) : store.openCursor();
+        let processed = 0;
+        req.onsuccess = () => {
+          const cur = req.result;
+          if (!cur || processed >= CHUNK) {
+            if (!cur) done = true;
+            resolve();
+            return;
+          }
+          const p = cur.value;
+          if (p && p.id) {
+            const hasLegacyBlob = Boolean(p.thumbBlob);
+            if (hasLegacyBlob) legacyThumbIds.push(p.id);
+            list.push({
+              ...p,
+              ratingId: p.ratingId === 'nsfw' ? 'nsfw' : 'sfw',
+              thumbBlob: null,
+              hasSplitThumb: Boolean(p.hasSplitThumb || hasLegacyBlob),
+            });
+          }
+          lastKey = cur.key;
+          processed += 1;
+          cur.continue();
+        };
+        req.onerror = () => reject(req.error || new Error('读取图库照片失败'));
       });
+      if (!done) await new Promise((resolve) => setTimeout(resolve, 0));
     }
     if (legacyThumbIds.length > 0) {
       scheduleLegacyThumbMigration(legacyThumbIds);
@@ -233,6 +261,83 @@ async function albumListAllPhotos(force = false) {
   } finally {
     if (_albumPhotosInFlight === p) _albumPhotosInFlight = null;
   }
+}
+
+/**
+ * 图库封面列表的轻量摘要：不读取整张表，只用 by_albumId 索引 count + 单条封面记录。
+ * 首次点开图库时先据此秒开书架，照片元数据在后台分片加载后再补全封面与标签。
+ */
+async function albumGetAlbumSummaries(force = false) {
+  const albums = await albumListAll(force);
+  const db = await openAlbumDB();
+  const tx = db.transaction('photos', 'readonly');
+  const store = tx.objectStore('photos');
+  let hasIdx = false;
+  try {
+    hasIdx = Boolean(store.indexNames && typeof store.indexNames.contains === 'function' && store.indexNames.contains('by_albumId') && typeof store.index === 'function');
+  } catch {}
+  const cachedPhotos = _albumMemCache.photosLoaded && Array.isArray(_albumMemCache.photos)
+    ? _albumMemCache.photos
+    : null;
+  const cachedByAlbum = new Map();
+  if (cachedPhotos) {
+    for (const p of cachedPhotos) {
+      if (!p || !p.albumId) continue;
+      let arr = cachedByAlbum.get(p.albumId);
+      if (!arr) { arr = []; cachedByAlbum.set(p.albumId, arr); }
+      arr.push(p);
+    }
+  }
+  const countReqs = albums.map((alb) => {
+    try {
+      if (!hasIdx) return Promise.resolve(-1);
+      return idbReq(store.index('by_albumId').count(alb.id)).catch(() => -1);
+    } catch { return Promise.resolve(-1); }
+  });
+  const coverReqs = albums.map((alb) => {
+    try {
+      if (!alb.coverPhotoId) return Promise.resolve(null);
+      return idbReq(store.get(alb.coverPhotoId)).catch(() => null);
+    } catch { return Promise.resolve(null); }
+  });
+  const [counts, covers] = await Promise.all([
+    Promise.all(countReqs),
+    Promise.all(coverReqs),
+  ]);
+  const result = new Map();
+  albums.forEach((alb, idx) => {
+    const cached = cachedByAlbum.get(alb.id) || [];
+    const countFromIdx = Number(counts[idx]);
+    const count = countFromIdx >= 0 ? countFromIdx : cached.length;
+    let coverPhoto = null;
+    const rawCover = covers[idx];
+    if (rawCover && rawCover.id) {
+      const legacyBlob = Boolean(rawCover.thumbBlob);
+      coverPhoto = {
+        ...rawCover,
+        ratingId: rawCover.ratingId === 'nsfw' ? 'nsfw' : 'sfw',
+        thumbBlob: null,
+        hasSplitThumb: Boolean(rawCover.hasSplitThumb || legacyBlob),
+      };
+    }
+    if (!coverPhoto && cached.length > 0) {
+      coverPhoto = cached[0];
+      for (let i = 1; i < cached.length; i++) {
+        if ((cached[i].createdAt || 0) > (coverPhoto.createdAt || 0)) coverPhoto = cached[i];
+      }
+    }
+    let totalBytes = Number(alb.totalBytes) || 0;
+    let latestTime = Number(alb.updatedAt || alb.createdAt || 0);
+    if (cached.length > 0) {
+      totalBytes = cached.reduce((acc, p) => acc + (Number(p.sizeBytes) || 0), 0);
+      for (const p of cached) {
+        const t = Number(p.updatedAt || p.createdAt || 0);
+        if (t > latestTime) latestTime = t;
+      }
+    }
+    result.set(alb.id, { count, coverPhoto, totalBytes, latestTime });
+  });
+  return result;
 }
 
 let _legacyThumbMigRunning = false;
@@ -1026,7 +1131,7 @@ async function albumDetectNsfwFromImage(blob, domPromptText = '') {
     if (domPromptText) {
       candidates.push(extractPositivePromptFromText(domPromptText));
     }
-    if (blob && typeof blob.arrayBuffer === 'function') {
+    if (blob && typeof blob.arrayBuffer === 'function' && Number(blob.size || 0) <= 6 * 1024 * 1024) {
       const ab = await blob.arrayBuffer();
       const u8 = new Uint8Array(ab);
       const compressedList = [];
@@ -1287,42 +1392,7 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
   const topWin = getTopWin();
   const topDoc = topWin.document;
   const mesNodes = Array.from(topDoc.querySelectorAll('#chat .mes'));
-
-  const collectFromMes = (mesEl) => {
-    const found = [];
-    const imgs = Array.from(mesEl.querySelectorAll('img'));
-    for (const im of imgs) {
-      if (im.closest('.avatar, .mes_avatar, .ch_avatar, .mes_buttons, .extraMesButtons, #trtp_wn_modal')) continue;
-      if (!includeHidden) {
-        if (im.hidden || im.closest('[hidden]')) continue;
-        try {
-          const cs = topWin.getComputedStyle ? topWin.getComputedStyle(im) : null;
-          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) continue;
-        } catch {}
-      }
-      const src = String(im.currentSrc || im.src || '').trim();
-      if (!isSafeAlbumImageUrl(src)) continue;
-      const w = im.naturalWidth || im.width || 0;
-      const h = im.naturalHeight || im.height || 0;
-      if (w > 0 && h > 0 && (w < 120 || h < 120)) continue;
-      const domPrompt = [
-        im.getAttribute('data-prompt') || '',
-        im.getAttribute('data-positive') || '',
-        im.alt || '',
-        im.title || '',
-        im.closest('[data-prompt]')?.getAttribute('data-prompt') || '',
-      ].filter(Boolean).join(' ');
-      found.push({ imgEl: im, src, domPrompt });
-    }
-    return found;
-  };
-
-  const domByMesId = new Map();
-  for (const mesEl of mesNodes) {
-    const mid = mesEl.getAttribute('mesid');
-    const list = collectFromMes(mesEl);
-    if (mid !== null && mid !== '') domByMesId.set(String(mid), list);
-  }
+  const yieldCollectUi = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
   let chatArr = [];
   try {
@@ -1339,14 +1409,36 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
       }
     } catch {}
   }
-
   if (chatArr.length === 0 && mesNodes.length === 0) {
     throw new Error('当前聊天中没有检测到任何消息楼层');
   }
 
-  const formatMesForImages = (msg, floorIdx) => {
-    const base = extractImagesFromRawMessage(msg);
-    if (base.length > 0) return base;
+  const getFloorIdx = (mesEl, idx) => {
+    const mid = parseInt(mesEl.getAttribute('mesid'), 10);
+    return Number.isFinite(mid) ? mid : idx;
+  };
+  const collectFromMes = (mesEl, floorIdx) => {
+    const found = [];
+    const imgs = Array.from(mesEl.querySelectorAll('img'));
+    for (const im of imgs) {
+      if (im.closest('.avatar, .mes_avatar, .ch_avatar, .mes_buttons, .extraMesButtons, #trtp_wn_modal')) continue;
+      if (!includeHidden) {
+        if (im.hidden || im.closest('[hidden]')) continue;
+      }
+      const src = String(im.currentSrc || im.src || '').trim();
+      if (!src || !isSafeAlbumImageUrl(src)) continue;
+      const domPrompt = [
+        im.getAttribute('data-prompt') || '',
+        im.getAttribute('data-positive') || '',
+        im.alt || '',
+        im.title || '',
+        im.closest('[data-prompt]')?.getAttribute('data-prompt') || '',
+      ].filter(Boolean).join(' ');
+      found.push({ imgEl: im, src, domPrompt, floorIndex: floorIdx, seqIndex: found.length });
+    }
+    return found;
+  };
+  const formatMesForImagesLastOnly = (msg, floorIdx) => {
     try {
       const ctx = getSTContext();
       if (typeof ctx?.messageFormatting === 'function' && msg?.mes) {
@@ -1356,88 +1448,8 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
         }
       }
     } catch {}
-    return base;
+    return [];
   };
-
-  // 不在后台强行展开 #show_more_messages，避免破坏用户酒馆渲染楼层数设置导致手机卡顿
-
-  const tagFloorSeq = (arr, floorIdx) => arr.map((item, sIdx) => ({
-    ...item,
-    floorIndex: Number.isFinite(floorIdx) ? floorIdx : null,
-    seqIndex: sIdx,
-  }));
-
-  const getFloorImages = (floorIdx) => {
-    const memList = floorIdx < chatArr.length ? formatMesForImages(chatArr[floorIdx], floorIdx) : [];
-    const domList = domByMesId.get(String(floorIdx)) || [];
-    if (domList.length === 0) return tagFloorSeq(memList, floorIdx);
-    if (memList.length === 0) return tagFloorSeq(domList, floorIdx);
-    const bySrc = new Map();
-    for (const item of memList) bySrc.set(item.src, item);
-    for (const item of domList) {
-      const prev = bySrc.get(item.src);
-      bySrc.set(item.src, {
-        imgEl: item.imgEl || prev?.imgEl || null,
-        src: item.src,
-        domPrompt: item.domPrompt || prev?.domPrompt || '',
-      });
-    }
-    return tagFloorSeq(Array.from(bySrc.values()), floorIdx);
-  };
-
-  if (scope === 'all' && chatArr.length > 0 && mesNodes.length < chatArr.length) {
-    throw new Error(`当前仅渲染 ${mesNodes.length}/${chatArr.length} 楼，请改用「收集所有已渲染楼层」分批采集，或先滑回 1 楼等待全部渲染完成`);
-  }
-
-  let rawCandidates = [];
-  if (scope === 'rendered') {
-    for (let idx = 0; idx < mesNodes.length; idx++) {
-      const mesEl = mesNodes[idx];
-      const mid = parseInt(mesEl.getAttribute('mesid'), 10);
-      const floorNum = Number.isFinite(mid) ? mid : idx;
-      rawCandidates.push(...tagFloorSeq(collectFromMes(mesEl), floorNum));
-    }
-  } else if (chatArr.length > 0) {
-    if (scope === 'latest') {
-      for (let i = chatArr.length - 1; i >= 0; i--) {
-        const list = getFloorImages(i);
-        if (list.length > 0) {
-          rawCandidates = list;
-          break;
-        }
-      }
-    } else {
-      for (let i = 0; i < chatArr.length; i++) {
-        rawCandidates.push(...getFloorImages(i));
-      }
-    }
-  } else {
-    if (scope === 'latest') {
-      for (let i = mesNodes.length - 1; i >= 0; i--) {
-        const list = collectFromMes(mesNodes[i]);
-        if (list.length > 0) {
-          rawCandidates = tagFloorSeq(list, i);
-          break;
-        }
-      }
-    } else {
-      for (let i = 0; i < mesNodes.length; i++) {
-        rawCandidates.push(...tagFloorSeq(collectFromMes(mesNodes[i]), i));
-      }
-    }
-  }
-
-  const seenSrc = new Set();
-  const candidates = [];
-  for (const c of rawCandidates) {
-    if (seenSrc.has(c.src)) continue;
-    seenSrc.add(c.src);
-    candidates.push(c);
-  }
-
-  if (candidates.length === 0) {
-    throw new Error(scope === 'latest' ? '最新一层消息中未检测到生图（仅采集大于 120×120 的正图）' : (scope === 'rendered' ? '当前已渲染楼层中未检测到生图' : '当前整场聊天中未检测到生图'));
-  }
 
   const allAlbums = await albumListAll();
   const normTarget = rawCardName.trim().toLowerCase();
@@ -1445,8 +1457,6 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
   if (!targetAlb) {
     targetAlb = await albumCreate(cardKey, rawCardName, rawCardName);
   }
-
-  const computeBlobFingerprint = computeAlbumBlobFingerprint;
 
   const existingPhotos = (await albumListAllPhotos()).filter((p) => p.albumId === targetAlb.id);
   const existingSrcSet = new Set(existingPhotos.map((p) => String(p.sourceUrl || p.url || '')).filter(Boolean));
@@ -1456,111 +1466,158 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
       .map((p) => `${p.sizeBytes || p.size || 0}::${p.origName}`),
   );
   const existingHashSet = new Set(existingPhotos.map((p) => String(p.contentHash || '')).filter(Boolean));
-  const existingBySize = new Map();
-  for (const p of existingPhotos) {
-    const sz = Number(p.sizeBytes || p.size || 0);
-    if (sz > 0) {
-      if (!existingBySize.has(sz)) existingBySize.set(sz, []);
-      existingBySize.get(sz).push(p);
-    }
-  }
+  const seenSrc = new Set();
 
+  let totalFound = 0;
   let savedCount = 0;
   let skippedDupCount = 0;
   let nsfwCount = 0;
   let sfwCount = 0;
+  const createdAtBase = Date.now();
 
-  const batchBaseTime = Date.now() + candidates.length * 10;
-  for (let i = 0; i < candidates.length; i++) {
-    const c = candidates[i];
-    if (typeof onProgress === 'function') onProgress(`正在采集第 ${i + 1}/${candidates.length} 张...`);
-    if (existingSrcSet.has(c.src)) {
+  const processCandidate = async (c) => {
+    if (!c || !c.src) return;
+    if (existingSrcSet.has(c.src) || seenSrc.has(c.src)) {
       skippedDupCount++;
-      continue;
+      return;
     }
+    seenSrc.add(c.src);
     const blob = await fetchImageElementToBlob(c.imgEl, c.src);
-    if (!blob) continue;
-    if (!c.imgEl) {
+    if (!blob || !blob.size) return;
+    try {
       const dim = await getBlobImageSize(blob);
-      if (dim.w > 0 && dim.h > 0 && (dim.w < 120 || dim.h < 120)) continue;
-    }
-
+      if (dim.w > 0 && dim.h > 0 && (dim.w < 120 || dim.h < 120)) return;
+    } catch {}
     const ext = blob.type.includes('jpeg') ? 'jpg' : (blob.type.includes('webp') ? 'webp' : 'png');
-    const fname = `chat_${Date.now().toString(36)}_${i + 1}.${ext}`;
     const origKey = albumExtractUrlBasename(c.src);
     const sig = origKey ? `${blob.size}::${origKey}` : '';
     if (sig && existingSigSet.has(sig)) {
       skippedDupCount++;
-      continue;
+      return;
     }
-
-    const contentHash = await computeBlobFingerprint(blob);
-    if (existingHashSet.has(contentHash)) {
+    const contentHash = await computeAlbumBlobFingerprint(blob);
+    if (contentHash && existingHashSet.has(contentHash)) {
       skippedDupCount++;
-      continue;
+      return;
     }
-    const sameSizeList = existingBySize.get(blob.size) || [];
-    let matchedLegacyDup = false;
-    for (const oldP of sameSizeList) {
-      if (!oldP.contentHash) {
-        const oldBlob = await albumGetPhotoFullBlob(oldP.id).catch(() => null);
-        if (oldBlob) {
-          oldP.contentHash = await computeBlobFingerprint(oldBlob);
-          existingHashSet.add(oldP.contentHash);
-        }
-      }
-      if (oldP.contentHash && oldP.contentHash === contentHash) {
-        matchedLegacyDup = true;
-        break;
-      }
-    }
-    if (matchedLegacyDup) {
-      skippedDupCount++;
-      continue;
-    }
-
     let isNsfw = false;
     if (ratingMode === 'nsfw') isNsfw = true;
     else if (ratingMode === 'sfw') isNsfw = false;
     else isNsfw = await albumDetectNsfwFromImage(blob, c.domPrompt);
 
-    const fileLike = (() => {
-      try { return new File([blob], fname, { type: blob.type || `image/${ext}` }); }
-      catch { blob.name = fname; return blob; }
-    })();
-
-    const added = await albumAddLocalFiles([fileLike], {
+    const thumbBlob = await albumMakeThumbBlob(blob, 512, 0.85);
+    const id = `ph_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}_${savedCount}`;
+    const photoMeta = {
+      id,
       cardKey,
       albumId: targetAlb.id,
       ratingId: isNsfw ? 'nsfw' : 'sfw',
       characterName: '',
-      presetTags: [],
+      tags: [],
+      favorite: false,
       sourceType: 'chat',
-      sourceUrl: c.src,
-      origName: origKey,
-      contentHash,
-      floorIndex: c.floorIndex,
-      seqIndex: c.seqIndex,
-      prompt: c.domPrompt || '',
-      createdAt: batchBaseTime - i * 10,
-    });
-    if (added > 0) {
-      savedCount += added;
-      if (isNsfw) nsfwCount++;
-      else sfwCount++;
-      existingSrcSet.add(c.src);
-      if (sig) existingSigSet.add(sig);
-      existingHashSet.add(contentHash);
+      url: String(c.src || ''),
+      sourceUrl: String(c.src || ''),
+      origName: String(origKey || ''),
+      contentHash: String(contentHash || ''),
+      floorIndex: Number.isFinite(c.floorIndex) ? c.floorIndex : null,
+      seqIndex: Number.isFinite(c.seqIndex) ? c.seqIndex : null,
+      fileName: `chat_${Date.now().toString(36)}_${savedCount + 1}.${ext}`,
+      prompt: String(c.domPrompt || ''),
+      sizeBytes: Number(blob.size) || 0,
+      thumbBlob: null,
+      hasSplitThumb: Boolean(thumbBlob),
+      createdAt: createdAtBase - savedCount,
+    };
+    const db = await openAlbumDB();
+    const hasThumbs = db.objectStoreNames.contains('photo_thumbs');
+    const stores = hasThumbs ? ['photos', 'photo_blobs', 'photo_thumbs'] : ['photos', 'photo_blobs'];
+    const tx = db.transaction(stores, 'readwrite');
+    tx.objectStore('photos').put(photoMeta);
+    tx.objectStore('photo_blobs').put({ id, blob });
+    if (hasThumbs && thumbBlob) tx.objectStore('photo_thumbs').put({ id, blob: thumbBlob });
+    await waitAlbumTx(tx);
+    savedCount++;
+    if (isNsfw) nsfwCount++;
+    else sfwCount++;
+    existingSrcSet.add(c.src);
+    if (sig) existingSigSet.add(sig);
+    if (contentHash) existingHashSet.add(contentHash);
+  };
+
+  const processFloorList = async (list, floorLabel) => {
+    if (!Array.isArray(list) || list.length === 0) return;
+    totalFound += list.length;
+    for (let k = 0; k < list.length; k++) {
+      if (disposed) return;
+      if (typeof onProgress === 'function') {
+        onProgress(`正在采集第 ${savedCount + skippedDupCount + 1} 张（${floorLabel} ${k + 1}/${list.length}）...`);
+      }
+      try {
+        await processCandidate(list[k]);
+      } catch {}
+      await yieldCollectUi(0);
     }
+  };
+
+  if (scope === 'rendered' || scope === 'all') {
+    if (scope === 'all' && chatArr.length > 0 && mesNodes.length < chatArr.length) {
+      throw new Error(`当前仅渲染 ${mesNodes.length}/${chatArr.length} 楼，请改用「收集所有已渲染楼层」分批采集，或先滑回 1 楼等待全部渲染完成`);
+    }
+    for (let idx = 0; idx < mesNodes.length; idx++) {
+      if (disposed) break;
+      const mesEl = mesNodes[idx];
+      const floorNum = getFloorIdx(mesEl, idx);
+      const list = collectFromMes(mesEl, floorNum);
+      if (list.length > 0) await processFloorList(list, `第 ${floorNum} 楼`);
+      await yieldCollectUi(0);
+    }
+  } else {
+    let done = false;
+    for (let idx = mesNodes.length - 1; idx >= 0; idx--) {
+      if (disposed) break;
+      const mesEl = mesNodes[idx];
+      const floorNum = getFloorIdx(mesEl, idx);
+      const list = collectFromMes(mesEl, floorNum);
+      if (list.length > 0) {
+        await processFloorList(list, `第 ${floorNum} 楼`);
+        done = true;
+        break;
+      }
+    }
+    if (!done && chatArr.length > 0) {
+      for (let i = chatArr.length - 1; i >= 0; i--) {
+        if (disposed) break;
+        const base = formatMesForImagesLastOnly(chatArr[i], i);
+        if (base.length > 0) {
+          const list = base.map((item, sIdx) => ({
+            ...item,
+            floorIndex: i,
+            seqIndex: sIdx,
+            domPrompt: item.domPrompt || '',
+          }));
+          await processFloorList(list, `第 ${i} 楼`);
+          break;
+        }
+        await yieldCollectUi(0);
+      }
+    }
+  }
+
+  if (totalFound === 0) {
+    throw new Error(scope === 'latest' ? '最新一层消息中未检测到生图（仅采集大于 120×120 的正图）' : (scope === 'rendered' ? '当前已渲染楼层中未检测到生图' : '当前整场聊天中未检测到生图'));
   }
 
   return {
     albumId: targetAlb.id,
     albumName: targetAlb.name,
-    totalFound: candidates.length,
+    totalFound,
     savedCount,
     skippedDupCount,
     nsfwCount,
     sfwCount,
+    truncated: false,
+    remainingCandidates: 0,
+    batchLimit: 0,
   };
 }

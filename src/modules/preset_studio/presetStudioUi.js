@@ -36,6 +36,13 @@ const MKW_PresetStudioUi = (function () {
       ? MKW_PresetTools.isSelfWorkshopAsset(nm, id)
       : /幕后工坊|魔卡工坊|万能助手|st-waneng-assistant|backstage[-_]workshop|moka[-_]workshop/i.test(`${nm || ''} ${id || ''}`);
     let liveToolStatusText = '';
+    let presetTurnCasual = false;
+    function getPresetWaitingHint() {
+      if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.getWaitingHint === 'function') {
+        return MKW_Personas.getWaitingHint('preset', presetTurnCasual);
+      }
+      return presetTurnCasual ? '正在回复…' : '⏳ 正在分析预设结构与文件，生成改写方案…';
+    }
     let clearChatArmed = false;
     let clearChatTimer = null;
     let abortCtrl = null;
@@ -2054,6 +2061,7 @@ const MKW_PresetStudioUi = (function () {
 
       isRunning = true;
       liveToolStatusText = '';
+      presetTurnCasual = false;
       abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       let usedFastSendUi = false;
       if (reuseIdx < 0) {
@@ -2091,6 +2099,12 @@ const MKW_PresetStudioUi = (function () {
           basketIndexMode: forceMode === 'index',
           maxHistFloors,
           signal: abortCtrl?.signal || null,
+          onRouteDecided: (ev) => {
+            presetTurnCasual = Boolean(ev?.usedCasualModel || ev?.mode === 'casual');
+            liveToolStatusText = getPresetWaitingHint();
+            const stEl = container.querySelector('#mkw_ps_running_status');
+            if (stEl) stEl.textContent = liveToolStatusText;
+          },
           onToolProgress: (ev) => {
             const maxTxt = ev?.maxRounds === Infinity ? '不限' : String(ev?.maxRounds || '');
             const rPrefix = ev?.round ? `第 ${ev.round}/${maxTxt} 轮 · ` : '';
@@ -2544,6 +2558,10 @@ const MKW_PresetStudioUi = (function () {
             msg.rxApplied = true;
             msg.rxSnapshot = res.prevCardSnapshot || null;
             await persistSession();
+            try {
+              const stCtx = typeof getSTContext === 'function' ? getSTContext() : null;
+              if (stCtx && typeof stCtx.reloadCurrentChat === 'function') await stCtx.reloadCurrentChat();
+            } catch {}
             notify(`✅ 已为当前角色卡新建 ${safeOps.length} 条独立局部正则（原正则完好保留）`);
             render();
           } catch (err) {
@@ -2936,7 +2954,7 @@ const MKW_PresetStudioUi = (function () {
       if (!chatEl) return;
       let stEl = chatEl.querySelector('#mkw_ps_running_status');
       if (isRunning) {
-        const text = liveToolStatusText || '⏳ 正在分析预设结构并生成改写方案...';
+        const text = liveToolStatusText || getPresetWaitingHint();
         if (!stEl) {
           const doc = chatEl.ownerDocument || document;
           stEl = doc.createElement('div');
@@ -2979,7 +2997,7 @@ const MKW_PresetStudioUi = (function () {
         ? MKW_Personas.computeVisibleMessageFlags(history, 'preset', '')
         : history.map(() => true);
       const runningHtml = isRunning
-        ? `<div id="mkw_ps_running_status" class="tr-muted" style="font-size:12px;padding:6px 2px;font-weight:600;">${esc(liveToolStatusText || '⏳ 正在分析预设结构并生成改写方案...')}</div>`
+        ? `<div id="mkw_ps_running_status" class="tr-muted" style="font-size:12px;padding:6px 2px;font-weight:600;">${esc(liveToolStatusText || getPresetWaitingHint())}</div>`
         : '';
       const hasVis = history.length > 0 && psVisFlags.some(Boolean);
       if (!hasVis) {
@@ -3320,7 +3338,7 @@ const MKW_PresetStudioUi = (function () {
                   : '';
                 return psMoreBtn + history.map((m, i) => (psVisFlags[i] && i >= psMinIdx ? renderMessageHtml(m, i, curById, _psActiveImgWinNow, _psSharedMsgCtx) : '')).join('');
               })()}
-              ${isRunning ? `<div id="mkw_ps_running_status" class="tr-muted" style="font-size:12px;padding:6px 2px;font-weight:600;">${esc(liveToolStatusText || '⏳ 正在分析预设结构并生成改写方案...')}</div>` : ''}
+              ${isRunning ? `<div id="mkw_ps_running_status" class="tr-muted" style="font-size:12px;padding:6px 2px;font-weight:600;">${esc(liveToolStatusText || getPresetWaitingHint())}</div>` : ''}
             </div>`}
 
             <!-- 附件统一由顶部「📎 文件篮」管理 -->
@@ -4518,16 +4536,31 @@ const MKW_PresetStudioUi = (function () {
       registerWorkbenchCleanup(cancelSnapPresetChatBottom);
     }
 
+    const isPsModalOpen = () => {
+      try {
+        const doc = getTopWin().document;
+        const md = typeof MODAL_ID === 'string' ? doc.getElementById(MODAL_ID) : null;
+        const bd = typeof BACKDROP_ID === 'string' ? doc.getElementById(BACKDROP_ID) : null;
+        return Boolean(md && bd && bd.classList.contains('open'));
+      } catch { return false; }
+    };
     if (typeof MKW_EventBus !== 'undefined') {
       MKW_EventBus.on('host:card_changed', async () => {
+        if (!isPsModalOpen()) { sessionReady = false; return; }
         await ensureSessionLoaded(false);
+        sessionReady = true;
         render({ scrollChatToBottom: true, forceBottom: true });
       });
       MKW_EventBus.on('persona:changed', () => {
+        if (!isPsModalOpen()) return;
         render();
       });
-      MKW_EventBus.on('preset:refresh', () => {
-        if (!sessionReady && container.querySelector('#mkw_ps_chat')) return;
+      MKW_EventBus.on('preset:refresh', async () => {
+        if (!isPsModalOpen()) return;
+        if (!sessionReady) {
+          await ensureSessionLoaded(false);
+          sessionReady = true;
+        }
         render();
       });
       MKW_EventBus.on('preset:tab_shown', () => {

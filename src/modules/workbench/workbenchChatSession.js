@@ -60,7 +60,7 @@ async function syncCardChatSession(modal, opts = {}) {
   } catch (err) { storageWarning('syncCardChatSession', err); }
   if (chatSessionLoaded && prevKey) {
     const snapHist = currentAbortCtrl
-      ? chatHistory.filter((m, idx) => !(idx === chatHistory.length - 1 && m?.role === 'assistant' && m?.content === '正在接收回复...'))
+      ? chatHistory.filter((m, idx) => !(idx === chatHistory.length - 1 && isWbWaitingPlaceholder(m)))
       : chatHistory;
     await saveCardChatSession(prevKey, snapHist, chatSummary).catch((err) => storageWarning('syncCardChatSession', err));
   }

@@ -57,10 +57,20 @@ function closeSharedLocalDB() {
   _sharedLocalDbPromise = null;
 }
 
-function ensureLocalDBStores(db) {
+function ensureLocalDBStores(db, upgradeTx = null) {
   if (!db) return;
+  let snapStore = null;
   if (!db.objectStoreNames.contains('snapshots')) {
-    db.createObjectStore('snapshots', { keyPath: 'id' });
+    snapStore = db.createObjectStore('snapshots', { keyPath: 'id' });
+  } else if (upgradeTx) {
+    try { snapStore = upgradeTx.objectStore('snapshots'); } catch {}
+  }
+  if (snapStore && typeof snapStore.createIndex === 'function') {
+    try {
+      if (!snapStore.indexNames || typeof snapStore.indexNames.contains !== 'function' || !snapStore.indexNames.contains('by_card_created')) {
+        snapStore.createIndex('by_card_created', ['cardKey', 'createdAt'], { unique: false });
+      }
+    } catch (err) { storageWarning('创建快照索引', err); }
   }
   if (!db.objectStoreNames.contains('external_kb')) {
     db.createObjectStore('external_kb', { keyPath: 'key' });
@@ -88,7 +98,7 @@ function openLocalDB() {
       }
       const req = idb.open(SNAPSHOT_DB_NAME, SNAPSHOT_DB_VER);
       req.onupgradeneeded = (ev) => {
-        ensureLocalDBStores(ev.target.result);
+        ensureLocalDBStores(ev.target.result, ev.target.transaction);
       };
       req.onsuccess = () => {
         const db = req.result;

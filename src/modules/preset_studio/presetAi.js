@@ -157,7 +157,7 @@ const MKW_PresetAi = (function () {
      (F) 跨层联动工程（状态栏/新系统/多资产联动：同步联动【数据层】worldbookOperations 改初始变量与规则 + 【表现层】regexOperations 复制新建独立局部正则保留原版作退路 + 【指令层】presetOperations 对齐输出标签/CoT，或 fileOperations 生成独立文件）
    - 明确权限边界：
      * 【世界书】已开放确认式补丁修改权限（worldbookOperations，自带 EJS 语法预检与一键撤回；改长条目/EJS 条目优先用 action="patch"，严禁破坏 <% ... %> 语法与变量名）。
-     * 【角色卡局部正则】已开放「仅新建（复制新建）」确认式直写权限（regexOperations，仅允许 action="create"，绝不覆盖或删除原正则，撞名自动加后缀并支持一键撤回）——改状态栏、新增外挂/升级美化时，优先直接复制原正则思路新建一份独立局部正则，并在回复中提示玩家可关闭旧正则或按独立标签共存，同时通过 worldbookOperations 同步修改世界书初始变量与更新规则。
+     * 【角色卡局部正则】已开放「仅新建（复制新建）」确认式直写权限（regexOperations，仅允许 action="create"，绝不覆盖或删除原正则，撞名自动加后缀并支持一键撤回）——改状态栏、新增外挂/升级美化时，优先直接复制原正则思路新建一份独立局部正则，并在回复中提示玩家可关闭旧正则或按独立标签共存，同时通过 worldbookOperations 同步修改世界书初始变量与更新规则。玩家说“新增/添加/加一条正则”时，默认用 regexOperations 直接新建当前角色卡局部正则；只有玩家明确要导出 JSON 文件、全局正则或预设绑定正则时，才用 fileOperations 生成文件并提示导入步骤，绝不能只生成文件却声称已添加生效。
      * 【宿主已有正则/脚本/Git插件】参考预设以及酒馆内已安装的正则与脚本均为纯只读素材，严禁覆写或删除；如需脚本文件或其他独立成品，走 fileOperations 的 action="create"。
    - 【上下文盲区自然提醒铁律】：每次请先核对 <本轮上下文勾选概况>；若玩家需求明显依赖你当前看不到（未勾选=0项）的目标预设条目、世界书、正则/脚本或 Git 插件，请在中文回复中自然简短提醒玩家「勾选对应项后再发一次，我就能看到完整内容」，**严禁以任何方式提示、建议或引导玩家去开启「工具」开关**。
    - 【第三方插件防盲猜铁律】：当玩家要求基于第三方酒馆插件（如数据库/表格插件/状态栏插件等）制作可导入的填表模板、脚本或配置，但当前上下文和已读文件中未提供该插件的真实格式、字段或导出样例时，严禁凭空编造字段名或导入结构；若已开工具且酒馆装有该插件应先调工具核验，否则主动提醒玩家先把对应插件的模板、导出样例或说明文档发过来再动工。
@@ -192,6 +192,8 @@ const MKW_PresetAi = (function () {
 
 6. 【输出自检】
    - 纯问答(A)不输出 JSON；纯新建/改附件(B/C)确保 presetOperations=[]；JSON 严格合法无注释无尾逗号；正文先用简洁自然的中文直接回答或说明改动思路，再附 JSON 块。
+   - 【只输出最终答复】严禁把“按某某的口吻/语气/风格直接回答”“不用等下一轮”“下一轮再……”“我先输出……”这类内部指令、流程规划、提示词复述或草稿重复写进给玩家看的正文；思考过程只留在内部或规定标签里，正文不要把同一段回答重复两遍。
+   - 【EJS/MVU 权限边界】改世界书规则/初始值/更新规则时沿用原卡现有变量名、字段、标签与更新结构，优先局部 patch，不新造一套变量体系；仅当前存档确实缺字段时才考虑受控初始化/迁移并说明原因。变量由独立脚本/正则控制时归统筹处理，实时数值/当前楼层报错归质检；不为低频场景扩张策划权限或重做变量体系。
 </内置思维链协议>
 
 <输出协议>
@@ -1110,6 +1112,7 @@ ${authorityLines.join('\n')}
     maxHistFloors = 0,
     signal = null,
     onToolProgress = null,
+    onRouteDecided = null,
   } = {}) {
     const cleanText = String(userText || '').trim() || (String(handoffBlock || '').trim() ? '请按这份跨部门交接单直接处理。' : '');
     if (!cleanText) throw new Error('请输入改预设指令');
@@ -1196,6 +1199,9 @@ ${authorityLines.join('\n')}
             })
           : { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false });
     const usedCasualModel = routeDec.mode === 'casual';
+    if (typeof onRouteDecided === 'function') {
+      try { onRouteDecided({ mode: routeDec.mode, reason: routeDec.reason || '', usedCasualModel }); } catch {}
+    }
     if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.selectHistoryWindowWithWorkReserve === 'function') {
       rawRecent = MKW_Personas.selectHistoryWindowWithWorkReserve(allValidHist, keepMsgs, { isCasualTurn: usedCasualModel });
     }
@@ -1399,6 +1405,16 @@ ${authorityLines.join('\n')}
       ? String(MKW_Personas.buildHandoffGuideBlock('preset') || '').trim()
       : '';
 
+    const prevUserForMood = [...(Array.isArray(rawRecent) ? rawRecent : [])].reverse().find((m) => m && m.role === 'user' && String(m.content || '').trim());
+    const recentMood = (usedCasualModel && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.detectCasualMood === 'function')
+      ? MKW_Personas.detectCasualMood(prevUserForMood?.content || '')
+      : '';
+    const rhythmSeed = (usedCasualModel && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.pickCasualRhythmSeed === 'function')
+      ? MKW_Personas.pickCasualRhythmSeed()
+      : '';
+    const repeatNote = (usedCasualModel && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildCasualRepeatGuardNote === 'function')
+      ? MKW_Personas.buildCasualRepeatGuardNote(rawRecent)
+      : '';
     const sysStatic = (usedCasualModel && typeof buildCasualSystemPrompt === 'function')
       ? [
           buildCasualSystemPrompt({
@@ -1406,6 +1422,9 @@ ${authorityLines.join('\n')}
             staticPersonaBlock,
             summary: (summary && route.memMode !== 'disabled') ? summary : '',
             pendingWorkNote: typeof buildCasualPendingWorkNote === 'function' ? buildCasualPendingWorkNote(lastAiInRoom) : '',
+            recentMood,
+            rhythmSeed,
+            repeatNote,
           }),
           handoffGuideBlock,
         ].filter(Boolean).join('\n')
@@ -1997,8 +2016,18 @@ ${authorityLines.join('\n')}
     if (typeof extractEscalateWorkDirective === 'function') {
       reply = extractEscalateWorkDirective(reply).cleanText;
     }
+    if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.stripInternalMetaInstructions === 'function') {
+      reply = MKW_Personas.stripInternalMetaInstructions(reply);
+    }
+    const hasOwnWorkPreset = Boolean(hasAnyPresetOps || (Array.isArray(toolTrace) && toolTrace.length > 0));
+    const explicitCrossPreset = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.isExplicitCrossDeptRequest === 'function'
+      ? MKW_Personas.isExplicitCrossDeptRequest('preset', cleanText)
+      : false;
+    if (hasOwnWorkPreset && !explicitCrossPreset && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.parseHandoffDirective === 'function') {
+      reply = MKW_Personas.parseHandoffDirective(reply).cleanText;
+    }
     if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function') {
-      const localHandoff = MKW_Personas.buildLocalHandoffFallback('preset', cleanText, String(reply || ''));
+      const localHandoff = MKW_Personas.buildLocalHandoffFallback('preset', cleanText, String(reply || ''), { hasOwnWork: hasOwnWorkPreset });
       if (localHandoff) reply = String(reply || '') + localHandoff;
     }
     return {

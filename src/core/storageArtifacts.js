@@ -12,6 +12,113 @@ function getSnapshotCardKey() {
   return '';
 }
 
+function getSnapshotCardKeyRange(cardKey) {
+  const targetKey = String(cardKey || '');
+  if (!targetKey) return null;
+  const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+  const KR = topWin?.IDBKeyRange || (typeof IDBKeyRange !== 'undefined' ? IDBKeyRange : null);
+  if (!KR || typeof KR.bound !== 'function') return null;
+  // 索引键为 [cardKey, createdAt]；上界用安全时间戳覆盖所有现存快照
+  return KR.bound([targetKey, 0], [targetKey, 9e15]);
+}
+
+async function listRollbackSnapshotMetaForCard(cardKey) {
+  const targetKey = String(cardKey || '');
+  if (!targetKey) return [];
+  const db = await openLocalDB();
+  const out = [];
+  const tx = db.transaction('snapshots', 'readonly');
+  const store = tx.objectStore('snapshots');
+  let hasIdx = false;
+  try {
+    hasIdx = Boolean(store.indexNames && typeof store.indexNames.contains === 'function' && store.indexNames.contains('by_card_created') && typeof store.index === 'function');
+  } catch {}
+  if (hasIdx) {
+    const range = getSnapshotCardKeyRange(targetKey);
+    if (range) {
+      await new Promise((resolve, reject) => {
+        const req = store.index('by_card_created').openKeyCursor(range);
+        req.onsuccess = () => {
+          const cur = req.result;
+          if (!cur) { resolve(); return; }
+          // openKeyCursor 只返回主键与索引键，不读取/克隆快照大对象；排序与清理不再触发内存暴涨
+          const keyArr = Array.isArray(cur.key) ? cur.key : [];
+          out.push({ id: cur.primaryKey, createdAt: Number(keyArr[1]) || 0 });
+          cur.continue();
+        };
+        req.onerror = () => reject(req.error || new Error('读取回滚快照索引失败'));
+      });
+      out.sort((a, b) => b.createdAt - a.createdAt);
+      return out;
+    }
+  }
+  // 旧库无索引兜底：只保留轻量元信息，逐条游标读取
+  await new Promise((resolve, reject) => {
+    const req = store.openCursor();
+    req.onsuccess = () => {
+      const cur = req.result;
+      if (!cur) { resolve(); return; }
+      const s = cur.value;
+      if (s && s.scope !== 'global' && String(s.cardKey || '') === targetKey) {
+        out.push({ id: s.id, createdAt: Number(s.createdAt) || 0 });
+      }
+      cur.continue();
+    };
+    req.onerror = () => reject(req.error || new Error('读取回滚快照索引失败'));
+  });
+  out.sort((a, b) => b.createdAt - a.createdAt);
+  return out;
+}
+
+async function listRollbackSnapshotIdsByCard(cardKey) {
+  const metas = await listRollbackSnapshotMetaForCard(cardKey);
+  return metas.map((m) => m.id).filter(Boolean);
+}
+
+async function listRollbackSnapshotsByCard(cardKey, limit = 5) {
+  const targetKey = String(cardKey || '');
+  if (!targetKey) return [];
+  const maxCount = Math.max(1, Number(limit) || 5);
+  const db = await openLocalDB();
+  const tx = db.transaction('snapshots', 'readonly');
+  const store = tx.objectStore('snapshots');
+  let hasIdx = false;
+  try {
+    hasIdx = Boolean(store.indexNames && typeof store.indexNames.contains === 'function' && store.indexNames.contains('by_card_created') && typeof store.index === 'function');
+  } catch {}
+  const range = hasIdx ? getSnapshotCardKeyRange(targetKey) : null;
+  if (range) {
+    return await new Promise((resolve, reject) => {
+      const list = [];
+      const req = store.index('by_card_created').openCursor(range, 'prev');
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur || list.length >= maxCount) { resolve(list); return; }
+        const s = cur.value;
+        if (s && s.scope !== 'global' && String(s.cardKey || '') === targetKey) list.push(s);
+        cur.continue();
+      };
+      req.onerror = () => reject(req.error || new Error('读取当前卡回滚快照失败'));
+    });
+  }
+  const all = await listRollbackSnapshots();
+  return all.filter((s) => String(s?.cardKey || '') === targetKey).slice(0, maxCount);
+}
+
+async function deleteRollbackSnapshots(ids = []) {
+  const cleanIds = Array.from(new Set((Array.isArray(ids) ? ids : []).filter(Boolean)));
+  if (cleanIds.length === 0) return;
+  const db = await openLocalDB();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction('snapshots', 'readwrite');
+    const store = tx.objectStore('snapshots');
+    for (const id of cleanIds) store.delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction error'));
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+  });
+}
+
 async function saveRollbackSnapshot(snapshot) {
   if (snapshot && !snapshot.cardKey) {
     snapshot.cardKey = getSnapshotCardKey();
@@ -25,15 +132,18 @@ async function saveRollbackSnapshot(snapshot) {
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
-    const all = await listRollbackSnapshots();
     const targetKey = String(snapshot?.cardKey || '');
-    const sameCard = all.filter((s) => String(s?.cardKey || '') === targetKey);
-    if (sameCard.length > 5) {
-      const toDrop = sameCard.slice(5);
-      const db2 = await openLocalDB();
+    let metas = [];
+    try {
+      metas = await listRollbackSnapshotMetaForCard(targetKey);
+    } catch (err) {
+      storageWarning('saveRollbackSnapshot', err);
+    }
+    if (metas.length > 5) {
+      const toDrop = metas.slice(5);
       try {
         await new Promise((resolve, reject) => {
-          const tx = db2.transaction('snapshots', 'readwrite');
+          const tx = db.transaction('snapshots', 'readwrite');
           const store = tx.objectStore('snapshots');
           for (const s of toDrop) store.delete(s.id);
           tx.oncomplete = () => resolve();

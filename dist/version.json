@@ -1,9 +1,18 @@
 {
-  "version": "2.2.2",
-  "releasedAt": "2026-12-17T07:06:03.648Z",
-  "size": 2639793,
-  "sha256": "4258e733f4c7077239e65a00e329e223e396fdcd8f89630f7b16c43cfd3984ae",
+  "version": "2.3.3",
+  "releasedAt": "2026-12-17T18:05:59.662Z",
+  "size": 2705184,
+  "sha256": "348bf64835a7aeffcaef7ffc008cdf804904f6383de3d6ec0e2d5bb2ca5c2caa",
   "changelog": [
+    "2.3.3：修复提示词模板开启时手动保存世界书卡死/崩溃——不再主动调用 EjsTemplate.refreshWorldInfo() 全局重渲染所有聊天消息，改由提示词模板监听 WORLDINFO_UPDATED 定向刷新被修改世界书；",
+    "2.3.3：新增工坊静默数据预热调度器——工坊关闭 45 秒后在空闲时分片预加载策划/质检/统筹聊天记录、当前绑定世界书与图库相册/照片元数据，打开工坊或切卡/生成时立即取消，恢复打开即用；",
+    "2.3.3：修复图库首次点进相册空白——从书架进入相册改为走带照片加载等待的渲染路径并显示加载态，加载完成后立即出图，无需退出重进；",
+    "2.3.2：修复手动保存世界书仍卡死/崩溃——回滚快照清理改为按 [角色卡, 时间] 索引纯键游标读取，不读取任何快照正文；快照写入延迟到保存界面刷新之后，手动保存不再同步 JSON 克隆条目；运维页只按当前角色卡索引加载最近 5 条快照；快照库升级索引版本，旧库自动补索引；",
+    "2.3.1：自动诊断改为切卡后静默 45 秒预热（玩家打开工坊或开始生成时立即预热），关闭自动诊断时彻底解绑全部监听并在切卡时只做轻量重置，不再读取变量/会话/渲染隐藏面板；预设工作台隐藏时不再后台重绘；",
+    "2.3.1：图库封面书架改用相册计数与单条封面摘要秒开，照片元数据后台分片加载并让出主线程，保留旧缩略图迁移与数量/容量保存提醒（不自动删除）；策划手动保存世界书改为宿主默认防抖写盘、只增量刷新当前条目且快照清理改用游标轻量读取，避免大世界书保存卡死/崩溃；",
+    "2.3.0：全员活人感指导 v2（共享规则、10人可执行风格卡、闲聊/极速提示、节奏种子、短程气氛、闲聊采样默认与重复提醒）；EJS/MVU 世界书权限边界写入三部门提示；",
+    "2.3.0：修复策划手动保存世界书约20秒卡顿（快照异步化、宿主管写后不强制重载编辑器）；收紧统筹交接判定，预设语境引用角色卡不再误转策划；等待提示按闲聊/工作分流并分部门展示；",
+    "2.3.0：清理可见回复中的内部指令/思维链泄露；新增正则默认直写当前角色卡局部正则并刷新聊天；图库采集改为按楼层逐张流式处理，图库元数据改用游标读取剥离旧缩略图，打开图库不再整表读取 Blob，并增加数量/容量阈值保存提醒（不自动删除）；",
     "2.2.2：三部门搜索框加清除 ×；质检支持多本世界书同时展开；搜索正文匹配文本缓存与按查询限量预加载；新增预设/世界书条目自动定位到相似条目旁并同步位置/顺序；模型漏交接待办时本地兜底交接；",
     "2.2.1：三部门勾选体验与来源核对收尾（策划按角色卡记忆世界书勾选、统筹持久化勾选并恢复、质检搜索手动收起不被覆盖、搜索命中数提示、预设/世界书检索默认范围与来源标记、预设补丁 sourceRef 来源提醒）",
     "2.2.0：修复统筹世界书刷新卡死与多书命中时搜索卡顿（自动展开限制为最多 1 本、搜索增量渲染节流、刷新收起自动展开并并发加载）",
@@ -18,12 +27,12 @@
     "分流补强：上轮文件补丁有未命中/0 处生效也计为待办，扩充「没缝好/找不到/没生效/漏了/返工」等追问词，并在闲聊提示词中按需附加上轮工作交接提醒（默认提示词逐字不变）",
     "兼容性：不改提示词黄金基线、内置破限与旧数据格式；世界书/角色卡/plot 预设不会被误判为预设"
   ],
-  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.2.2",
-  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.2.2/moka-workshop.json",
+  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.3.3",
+  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.3.3/moka-workshop.json",
   "jsUrls": [
-    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.2.2/dist/moka-workshop.js",
-    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.2.2/dist/moka-workshop.js",
-    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.2.2/dist/moka-workshop.js",
-    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.2.2/dist/moka-workshop.js"
+    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.3.3/dist/moka-workshop.js",
+    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.3.3/dist/moka-workshop.js",
+    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.3.3/dist/moka-workshop.js",
+    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.3.3/dist/moka-workshop.js"
   ]
 }

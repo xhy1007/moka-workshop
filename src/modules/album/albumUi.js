@@ -20,6 +20,7 @@ const albState = {
   rawCardName: '',
   hasCard: false,
   albums: [],
+  albumSummaries: new Map(),
   ratings: [],
   allPhotos: [],
   filteredPhotos: [],
@@ -736,19 +737,26 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
   }
 
   // 首次冷打开图库先给出轻量加载态，避免等待 IndexedDB 期间呈现空白/卡顿错觉
-  const isColdLoad = typeof _albumMemCache === 'object' && (!_albumMemCache.albumsLoaded || !_albumMemCache.photosLoaded);
+  const isColdLoad = typeof _albumMemCache === 'object' && !_albumMemCache.albumsLoaded;
   if (isColdLoad && !albState.activeAlbumId) {
     const shelfGrid = modal.querySelector('#tr_alb_shelf_grid');
     if (shelfGrid && !shelfGrid.querySelector('.tr-alb-cover-card')) {
       shelfGrid.innerHTML = '<div class="tr-muted" style="grid-column:1/-1;text-align:center;padding:28px 10px;">⏳ 正在读取本地图库…</div>';
     }
   }
+  if (albState.activeAlbumId && typeof _albumMemCache === 'object' && !_albumMemCache.photosLoaded) {
+    const insideGrid = modal.querySelector('#tr_alb_grid');
+    if (insideGrid) {
+      insideGrid.innerHTML = '<div class="tr-muted" style="grid-column:1/-1;text-align:center;padding:28px 10px;">⏳ 正在读取图库照片…</div>';
+    }
+  }
 
-  // 性能优化：仅读取图库轻量元数据并立即渲染，彻底移除进入图库时自动扫描整本世界书的开销
+  // 性能优化：图库书架只读 albums 与按相册 count 的轻量摘要，首屏不再等待整表照片元数据扫描。
+  // 照片元数据在后台分片读取并迁移旧缩略图，完成后自动补全书架封面/容量提示。
   const errorPanel = modal.querySelector('#tr_alb_storage_error');
-  let ratings, albums, allPhotos;
+  let ratings, albums;
   try {
-    [ratings, albums, allPhotos] = await Promise.all([albumListRatings(), albumListAll(), albumListAllPhotos()]);
+    [ratings, albums] = await Promise.all([albumListRatings(), albumListAll()]);
   } catch (err) {
     if (myTabSeq !== _albRenderTabSeq || albState.cardKey !== cardKey) return;
     storageWarning('读取图库', err);
@@ -765,15 +773,62 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
     return;
   }
   if (myTabSeq !== _albRenderTabSeq || albState.cardKey !== cardKey) return;
+  const openingInside = Boolean(albState.activeAlbumId && albums.some((a) => a.id === albState.activeAlbumId));
+  let allPhotos = [];
+  let summaries = new Map();
+  if (openingInside) {
+    try {
+      allPhotos = await albumListAllPhotos();
+    } catch (err) {
+      storageWarning('读取图库照片', err);
+      showToast('图库照片读取失败，请稍后重试', true);
+      return;
+    }
+    if (myTabSeq !== _albRenderTabSeq || albState.cardKey !== cardKey) return;
+  } else {
+    try {
+      summaries = await albumGetAlbumSummaries();
+    } catch (err) {
+      storageWarning('读取图库摘要', err);
+    }
+    if (myTabSeq !== _albRenderTabSeq || albState.cardKey !== cardKey) return;
+    if (_albumMemCache.photosLoaded) {
+      try { allPhotos = await albumListAllPhotos(); } catch {}
+    }
+  }
   if (errorPanel) errorPanel.style.display = 'none';
   albState.ratings = ratings;
   albState.albums = albums;
+  albState.albumSummaries = summaries;
   albState.allPhotos = allPhotos;
   if (albState.activeAlbumId && !albState.albums.some((a) => a.id === albState.activeAlbumId)) {
     albState.activeAlbumId = '';
   }
 
   renderAlbumUI(modal, liveCfg, showToast, copyFn);
+  if (!albState.activeAlbumId && !_albumMemCache.photosLoaded) {
+    primeAlbumPhotosForShelf(modal, liveCfg, showToast, copyFn, cardKey);
+  }
+}
+
+let _albPrimePromise = null;
+function primeAlbumPhotosForShelf(modal, cfg, showToast, copyFn, cardKey) {
+  if (_albPrimePromise) return _albPrimePromise;
+  _albPrimePromise = (async () => {
+    try {
+      const allPhotos = await albumListAllPhotos();
+      if (albState.cardKey !== cardKey) return;
+      albState.allPhotos = allPhotos;
+      if (albState.activeAlbumId) return;
+      const stillOpen = modal && modal.isConnected !== false;
+      if (stillOpen) renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
+    } catch (err) {
+      storageWarning('后台加载图库照片', err);
+    } finally {
+      _albPrimePromise = null;
+    }
+  })();
+  return _albPrimePromise;
 }
 
 /**
@@ -796,8 +851,10 @@ function getSortedFilteredAlbums() {
     );
   }
   const latestTimeMap = new Map();
+  const summaries = albState.albumSummaries instanceof Map ? albState.albumSummaries : null;
   for (const a of list) {
-    latestTimeMap.set(a.id, Number(a.updatedAt || a.createdAt || 0));
+    const sum = summaries ? summaries.get(a.id) : null;
+    latestTimeMap.set(a.id, Math.max(Number(a.updatedAt || a.createdAt || 0), Number(sum?.latestTime || 0)));
   }
   for (const p of albState.allPhotos) {
     const prev = latestTimeMap.get(p.albumId) || 0;
@@ -854,8 +911,11 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
     arr.push(p);
   }
   const lazyCoverIds = [];
+  const summaries = albState.albumSummaries instanceof Map ? albState.albumSummaries : new Map();
   grid.innerHTML = slice.map((alb) => {
     const photos = photosByAlbum.get(alb.id) || [];
+    const sum = summaries.get(alb.id) || null;
+    const photoCount = photos.length > 0 ? photos.length : Number(sum?.count || 0);
     const isCur = isCurrentCardAlbum(alb);
     let coverPhoto = alb.coverPhotoId ? photos.find((p) => p.id === alb.coverPhotoId) : null;
     if (!coverPhoto && photos.length > 0) {
@@ -865,6 +925,7 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
       }
       coverPhoto = latest;
     }
+    if (!coverPhoto && sum?.coverPhoto) coverPhoto = sum.coverPhoto;
 
     const leftBadge = isCur
       ? '<span class="tr-alb-badge tr-alb-cur-badge">当前卡</span>'
@@ -907,7 +968,7 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
         <div class="tr-alb-cover-foot">
           <div class="tr-alb-cover-meta">
             <span class="tr-alb-cover-name" title="${albEsc(alb.name)}">${albEsc(alb.name)}</span>
-            <span class="tr-alb-cover-sub">${photos.length} 张图片</span>
+            <span class="tr-alb-cover-sub">${photoCount} 张图片</span>
           </div>
           <button type="button" class="tr-alb-more-btn" data-shelf-del="${albEsc(alb.id)}" title="图库操作（删除）">⋯</button>
         </div>
@@ -931,7 +992,8 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
       albState.selectedIds.clear();
       const sInp = modal.querySelector('#tr_alb_search');
       if (sInp) sInp.value = '';
-      renderAlbumUI(modal, getLiveCfg(liveCfg), showToast, copyFn);
+      // 进入相册必须走带照片加载等待的路径，不能在照片元数据还没加载完时直接渲染空列表
+      renderAlbumTab(modal, getLiveCfg(liveCfg), showToast, copyFn);
     });
   });
 
@@ -964,6 +1026,36 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
   }
 }
 
+function maybeNotifyAlbumArchive(totalCount, totalBytes, showToast) {
+  try {
+    const gb = Number(totalBytes) || 0;
+    const mb = gb / 1048576;
+    const thresholds = [
+      { key: 'count:500', hit: totalCount >= 500 },
+      { key: 'count:1000', hit: totalCount >= 1000 },
+      { key: 'count:3000', hit: totalCount >= 3000 },
+      { key: 'count:10000', hit: totalCount >= 10000 },
+      { key: 'size:500', hit: mb >= 500 },
+      { key: 'size:1024', hit: mb >= 1024 },
+      { key: 'size:2048', hit: mb >= 2048 },
+      { key: 'size:4096', hit: mb >= 4096 },
+      { key: 'size:8192', hit: mb >= 8192 },
+    ];
+    const crossed = thresholds.filter((t) => t.hit);
+    if (crossed.length === 0) return;
+    const hitKey = crossed[crossed.length - 1].key;
+    const ls = (typeof getTopWin === 'function' ? getTopWin()?.localStorage : null) || (typeof localStorage !== 'undefined' ? localStorage : null);
+    const storeKey = 'st_moka_album_archive_remind_v1';
+    let lastKey = '';
+    try { lastKey = String(JSON.parse(ls?.getItem(storeKey) || '{}')?.key || ''); } catch {}
+    if (lastKey === hitKey) return;
+    try { ls?.setItem(storeKey, JSON.stringify({ key: hitKey, ts: Date.now() })); } catch {}
+    if (typeof showToast === 'function') {
+      showToast(`📦 图库已保存 ${totalCount} 张 / 约 ${mb.toFixed(1)} MB，建议进入图库后批量保存到本地备份；不会自动删除任何图片。`, false, { duration: 6500 });
+    }
+  } catch {}
+}
+
 function renderAlbumUI(modal, cfg, showToast, copyFn) {
   const liveCfg = getLiveCfg(cfg);
   if (liveCfg?.albumSortBy && !albState._sortSyncedFromCfg) {
@@ -990,9 +1082,27 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
   // ========== Level 1：全部图库封面视图 ==========
   if (!isInside) {
     const statEl = modal.querySelector('#tr_alb_storage_stat');
-    const totalBytes = albState.allPhotos.reduce((acc, p) => acc + (Number(p.sizeBytes) || 0), 0);
+    const summaries = albState.albumSummaries instanceof Map ? albState.albumSummaries : new Map();
+    let totalCount = 0;
+    let totalBytes = 0;
+    let haveSummaryCount = false;
+    for (const a of albState.albums) {
+      const sum = summaries.get(a.id);
+      if (sum) {
+        haveSummaryCount = true;
+        totalCount += Number(sum.count) || 0;
+        totalBytes += Number(sum.totalBytes) || 0;
+      }
+    }
+    if (!haveSummaryCount) {
+      totalCount = albState.allPhotos.length;
+      totalBytes = albState.allPhotos.reduce((acc, p) => acc + (Number(p.sizeBytes) || 0), 0);
+    } else if (totalBytes === 0 && albState.allPhotos.length > 0) {
+      totalBytes = albState.allPhotos.reduce((acc, p) => acc + (Number(p.sizeBytes) || 0), 0);
+    }
     const mbStr = (totalBytes / 1048576).toFixed(1);
-    if (statEl) statEl.textContent = `共 ${albState.albums.length} 本图库 · ${albState.allPhotos.length} 张图 · 本地占用约 ${mbStr} MB`;
+    if (statEl) statEl.textContent = `共 ${albState.albums.length} 本图库 · ${totalCount} 张图 · 本地占用约 ${mbStr} MB`;
+    maybeNotifyAlbumArchive(totalCount, totalBytes, showToast);
     renderAlbumShelf(modal, liveCfg, showToast, copyFn);
     return;
   }
@@ -1011,6 +1121,7 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
   const insideStat = modal.querySelector('#tr_alb_inside_stat');
   if (insideTitle) insideTitle.textContent = `📁 ${curAlbum.name}`;
   if (insideStat) insideStat.textContent = `本图库共 ${albumPhotos.length} 张图 · 约 ${(albumBytes / 1048576).toFixed(1)} MB`;
+  maybeNotifyAlbumArchive(albState.allPhotos.length, albState.allPhotos.reduce((acc, p) => acc + (Number(p.sizeBytes) || 0), 0), showToast);
 
   const blurChk = modal.querySelector('#tr_alb_blur_nsfw');
   const favChk = modal.querySelector('#tr_alb_only_fav');
@@ -1864,7 +1975,8 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
       albState.page = 1;
       renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
       const dupTxt = res.skippedDupCount > 0 ? `，跳过重复 ${res.skippedDupCount} 张` : '';
-      showToast(`✅ 已收入《${res.albumName}》${res.savedCount} 张（NSFW ${res.nsfwCount} / SFW ${res.sfwCount}${dupTxt}）`);
+      const batchTxt = res.truncated ? `；本批上限 ${res.batchLimit || 60} 张，剩余候选 ${res.remainingCandidates || 0} 张可再点一次继续` : '';
+      showToast(`✅ 已收入《${res.albumName}》${res.savedCount} 张（NSFW ${res.nsfwCount} / SFW ${res.sfwCount}${dupTxt}）${batchTxt}`);
     } catch (err) {
       const em = String(err?.message || err);
       if (st) st.textContent = `❌ ${em}`;
