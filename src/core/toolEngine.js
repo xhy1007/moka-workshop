@@ -1,5 +1,5 @@
 // ===== src/core/toolEngine.js =====
-// 统筹专属只读/验货工具引擎（14工具 · 严格仅限 preset 统筹模块）
+// 统筹/策划共享只读/验货工具引擎（19工具 · preset/card_mod 可用；质检可按原路径只读工作室简报/记录）
 const MKW_PresetTools = (() => {
   const CATALOG = [
     {
@@ -103,8 +103,8 @@ const MKW_PresetTools = (() => {
     {
       id: 'search_worldbook_entries',
       label: '世界书跨书检索',
-      desc: '按关键词跨世界书或指定世界书检索条目（纯只读）',
-      recommended: false,
+      desc: '按关键词跨世界书或指定世界书检索条目；传 bookName+uid 可读取完整正文（纯只读）',
+      recommended: true,
       parameters: {
         type: 'object',
         properties: {
@@ -132,7 +132,7 @@ const MKW_PresetTools = (() => {
       id: 'inspect_card_overview',
       label: '当前卡技术栈速览',
       desc: '查看当前角色卡绑定的世界书、局部正则/脚本与聊天变量概览',
-      recommended: false,
+      recommended: true,
       parameters: {
         type: 'object',
         properties: {},
@@ -208,16 +208,103 @@ const MKW_PresetTools = (() => {
         required: [],
       },
     },
+    {
+      id: 'read_asset_full',
+      label: '资产全文读取',
+      desc: '按 card/preset/global 与 regex/script 读取完整正则或脚本正文，支持分页；不再受列表截断限制',
+      recommended: true,
+      parameters: {
+        type: 'object',
+        properties: {
+          scope: { type: 'string', description: 'card(当前角色卡) | preset(当前预设) | global(全局)' },
+          kind: { type: 'string', description: 'regex 或 script' },
+          id: { type: 'string', description: '资产 id（优先）' },
+          name: { type: 'string', description: '资产名称（没有 id 时用）' },
+          offset: { type: 'integer', description: '从第几个字符开始读取，默认 0' },
+          limit: { type: 'integer', description: '读取字符数，默认 8000，上限 30000' },
+        },
+        required: ['scope', 'kind'],
+      },
+    },
+    {
+      id: 'search_asset_references',
+      label: '跨资产引用定位',
+      desc: '在角色卡局部正则/脚本、绑定/勾选世界书、当前预设条目/正则/脚本、全局正则/脚本中搜索变量名/关键词/宏，返回命中来源',
+      recommended: true,
+      parameters: {
+        type: 'object',
+        properties: {
+          keyword: { type: 'string', description: '要查找的变量名、字段、宏、标记或文本片段' },
+          scopes: { type: 'string', description: '可选：card,preset,global,worldbook 逗号分隔；默认全部' },
+          limit: { type: 'integer', description: '最多命中条数，默认 20，上限 60' },
+        },
+        required: ['keyword'],
+      },
+    },
+    {
+      id: 'read_studio_brief',
+      label: '读取工作室交接简报',
+      desc: '读取当前/指定工作室 Brief（目标、方案、决策、待办、约束、确认状态）；留空 id 可列出待处理简报',
+      recommended: true,
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '可选 Brief id；留空列出当前部门相关简报' },
+          includeLogs: { type: 'boolean', description: '是否附带该简报相关近期工作记录（默认 true）' },
+        },
+        required: [],
+      },
+    },
+    {
+      id: 'read_studio_log',
+      label: '读取工作室工作记录',
+      desc: '读取当前项目/部门近期结构化工作记录（方案、预览、应用、撤回、交接、确认等）',
+      recommended: false,
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: '可选项目 id' },
+          dept: { type: 'string', description: '可选部门：preset/chat/diag，留空全部' },
+          limit: { type: 'integer', description: '最多返回条数，默认 30，上限 100' },
+        },
+        required: [],
+      },
+    },
+    {
+      id: 'dry_run_asset_operations',
+      label: '资产操作统一预演',
+      desc: '在内存中预演 regexOperations / scriptOperations / presetOperations / worldbookOperations / globalOperations，返回命中目标、校验与禁删拦截结果（绝不写盘）',
+      recommended: true,
+      parameters: {
+        type: 'object',
+        properties: {
+          regexOperations: { type: 'array', description: '待预演 regexOperations', items: { type: 'object' } },
+          scriptOperations: { type: 'array', description: '待预演 scriptOperations', items: { type: 'object' } },
+          presetOperations: { type: 'array', description: '待预演 presetOperations', items: { type: 'object' } },
+          worldbookOperations: { type: 'array', description: '待预演 worldbookOperations', items: { type: 'object' } },
+          globalOperations: { type: 'array', description: '待预演 globalOperations', items: { type: 'object' } },
+        },
+        required: [],
+      },
+    },
   ];
 
   const TOOL_PACKS = {
     preset_edit: {
       label: '改预设/缝合',
-      ids: ['search_presets', 'read_file_basket', 'dry_run_preset_patch', 'diff_two_presets', 'audit_preset_integrity'],
+      ids: ['search_presets', 'read_file_basket', 'dry_run_preset_patch', 'dry_run_asset_operations', 'diff_two_presets', 'audit_preset_integrity', 'read_asset_full', 'search_asset_references', 'read_studio_brief', 'read_studio_log'],
+    },
+    card_edit: {
+      label: '改卡/世界书',
+      ids: ['inspect_card_overview', 'search_worldbook_entries', 'inspect_regex_scripts', 'read_asset_full', 'search_asset_references', 'read_file_basket', 'validate_syntax_and_macros', 'dry_run_asset_operations', 'test_regex_live', 'sample_chat_floors', 'read_studio_brief', 'read_studio_log'],
+    },
+    card_script: {
+      label: '改卡脚本/正则',
+      ids: ['inspect_card_overview', 'inspect_regex_scripts', 'read_asset_full', 'search_asset_references', 'validate_syntax_and_macros', 'dry_run_asset_operations', 'test_regex_live'],
     },
     troubleshoot: {
       label: '排雷/查插件',
-      ids: ['inspect_st_environment', 'inspect_extension_detail', 'inspect_regex_scripts', 'sample_chat_floors', 'test_regex_live', 'inspect_chat_variables'],
+      ids: ['inspect_st_environment', 'inspect_extension_detail', 'inspect_regex_scripts', 'read_asset_full', 'search_asset_references', 'sample_chat_floors', 'test_regex_live', 'inspect_chat_variables', 'validate_syntax_and_macros', 'read_studio_brief', 'read_studio_log'],
     },
   };
 
@@ -347,14 +434,15 @@ const MKW_PresetTools = (() => {
   }
 
   function getToolDefinitions(selectedIds = null, moduleKey = '') {
-    // 严格作用域隔离：仅统筹（preset）模块可获取业务工具，其他模块一律返回空数组
-    if (moduleKey !== 'preset') return [];
+    // 统筹与策划均可使用共享只读/验货工具；其他模块保持旧边界（质检通过自身诊断上下文只读）
+    if (!['preset', 'card_mod', 'chat'].includes(String(moduleKey || ''))) return [];
+    const deptLabel = String(moduleKey || '') === 'preset' ? '统筹' : '策划';
     const wanted = new Set(Array.isArray(selectedIds) ? selectedIds : RECOMMENDED_IDS);
     return CATALOG.filter((t) => wanted.has(t.id)).map((t) => ({
       type: 'function',
       function: {
         name: t.id,
-        description: `【统筹只读工具】${t.label}：${t.desc}`,
+        description: `【${deptLabel}只读工具】${t.label}：${t.desc}`,
         parameters: t.parameters,
       },
     }));
@@ -414,14 +502,146 @@ const MKW_PresetTools = (() => {
     return new RegExp(s, String(fallbackFlags || 'g'));
   }
 
-  async function executeTool(toolCall, ctxBag = {}) {
-    if (ctxBag.moduleKey !== 'preset') {
-      return { ok: false, summary: '作用域拦截', resultText: '安全拦截：业务工具仅允许在「统筹」模块调用。' };
+  function getToolTopWin() {
+    return typeof getTopWin === 'function' ? getTopWin() : (typeof window !== 'undefined' ? window : {});
+  }
+
+  function getToolPresetRaw() {
+    try {
+      const topWin = getToolTopWin();
+      const raw = topWin?.TavernHelper?.getPreset?.('in_use');
+      if (raw && typeof raw === 'object') return raw;
+      const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+      return ctx?.chatCompletionSettings || topWin?.oai_settings || null;
+    } catch { return null; }
+  }
+
+  function normalizeToolAsset(scope, kind, rawObj, idx) {
+    const raw = rawObj && typeof rawObj === 'object' ? rawObj : {};
+    const isRegex = kind === 'regex';
+    const name = isRegex
+      ? String(raw.scriptName || raw.name || raw.id || `正则#${idx + 1}`)
+      : String(raw.name || raw.scriptName || raw.id || `脚本#${idx + 1}`);
+    const id = String(raw.id || raw.scriptName || raw.name || `${scope}_${kind}_${idx}`);
+    const content = isRegex
+      ? { findRegex: String(raw.findRegex || ''), replaceString: String(raw.replaceString || '') }
+      : String(raw.content || '');
+    const fullText = isRegex ? `${content.findRegex}\n${content.replaceString}` : content;
+    return {
+      scope,
+      kind,
+      id,
+      name,
+      enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : !raw.disabled,
+      disabled: raw.disabled !== undefined ? Boolean(raw.disabled) : (raw.enabled !== undefined ? !raw.enabled : false),
+      content,
+      fullText,
+      index: idx,
+      meta: raw,
+    };
+  }
+
+  async function readToolAssetCollection(scope, kind) {
+    const sc = String(scope || '').trim().toLowerCase();
+    const kd = String(kind || '').trim().toLowerCase();
+    if (!['card', 'preset', 'global'].includes(sc)) return [];
+    if (!['regex', 'script'].includes(kd)) return [];
+    const out = [];
+    try {
+      if (sc === 'card') {
+        const info = typeof inspectCurrentCharacterCard === 'function' ? inspectCurrentCharacterCard() : null;
+        if (!info?.available) return [];
+        const arr = kd === 'regex' ? (info.regexScripts || []) : (info.helperScripts || []);
+        arr.forEach((raw, idx) => out.push(normalizeToolAsset('card', kd, raw, idx)));
+        return out;
+      }
+      if (sc === 'preset') {
+        const rawP = getToolPresetRaw();
+        const ext = rawP?.extensions && typeof rawP.extensions === 'object' ? rawP.extensions : {};
+        let arr = [];
+        if (kd === 'regex') {
+          arr = [
+            ...(Array.isArray(ext?.SPreset?.RegexBinding?.regexes) ? ext.SPreset.RegexBinding.regexes : []),
+            ...(Array.isArray(ext?.regex_scripts) ? ext.regex_scripts : []),
+          ];
+        } else {
+          const th = ext?.tavern_helper;
+          if (Array.isArray(th?.scripts)) arr.push(...th.scripts);
+          else if (Array.isArray(th)) arr.push(...th);
+          if (Array.isArray(ext?.TavernHelper_scripts)) arr.push(...ext.TavernHelper_scripts);
+          if (Array.isArray(ext?.tavern_helper_scripts)) arr.push(...ext.tavern_helper_scripts);
+          if (Array.isArray(rawP?.TavernHelper_scripts)) arr.push(...rawP.TavernHelper_scripts);
+          if (Array.isArray(rawP?.tavern_helper)) arr.push(...rawP.tavern_helper);
+        }
+        arr.forEach((raw, idx) => out.push(normalizeToolAsset('preset', kd, raw, idx)));
+        return out;
+      }
+      if (sc === 'global') {
+        let scan = null;
+        try { if (typeof scanEnvironmentAssets === 'function') scan = await scanEnvironmentAssets(); } catch {}
+        const arr = kd === 'regex'
+          ? (scan?.globalAssets?.allGlobalRegexes || scan?.globalAssets?.regexes || [])
+          : (scan?.globalAssets?.allGlobalScripts || scan?.globalAssets?.scripts || []);
+        arr.forEach((item, idx) => out.push(normalizeToolAsset('global', kd, item?.raw || item, idx)));
+        return out;
+      }
+    } catch {}
+    return out;
+  }
+
+  function findToolAsset(list, id, name) {
+    const sid = String(id || '').trim();
+    const sname = String(name || '').trim();
+    if (sid) {
+      const hit = list.find((x) => String(x.id || '') === sid);
+      if (hit) return hit;
     }
+    if (sname) {
+      const exact = list.filter((x) => String(x.name || '') === sname);
+      if (exact.length === 1) return exact[0];
+      const lower = sname.toLowerCase();
+      const ci = list.filter((x) => String(x.name || '').toLowerCase() === lower);
+      if (ci.length === 1) return ci[0];
+    }
+    return null;
+  }
+
+  function flattenToolWorldbookEntries(ctxBag) {
+    const out = [];
+    const pushBook = (bookName, entries) => {
+      const arr = Array.isArray(entries) ? entries : (entries && typeof entries === 'object' ? Object.values(entries) : []);
+      arr.forEach((e) => {
+        if (e && typeof e === 'object') out.push({ book: String(bookName || e.book || e.bookName || ''), entry: e });
+      });
+    };
+    try {
+      const items = Array.isArray(ctxBag?.wbItems) ? ctxBag.wbItems : [];
+      items.forEach((item) => {
+        if (!item || typeof item !== 'object') return;
+        if (Array.isArray(item.entries)) pushBook(item.bookName || item.book || item.name || '', item.entries);
+        else if (item.entries && typeof item.entries === 'object') pushBook(item.bookName || item.book || item.name || '', item.entries);
+        else pushBook(item.book || item.bookName || '', [item]);
+      });
+      if (out.length === 0 && typeof getCurrentCharInfo === 'function') {
+        const bound = String(getCurrentCharInfo()?.boundBook || '').trim();
+        if (bound && typeof loadWorldbookData === 'function') {
+          // loadWorldbookData 是异步；下方 search_asset_references 分支会 await 补充绑定书
+        }
+      }
+    } catch {}
+    return out;
+  }
+
+  async function executeTool(toolCall, ctxBag = {}) {
     const rawFnName = String(toolCall?.function?.name || '').trim();
     const fnName = rawFnName === 'read_basket_file' ? 'read_file_basket' : rawFnName;
+    const modKey = String(ctxBag.moduleKey || '');
+    const diagStudioRead = modKey === 'diag' && ['read_studio_brief', 'read_studio_log'].includes(fnName);
+    if (!['preset', 'card_mod', 'chat'].includes(modKey) && !diagStudioRead) {
+      return { ok: false, summary: '作用域拦截', resultText: '安全拦截：业务工具仅允许在「统筹」或「策划」模块调用（质检仅可只读检修工作室简报/记录）。' };
+    }
     if (!CATALOG_BY_ID[fnName]) {
-      return { ok: false, summary: '未知工具', resultText: `未知统筹工具：${rawFnName}` };
+      return { ok: false, summary: '未知工具', resultText: `未知工具：${rawFnName}` };
     }
     let args = {};
     try {
@@ -1058,6 +1278,241 @@ const MKW_PresetTools = (() => {
             appliedCount: sim?.appliedCount ?? validOps.length,
             resultingEntryCount: Array.isArray(sim?.entries) ? sim.entries.length : curEntries.length,
           }, null, 2),
+        };
+      }
+
+      if (fnName === 'read_studio_brief') {
+        if (typeof MKW_StudioWorkspace === 'undefined') {
+          return { ok: false, summary: '工作室数据层未加载', resultText: '工作室数据层未加载。' };
+        }
+        const studioDept = ctxBag.moduleKey === 'preset' ? 'preset' : (ctxBag.moduleKey === 'diag' ? 'diag' : 'chat');
+        const bid = String(args.id || args.briefId || '').trim();
+        if (!bid) {
+          const list = MKW_StudioWorkspace.listBriefs({ dept: studioDept }).slice(0, 15).map((b) => ({
+            id: b.id, title: b.title, fromDept: b.fromDept, toDept: b.toDept, status: b.status, goal: b.goal, updatedAt: b.updatedAt,
+          }));
+          return { ok: true, summary: '工作室简报 ' + list.length + ' 条', resultText: JSON.stringify(list, null, 2) };
+        }
+        const brief = MKW_StudioWorkspace.readBriefForTool(bid);
+        if (!brief) return { ok: false, summary: '未找到简报', resultText: '未找到工作室简报：' + bid };
+        const out = { ...brief };
+        if (args.includeLogs !== false) out.logs = MKW_StudioWorkspace.listLogs({ projectId: brief.projectId, limit: 20 });
+        return { ok: true, summary: '读取工作室简报：' + brief.title, resultText: JSON.stringify(out, null, 2).slice(0, 18000) };
+      }
+
+      if (fnName === 'read_studio_log') {
+        if (typeof MKW_StudioWorkspace === 'undefined') {
+          return { ok: false, summary: '工作室数据层未加载', resultText: '工作室数据层未加载。' };
+        }
+        const studioDept = String(args.dept || '').trim() || (ctxBag.moduleKey === 'preset' ? 'preset' : (ctxBag.moduleKey === 'diag' ? 'diag' : ''));
+        const logs = MKW_StudioWorkspace.listLogs({
+          projectId: String(args.projectId || '').trim(),
+          dept: studioDept,
+          limit: Math.max(1, Math.min(100, Number(args.limit) || 30)),
+        });
+        return { ok: true, summary: '工作室记录 ' + logs.length + ' 条', resultText: JSON.stringify(logs, null, 2).slice(0, 18000) };
+      }
+
+      if (fnName === 'read_asset_full') {
+        const scope = String(args.scope || '').trim().toLowerCase();
+        const kind = String(args.kind || '').trim().toLowerCase();
+        if (!['card', 'preset', 'global'].includes(scope) || !['regex', 'script'].includes(kind)) {
+          return { ok: false, summary: '参数错误', resultText: 'read_asset_full 需要 scope=card|preset|global 且 kind=regex|script。' };
+        }
+        const list = await readToolAssetCollection(scope, kind);
+        const id = String(args.id || '').trim();
+        const name = String(args.name || '').trim();
+        if (!id && !name) {
+          return {
+            ok: true,
+            summary: `${scope}/${kind} 共 ${list.length} 项（仅索引）`,
+            resultText: JSON.stringify({
+              scope, kind, count: list.length,
+              items: list.slice(0, 80).map((x) => ({ id: x.id, name: x.name, enabled: x.enabled, length: x.fullText.length })),
+              hint: '传 id 或 name 读取完整正文；大内容可配合 offset/limit 分页',
+            }, null, 2),
+          };
+        }
+        const hit = id ? list.find((x) => String(x.id) === id) : findToolAsset(list, '', name);
+        if (!hit) return { ok: false, summary: '未找到资产', resultText: `未找到 ${scope}/${kind}「${id || name}」，请先不带参数列出索引。` };
+        const offset = Math.max(0, Math.min(10000000, Math.floor(Number(args.offset) || 0)));
+        const limit = Math.max(1, Math.min(30000, Math.floor(Number(args.limit) || 8000)));
+        if (kind === 'regex') {
+          const findRegex = String(hit.content?.findRegex || '');
+          const replaceAll = String(hit.content?.replaceString || '');
+          const replaceSlice = replaceAll.slice(offset, offset + limit);
+          return {
+            ok: true,
+            summary: `读取 ${scope} 正则「${hit.name}」`,
+            resultText: JSON.stringify({
+              scope, kind, id: hit.id, name: hit.name, enabled: hit.enabled,
+              findRegex,
+              replaceString: replaceSlice,
+              replaceLength: replaceAll.length,
+              replaceOffset: offset,
+              nextOffset: offset + replaceSlice.length < replaceAll.length ? offset + replaceSlice.length : null,
+            }, null, 2),
+          };
+        }
+        const allText = String(hit.content || '');
+        const slice = allText.slice(offset, offset + limit);
+        return {
+          ok: true,
+          summary: `读取 ${scope} 脚本「${hit.name}」`,
+          resultText: JSON.stringify({
+            scope, kind, id: hit.id, name: hit.name, enabled: hit.enabled,
+            content: slice,
+            length: allText.length,
+            offset,
+            nextOffset: offset + slice.length < allText.length ? offset + slice.length : null,
+            meta: {
+              info: hit.meta?.info || '',
+              button: hit.meta?.button || null,
+              type: hit.meta?.type || '',
+            },
+          }, null, 2),
+        };
+      }
+
+      if (fnName === 'search_asset_references') {
+        const kw = String(args.keyword || '').trim().toLowerCase();
+        if (!kw) return { ok: false, summary: '参数错误', resultText: 'search_asset_references 需要 keyword。' };
+        const scopesRaw = String(args.scopes || 'card,preset,global,worldbook').toLowerCase();
+        const scopes = new Set(scopesRaw.split(/[,，\s]+/).map((x) => x.trim()).filter(Boolean));
+        const limit = Math.max(1, Math.min(60, Math.floor(Number(args.limit) || 20)));
+        const hits = [];
+        const addHit = (scope, kind, extra, fullText, name) => {
+          const text = String(fullText || '');
+          const pos = text.toLowerCase().indexOf(kw);
+          if (pos < 0 && !String(name || '').toLowerCase().includes(kw)) return;
+          const start = Math.max(0, pos - 60);
+          hits.push({
+            scope, kind, ...extra,
+            name: String(name || ''),
+            snippet: pos >= 0 ? text.slice(start, pos + kw.length + 160) : text.slice(0, 220),
+          });
+        };
+        for (const kind of ['regex', 'script']) {
+          for (const scope of ['card', 'preset', 'global']) {
+            if (!scopes.has(scope)) continue;
+            const list = await readToolAssetCollection(scope, kind);
+            for (const x of list) addHit(scope, kind, { id: x.id, enabled: x.enabled }, x.fullText, x.name);
+          }
+        }
+        if (scopes.has('worldbook')) {
+          const wbHits = flattenToolWorldbookEntries(ctxBag);
+          try {
+            const bound = typeof getCurrentCharInfo === 'function' ? String(getCurrentCharInfo()?.boundBook || '').trim() : '';
+            if (bound && typeof loadWorldbookData === 'function') {
+              const data = await loadWorldbookData(bound);
+              const arr = data?.entries && typeof data.entries === 'object' ? Object.values(data.entries) : [];
+              arr.forEach((entry) => wbHits.push({ book: bound, entry }));
+            }
+          } catch {}
+          const seen = new Set();
+          for (const it of wbHits) {
+            const e = it.entry;
+            const key = `${it.book}::${e?.uid ?? e?.comment ?? ''}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const text = [e?.comment || e?.name || '', ...(Array.isArray(e?.key) ? e.key : []), String(e?.content || '')].join('\n');
+            addHit('worldbook', 'worldbook_entry', { book: it.book, uid: e?.uid ?? null, enabled: e?.enabled !== undefined ? Boolean(e.enabled) : !e?.disable }, text, e?.comment || e?.name || '');
+          }
+        }
+        if (scopes.has('preset')) {
+          const entries = Array.isArray(ctxBag?.currentEntries) ? ctxBag.currentEntries : [];
+          entries.forEach((e, idx) => {
+            const text = [e?.name || e?.identifier || '', String(e?.content || '')].join('\n');
+            addHit('preset', 'preset_entry', { id: e?.id || e?.identifier || `entry_${idx}`, enabled: e?.enabled !== false }, text, e?.name || e?.identifier || `条目#${idx + 1}`);
+          });
+        }
+        return {
+          ok: true,
+          summary: `跨资产引用搜索「${kw}」命中 ${Math.min(hits.length, limit)}/${hits.length} 项`,
+          resultText: JSON.stringify({ keyword: kw, total: hits.length, hits: hits.slice(0, limit) }, null, 2),
+        };
+      }
+
+      if (fnName === 'dry_run_asset_operations') {
+        const isDeleteAction = (op) => ['delete', 'remove', 'drop'].includes(String(op?.action || '').toLowerCase());
+        const regexOps = Array.isArray(args.regexOperations) ? args.regexOperations : [];
+        const scriptOps = Array.isArray(args.scriptOperations) ? args.scriptOperations : [];
+        const presetOps = Array.isArray(args.presetOperations) ? args.presetOperations : [];
+        const wbOps = Array.isArray(args.worldbookOperations) ? args.worldbookOperations : [];
+        const globalOps = Array.isArray(args.globalOperations) ? args.globalOperations : [];
+        const blocked = [];
+        const planned = [];
+        const allowed = new Set(['create', 'update', 'patch', 'toggle']);
+        const checkOps = async (ops, kind) => {
+          for (const op of ops) {
+            if (!op || typeof op !== 'object') continue;
+            if (isDeleteAction(op)) {
+              blocked.push({ kind, action: String(op?.action || ''), name: op?.scriptName || op?.name || op?.id || '', reason: '工坊禁止删除资产，只能启停/开关；请玩家到酒馆手动删除' });
+              continue;
+            }
+            const action = String(op?.action || '').toLowerCase();
+            if (!allowed.has(action)) {
+              blocked.push({ kind, action, name: op?.scriptName || op?.name || op?.id || '', reason: '只允许 create/update/patch/toggle' });
+              continue;
+            }
+            if (kind === 'regex' || kind === 'script') {
+              const scope = String(op?.scope || 'card').toLowerCase();
+              if (!['card', 'preset', 'global'].includes(scope)) {
+                blocked.push({ kind, scope, name: op?.scriptName || op?.name || '', reason: 'scope 只能是 card/preset/global' });
+                continue;
+              }
+              const list = await readToolAssetCollection(scope, kind);
+              const id = String(op?.id || '').trim();
+              const name = String(op?.scriptName || op?.name || '').trim();
+              let hit = null;
+              if (action !== 'create') {
+                hit = id ? list.find((x) => String(x.id) === id) : findToolAsset(list, '', name);
+                if (!hit) {
+                  blocked.push({ kind, scope, action, id, name, reason: '未找到目标资产（同名多项或用错 scope 均不会自动猜）' });
+                  continue;
+                }
+              }
+              if (action === 'create' && !name) {
+                blocked.push({ kind, scope, name: '', reason: 'create 需要名称' });
+                continue;
+              }
+              if (kind === 'regex' && op.findRegex) {
+                try { parseRegexInput(String(op.findRegex)); } catch (err) {
+                  blocked.push({ kind, scope, name: name || hit?.name || '', reason: `正则语法错误：${err?.message || err}` });
+                  continue;
+                }
+              }
+              const textForPatch = kind === 'script'
+                ? String(hit?.content || '')
+                : `${String(hit?.content?.findRegex || '')}\n${String(hit?.content?.replaceString || '')}`;
+              if (action === 'patch') {
+                const patches = Array.isArray(op.patches) ? op.patches : [];
+                if (patches.length === 0) blocked.push({ kind, scope, name: hit?.name || name, reason: 'patch 需要 patches 数组' });
+                else if (patches.some((pt) => !pt?.find || !textForPatch.includes(String(pt.find)))) {
+                  blocked.push({ kind, scope, name: hit?.name || name, reason: 'patch 片段未在目标正文中唯一命中' });
+                } else planned.push({ kind, scope, action, id: hit?.id || '', name: hit?.name || name, patchCount: patches.length });
+              } else {
+                planned.push({ kind, scope, action, id: hit?.id || '', name: hit?.name || name });
+              }
+              continue;
+            }
+            planned.push({ kind, action, name: op?.scriptName || op?.name || op?.id || op?.book || '' });
+          }
+        };
+        await checkOps(regexOps, 'regex');
+        await checkOps(scriptOps, 'script');
+        if (typeof MKW_PresetAi !== 'undefined' && typeof MKW_PresetAi.validatePresetOperations === 'function' && presetOps.length > 0) {
+          const curEntries = Array.isArray(ctxBag?.currentEntries) ? ctxBag.currentEntries : [];
+          const { validOps, blockedOps } = MKW_PresetAi.validatePresetOperations(presetOps, curEntries);
+          validOps.forEach((op) => planned.push({ kind: 'preset', action: op?.action, id: op?.id || op?.identifier || '', name: op?.name || '' }));
+          blockedOps.forEach((b) => blocked.push({ kind: 'preset', action: b?.action ?? b?.op?.action, name: b?.name || b?.id || '', reason: b?._blockReason || b?.reason || '校验拦截' }));
+        }
+        [...wbOps].forEach((op) => { if (isDeleteAction(op)) blocked.push({ kind: 'worldbook', action: 'delete', name: op?.book || '', reason: '禁止删除世界书条目；可改用 toggle 或请玩家手动删除' }); else planned.push({ kind: 'worldbook', action: op?.action, name: op?.book || '' }); });
+        [...globalOps].forEach((op) => { if (isDeleteAction(op)) blocked.push({ kind: 'global', action: 'delete', name: op?.scriptName || op?.name || '', reason: '禁止删除全局资产；可改用 toggle' }); else planned.push({ kind: 'global', action: op?.action, target: op?.target, name: op?.scriptName || op?.name || '' }); });
+        return {
+          ok: true,
+          summary: `预演通过 ${planned.length} 项，拦截 ${blocked.length} 项`,
+          resultText: JSON.stringify({ validCount: planned.length, blockedCount: blocked.length, planned, blocked }, null, 2),
         };
       }
 

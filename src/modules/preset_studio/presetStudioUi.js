@@ -603,6 +603,7 @@ const MKW_PresetStudioUi = (function () {
       if (idx !== -1) basketFiles[idx] = { ...item, id: basketFiles[idx].id };
       else basketFiles.push(item);
       await persistBasket();
+      try { if (typeof MKW_FileLibrary !== 'undefined') await MKW_FileLibrary.migrateBasket(basketFiles); } catch {}
       return item;
     }
 
@@ -675,6 +676,10 @@ const MKW_PresetStudioUi = (function () {
             }
             if (basketFiles.length > 0) await persistBasket();
           }
+          if (basketFiles.length > 0) {
+            try { if (typeof MKW_FileLibrary !== 'undefined') await MKW_FileLibrary.migrateBasket(basketFiles); } catch {}
+          }
+          try { if (typeof MKW_FileLibrary !== 'undefined') await MKW_FileLibrary.loadLibrary(false); } catch {}
         } catch {
           basketFiles = [];
         }
@@ -1168,7 +1173,7 @@ const MKW_PresetStudioUi = (function () {
 
     function renderExtDrawerHtml() {
       if (!activeExtId && externalPresets.length > 0) activeExtId = externalPresets[0].id;
-      return MKW_PresetStudioTemplates.renderExtDrawerHtml({ externalPresets, activeExtId, extPresetPageLimits });
+      return MKW_PresetStudioTemplates.renderExtDrawerHtml({ externalPresets, activeExtId, extPresetPageLimits, targetPresetName: getCurPresetName() });
     }
 
     function renderWbDrawerHtml() {
@@ -1210,7 +1215,9 @@ const MKW_PresetStudioUi = (function () {
     }
 
     function renderBasketDrawerHtml() {
-      return MKW_PresetStudioTemplates.renderBasketDrawerHtml({ basketFiles });
+      let sharedLibraryFiles = [];
+      try { if (typeof MKW_FileLibrary !== 'undefined') sharedLibraryFiles = MKW_FileLibrary.getCached(); } catch {}
+      return MKW_PresetStudioTemplates.renderBasketDrawerHtml({ basketFiles, sharedLibraryFiles });
     }
 
     function renderHostAssetsDrawerHtml() {
@@ -1227,7 +1234,7 @@ const MKW_PresetStudioUi = (function () {
           const pt = draft?.presetTools && typeof draft.presetTools === 'object' ? draft.presetTools : {};
           const defSel = typeof MKW_PresetTools !== 'undefined'
             ? MKW_PresetTools.RECOMMENDED_IDS
-            : ['search_presets', 'inspect_regex_scripts', 'read_file_basket', 'sample_chat_floors', 'test_regex_live', 'dry_run_preset_patch'];
+            : ['search_presets', 'inspect_regex_scripts', 'read_file_basket', 'sample_chat_floors', 'test_regex_live', 'dry_run_preset_patch', 'search_worldbook_entries', 'inspect_card_overview', 'read_asset_full', 'search_asset_references', 'dry_run_asset_operations'];
           const curSelected = Array.isArray(pt.selected) ? pt.selected.map(String) : [...defSel];
           const curMaxRounds = Number.isFinite(Number(pt.maxRounds)) ? Math.max(0, Math.round(Number(pt.maxRounds))) : 4;
           next = {
@@ -1330,7 +1337,7 @@ const MKW_PresetStudioUi = (function () {
           ? [...MKW_PresetTools.RECOMMENDED_IDS]
           : ['search_presets', 'inspect_regex_scripts', 'read_file_basket', 'sample_chat_floors', 'test_regex_live', 'dry_run_preset_patch'];
         savePresetToolsCfg({ selected: rec });
-        notify('已恢复推荐默认 6 件套工具', 'info');
+        notify(`已恢复推荐默认 ${rec.length} 件套工具`, 'info');
         refreshToolsDrawerInPlace();
       });
       scope.querySelectorAll('.mkw-ps-tool-pack').forEach((btn) => {
@@ -1655,8 +1662,8 @@ const MKW_PresetStudioUi = (function () {
         rxOpsHtml = `
           <div style="margin-top:8px;padding:8px;border-radius:9px;border:1px solid var(--tr-bd);background:var(--tr-bg);display:flex;flex-direction:column;gap:6px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-              <span style="font-weight:700;font-size:12px;">🧩 新建角色卡局部正则（已选 ${rxSelectedCount}/${validRxOps.length} 项 · 绝不覆盖原正则）</span>
-              ${msg.rxApplied ? '<span style="font-size:11px;color:var(--tr-ok,#20573E);font-weight:700;">✅ 已新建到角色卡</span>' : ''}
+              <span style="font-weight:700;font-size:12px;">🧩 持久化资产改动（已选 ${rxSelectedCount}/${validRxOps.length} 项 · 角色卡/预设/全局正则脚本 · 禁删）</span>
+              ${msg.rxApplied ? '<span style="font-size:11px;color:var(--tr-ok,#20573E);font-weight:700;">✅ 已写入持久化资产</span>' : ''}
             </div>
             ${validRxOps.map((op, rIdx) => {
               const checked = op._selected !== false;
@@ -1667,10 +1674,10 @@ const MKW_PresetStudioUi = (function () {
                     <input type="checkbox" class="mkw-ps-rx-chk" data-midx="${msgIdx}" data-ridx="${rIdx}" ${checked ? 'checked' : ''} ${msg.rxApplied ? 'disabled' : ''} style="margin-top:2px;flex-shrink:0;" />
                     <div style="flex:1;min-width:0;">
                       <div>
-                        <span style="display:inline-block;padding:1px 5px;border-radius:4px;background:var(--tr-accent-soft);color:var(--tr-accent);font-weight:700;font-size:10.5px;margin-right:4px;">新建局部正则</span>
-                        <strong>${esc(op.scriptName || '新建局部正则')}</strong>
+                        <span style="display:inline-block;padding:1px 5px;border-radius:4px;background:var(--tr-accent-soft);color:var(--tr-accent);font-weight:700;font-size:10.5px;margin-right:4px;">${esc((op.scope || 'card') + '/' + ((op.kind || op.assetKind) === 'field' ? '字段' : ((op.kind || op.assetKind) === 'script' ? '脚本' : '正则')) + '/' + (op.action || 'create'))}</span>
+                        <strong>${esc(op.scriptName || op.name || op.field || '未命名资产')}</strong>
                       </div>
-                      <div class="tr-muted" style="font-size:10.5px;margin-top:2px;">匹配：<code>${esc(String(op.findRegex || '').slice(0, 80))}</code> · 替换正文 ${repStr.length} 字</div>
+                      <div class="tr-muted" style="font-size:10.5px;margin-top:2px;">${(op.kind || op.assetKind) === 'field' ? ('角色卡字段 ' + esc(String(op.field || '')) + ' · 内容 ' + String(op.content || '').length + ' 字') : ((op.kind || op.assetKind) === 'script' ? ('脚本正文 ' + String(op.content || '').length + ' 字') : ('匹配：<code>' + esc(String(op.findRegex || '').slice(0, 80)) + '</code> · 替换正文 ' + repStr.length + ' 字'))}</div>
                       ${op.reason ? `<div class="tr-muted" style="font-size:10.5px;margin-top:2px;">${esc(op.reason)}</div>` : ''}
                       <details style="margin-top:3px;"><summary style="cursor:pointer;font-size:10.5px;color:var(--tr-accent);">查看正则替换内容</summary><pre style="margin:4px 0 0;padding:5px;border-radius:5px;background:var(--tr-bg);white-space:pre-wrap;word-break:break-word;font-size:10.5px;max-height:260px;overflow:auto;">${esc(repStr)}</pre></details>
                     </div>
@@ -1684,8 +1691,8 @@ const MKW_PresetStudioUi = (function () {
               </div>
             ` : ''}
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:2px;">
-              <button type="button" class="tr-btn xs mkw-ps-rx-apply" data-midx="${msgIdx}" ${msg.rxApplied || rxSelectedCount === 0 ? 'disabled' : ''}>✅ 确认新建局部正则 (${rxSelectedCount})</button>
-              ${msg.rxApplied && msg.rxSnapshot ? `<button type="button" class="tr-btn xs warn mkw-ps-rx-undo" data-midx="${msgIdx}">↩️ 撤回新建正则</button>` : ''}
+              <button type="button" class="tr-btn xs mkw-ps-rx-apply" data-midx="${msgIdx}" ${msg.rxApplied || rxSelectedCount === 0 ? 'disabled' : ''}>✅ 确认写入资产改动 (${rxSelectedCount})</button>
+              ${msg.rxApplied && (msg.rxSnapshot || msg.rxGlobalSnapshotId || msg.rxPresetApplied) ? `<button type="button" class="tr-btn xs warn mkw-ps-rx-undo" data-midx="${msgIdx}">↩️ 撤回本次资产改动</button>` : ''}
             </div>
           </div>
         `;
@@ -2523,66 +2530,80 @@ const MKW_PresetStudioUi = (function () {
         });
       });
 
-      // 确认新建角色卡局部正则（绝不覆写原正则，撞名自动加后缀，支持一键撤回）
+      // 确认执行持久化资产操作（角色卡/预设/全局正则脚本；禁删，支持快照撤回）
       bindRoot.querySelectorAll('.mkw-ps-rx-apply').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const msg = history[Number(btn.dataset.midx)];
-          const pickedRx = (msg?.validRxOps || []).filter((op) => op._selected !== false);
-          if (pickedRx.length === 0) return;
-          if (typeof applyCardOperations !== 'function') {
-            return notify('角色卡正则写入引擎未就绪', 'error');
+          const picked = (msg?.validRxOps || []).filter((op) => op._selected !== false);
+          if (picked.length === 0) return;
+          if (typeof MKW_AssetEngine === 'undefined') {
+            return notify('资产写入引擎未就绪', 'error');
           }
           btn.disabled = true;
           try {
-            const curCard = typeof inspectCurrentCharacterCard === 'function' ? inspectCurrentCharacterCard() : null;
-            if (!curCard?.available) {
-              btn.disabled = false;
-              return notify('请先打开一张角色卡再新建局部正则', 'warning');
+            const fieldOps = picked.filter((op) => (op.kind || op.assetKind) === 'field').map((op) => ({ ...op, target: 'field' }));
+            const regexOperations = picked.filter((op) => (op.kind || op.assetKind || 'regex') === 'regex').map((op) => ({ ...op, scope: op.scope || 'card' }));
+            const scriptOperations = picked.filter((op) => (op.kind || op.assetKind) === 'script').map((op) => ({ ...op, scope: op.scope || 'card' }));
+            let fieldRes = null;
+            if (fieldOps.length > 0) {
+              if (typeof applyCardOperations !== 'function') { btn.disabled = false; return notify('角色卡字段写入引擎未就绪', 'error'); }
+              fieldRes = await applyCardOperations(fieldOps);
             }
-            const existingNames = new Set((curCard.regexScripts || []).map((r) => String(r?.scriptName || '').trim()));
-            const safeOps = pickedRx.map((op) => {
-              let nm = String(op.scriptName || '新建局部正则').trim();
-              if (existingNames.has(nm)) {
-                let n = 2;
-                while (existingNames.has(`${nm} (新版${n > 2 ? n : ''})`)) n++;
-                nm = `${nm} (新版${n > 2 ? n : ''})`;
-              }
-              existingNames.add(nm);
-              return { ...op, target: 'regex', action: 'create', scriptName: nm, id: undefined };
-            });
-            const res = await applyCardOperations(safeOps);
-            if (!res || !res.stats || (res.stats.regex || 0) <= 0) {
+            let res = null;
+            if (regexOperations.length > 0 || scriptOperations.length > 0) {
+              res = await MKW_AssetEngine.applyAssetOperations({
+                regexOperations,
+                scriptOperations,
+                moduleKey: 'preset',
+                presetName: msg.presetName || (typeof MKW_PresetManager !== 'undefined' && MKW_PresetManager.getActivePresetName ? MKW_PresetManager.getActivePresetName() : ''),
+              });
+            }
+            const totalApplied = (Number(fieldRes?.stats?.fields) || 0) + (Number(res?.applied) || 0);
+            if (totalApplied <= 0) {
               btn.disabled = false;
-              return notify(`新建局部正则失败：${res?.stats?.misses?.[0] || '未写入有效正则'}`, 'error');
+              return notify('资产操作失败：' + ((fieldRes?.stats?.misses && fieldRes.stats.misses[0]) || (res?.blocked && res.blocked[0]) || '未写入有效改动'), 'error');
             }
             msg.rxApplied = true;
-            msg.rxSnapshot = res.prevCardSnapshot || null;
+            msg.rxSnapshot = fieldRes?.prevCardSnapshot || res?.card?.prevCardSnapshot || null;
+            msg.rxGlobalSnapshotId = res?.global?.snapshotId || '';
+            msg.rxPresetApplied = (res?.scopes?.preset || 0) > 0;
+            msg.rxAppliedCount = totalApplied;
             await persistSession();
             try {
               const stCtx = typeof getSTContext === 'function' ? getSTContext() : null;
               if (stCtx && typeof stCtx.reloadCurrentChat === 'function') await stCtx.reloadCurrentChat();
             } catch {}
-            notify(`✅ 已为当前角色卡新建 ${safeOps.length} 条独立局部正则（原正则完好保留）`);
+            const blockedNote = Array.isArray(res.blocked) && res.blocked.length > 0 ? `（${res.blocked.length} 项被拦截：${res.blocked[0]}）` : '';
+            try {
+              if (typeof MKW_StudioWorkspace !== 'undefined') {
+                MKW_StudioWorkspace.addLog({ dept: 'preset', actor: '统筹', kind: 'apply', summary: '统筹应用持久化资产改动 ' + totalApplied + ' 项' + blockedNote, detail: '角色卡字段/预设/全局/角色卡正则脚本', status: 'done' });
+              }
+            } catch {}
+            notify(`✅ 已写入 ${totalApplied} 项持久化资产改动（含角色卡/预设/全局）${blockedNote}`);
             render();
           } catch (err) {
             btn.disabled = false;
-            notify(`新建局部正则异常：${err?.message || err}`, 'error');
+            notify(`资产操作异常：${err?.message || err}`, 'error');
           }
         });
       });
 
-      // 一键撤回新建局部正则
+      // 一键撤回资产操作
       bindRoot.querySelectorAll('.mkw-ps-rx-undo').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const msg = history[Number(btn.dataset.midx)];
-          if (!msg?.rxSnapshot || typeof restoreCharacterFromSnapshot !== 'function') return;
+          if (!msg || (!msg.rxSnapshot && !msg.rxGlobalSnapshotId && !msg.rxPresetApplied)) return;
           btn.disabled = true;
           try {
-            await restoreCharacterFromSnapshot(msg.rxSnapshot);
+            if (msg.rxGlobalSnapshotId && typeof restoreGlobalSnapshot === 'function') await restoreGlobalSnapshot(msg.rxGlobalSnapshotId);
+            if (msg.rxPresetApplied && typeof MKW_PresetManager !== 'undefined' && typeof MKW_PresetManager.rollbackLast === 'function') await MKW_PresetManager.rollbackLast();
+            if (msg.rxSnapshot && typeof restoreCharacterFromSnapshot === 'function') await restoreCharacterFromSnapshot(msg.rxSnapshot);
             msg.rxApplied = false;
             msg.rxSnapshot = null;
+            msg.rxGlobalSnapshotId = '';
+            msg.rxPresetApplied = false;
             await persistSession();
-            notify('↩️ 已撤回本次新建的局部正则');
+            notify('↩️ 已撤回本次持久化资产改动');
             render();
           } catch (err) {
             btn.disabled = false;
@@ -2624,10 +2645,10 @@ const MKW_PresetStudioUi = (function () {
           } else if (kind === 'rx') {
             const validRxOps = Array.isArray(msg.validRxOps) ? msg.validRxOps : [];
             const rxSelectedCount = validRxOps.filter((op) => op && op._selected !== false).length;
-            if (labelSpan) labelSpan.textContent = `🧩 新建角色卡局部正则（已选 ${rxSelectedCount}/${validRxOps.length} 项 · 绝不覆盖原正则）`;
+            if (labelSpan) labelSpan.textContent = `🧩 持久化资产改动（已选 ${rxSelectedCount}/${validRxOps.length} 项 · 角色卡/预设/全局正则脚本 · 禁删）`;
             const applyBtn = root.querySelector('.mkw-ps-rx-apply');
             if (applyBtn) {
-              applyBtn.textContent = `✅ 确认新建局部正则 (${rxSelectedCount})`;
+              applyBtn.textContent = `✅ 确认写入资产改动 (${rxSelectedCount})`;
               applyBtn.disabled = Boolean(msg.rxApplied || rxSelectedCount === 0);
             }
           }
@@ -3200,7 +3221,7 @@ const MKW_PresetStudioUi = (function () {
                 <!-- 常驻精简顶栏：仅保留 Token 统计 + 面板展开/收起按钮 -->
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 2px;flex-shrink:0;">
                   <span id="mkw_ps_tok_bar" class="tr-muted" style="font-size:10.5px;line-height:1.35;min-width:0;flex:1;">${tokText}</span>
-                  <button type="button" id="mkw_ps_top_toggle" class="tr-btn xs ${isTopOpen ? '' : 'sec'}" title="展开或收起顶部预设/参考/世界书/工具与人设切换面板" style="height:24px;min-height:0;padding:0 9px;font-size:11px;border-radius:999px;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;flex-shrink:0;">
+                  <button type="button" id="mkw_ps_top_toggle" class="tr-btn xs ${isTopOpen ? '' : 'sec'}" title="展开或收起顶部预设/参考/世界书/工具与人设切换面板" style="height:22px;min-height:22px;line-height:20px;padding:0 8px;font-size:10.5px;border-radius:999px;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;flex-shrink:0;">
                     ${ptActive ? '<span style="width:6px;height:6px;border-radius:50%;background:#10b981;display:inline-block;flex-shrink:0;"></span>' : (ptOn ? '<span style="width:6px;height:6px;border-radius:50%;background:#f59e0b;display:inline-block;flex-shrink:0;" title="已开启但未勾选任何工具"></span>' : '')}
                     <span>${isTopOpen ? '▴ 收起' : '▾ 面板'} · ${esc(personaShort)}</span>
                   </button>
@@ -3208,7 +3229,7 @@ const MKW_PresetStudioUi = (function () {
 
                 ${typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.renderRouteNoticeBannerHtml === 'function' ? MKW_Personas.renderRouteNoticeBannerHtml(psCfgNow, 'preset') : ''}
                 <!-- 可折叠顶部控制抽屉（默认收起，保持 DOM 挂载；独立滚动并记忆滚动位置防勾选跳顶） -->
-                <div id="mkw_ps_top_drawer" style="display:${isTopOpen ? 'flex' : 'none'};flex-direction:column;gap:6px;padding:7px 8px;border-radius:10px;background:var(--tr-bg);border:1px solid var(--tr-bd);max-height:58%;overflow-y:auto;-webkit-overflow-scrolling:touch;flex-shrink:0;">
+                <div id="mkw_ps_top_drawer" style="display:${isTopOpen ? 'flex' : 'none'};flex-direction:column;gap:6px;padding:7px 8px;border-radius:10px;background:var(--tr-bg);border:1px solid var(--tr-bd);max-height:62%;overflow:hidden;flex-shrink:0;">
                   <!-- 行1：目标预设下拉（可静默切任意预设，酒馆不切） + 等高勾选条目 + 等高导出按钮 -->
                   <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
                     <select id="mkw_ps_target_sel" class="tr-select" title="选择要编辑的目标预设（切换和保存均不改变酒馆当前预设）" style="flex:1;min-width:0;height:30px;min-height:0;padding:0 8px;font-size:12px;font-weight:700;border-radius:9px;">
@@ -3235,6 +3256,7 @@ const MKW_PresetStudioUi = (function () {
                     </button>
                   </div>
 
+                  ${drawerMode ? '<div id="mkw_ps_drawer_scroll_area" style="flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;display:flex;flex-direction:column;gap:6px;">' : ''}
                   ${drawerMode === 'ext' ? renderExtDrawerHtml() : ''}
                   ${drawerMode === 'wb' ? renderWbDrawerHtml() : ''}
                   ${drawerMode === 'host' ? renderHostAssetsDrawerHtml() : ''}
@@ -3264,14 +3286,15 @@ const MKW_PresetStudioUi = (function () {
                       </div>
                     `;
                   })() : ''}
+                  ${drawerMode ? '</div>' : ''}
 
                   ${unseenHtml}
 
-                  <!-- 行3：只读工具 / 携带正文 / 人设切换 / 聊天条数 / 清空（单排紧凑对齐） -->
-                  <div style="display:flex;align-items:center;gap:4px;flex-wrap:nowrap;overflow-x:auto;font-size:10.5px;flex-shrink:0;padding-top:3px;border-top:1px dashed var(--tr-bd-soft,var(--tr-bd));">
-                    <button type="button" class="tr-btn xs ${pt.enabled ? '' : 'sec'}" id="mkw_ps_btn_tools" style="height:22px;min-height:0;line-height:1;padding:0 6px;font-size:10.5px;border-radius:999px;display:inline-flex;align-items:center;gap:2px;white-space:nowrap;flex-shrink:0;" title="统筹专属只读工具（默认关闭，需二次确认开启）">🔧 工具${pt.enabled ? `(${pt.selected.length})` : ''}</button>
-                    <button type="button" class="tr-btn xs sec" id="mkw_ps_btn_chatfloors" style="height:22px;min-height:0;line-height:1;padding:0 6px;font-size:10.5px;border-radius:999px;display:inline-flex;align-items:center;gap:3px;white-space:nowrap;flex-shrink:0;" title="可选携带当前酒馆聊天正文给统筹，核对正文是否遵守预设（默认关闭）">${chatFloorCfg.enabled ? '<span style="width:5px;height:5px;border-radius:50%;background:#10b981;display:inline-block;flex-shrink:0;"></span>' : ''}📖 正文${chatFloorCfg.enabled ? `(${chatFloorInfo.floors.length})` : ''}</button>
-                    ${typeof MKW_Personas !== 'undefined' ? MKW_Personas.renderSwitcherSelectHtml('preset', '', 'mkw_ps_persona_sel') : ''}
+                  <!-- 行3：只读工具 / 携带正文 / 人设切换 / 聊天条数 / 清空（单排紧凑对齐，窄屏可横向滑动，优先保人物选择器宽度） -->
+                  <div id="mkw_ps_tool_row" style="display:flex;align-items:center;gap:3px;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;font-size:10.5px;flex-shrink:0;padding-top:3px;border-top:1px dashed var(--tr-bd-soft,var(--tr-bd));scrollbar-width:none;-webkit-overflow-scrolling:touch;">
+                    <button type="button" class="tr-btn xs ${pt.enabled ? '' : 'sec'}" id="mkw_ps_btn_tools" style="height:22px;min-height:0;line-height:1;padding:0 5px;font-size:10px;border-radius:999px;display:inline-flex;align-items:center;gap:1px;white-space:nowrap;flex-shrink:0;" title="统筹专属只读工具（默认关闭，需二次确认开启）">🔧 工具${pt.enabled ? `(${pt.selected.length})` : ''}</button>
+                    <button type="button" class="tr-btn xs sec" id="mkw_ps_btn_chatfloors" style="height:22px;min-height:0;line-height:1;padding:0 5px;font-size:10px;border-radius:999px;display:inline-flex;align-items:center;gap:2px;white-space:nowrap;flex-shrink:0;" title="可选携带当前酒馆聊天正文给统筹，核对正文是否遵守预设（默认关闭）">${chatFloorCfg.enabled ? '<span style="width:5px;height:5px;border-radius:50%;background:#10b981;display:inline-block;flex-shrink:0;"></span>' : ''}📖 正文${chatFloorCfg.enabled ? `(${chatFloorInfo.floors.length})` : ''}</button>
+                    ${typeof MKW_Personas !== 'undefined' ? MKW_Personas.renderSwitcherSelectHtml('preset', '', 'mkw_ps_persona_sel', 'min-width:88px;max-width:136px;') : ''}
                     ${(() => {
                       const gb = renderBudget;
                       const bStyle = gb.level === 'high'
@@ -3279,10 +3302,10 @@ const MKW_PresetStudioUi = (function () {
                         : (gb.level === 'warn'
                           ? 'color:#d97706;border:1px solid rgba(217,119,6,0.45);background:rgba(245,158,11,0.1);font-weight:700;'
                           : 'color:var(--tr-muted);border:1px solid var(--tr-bd);background:var(--tr-soft);');
-                      return `<button type="button" id="mkw_ps_budget_badge" title="点击查看当前人设实时 Token 预算明细（绝不硬拦截）" style="height:22px;min-height:0;line-height:1;padding:0 6px;font-size:10px;border-radius:999px;display:inline-flex;align-items:center;gap:2px;white-space:nowrap;flex-shrink:0;cursor:pointer;font-variant-numeric:tabular-nums;${bStyle}">📊 ${esc(fmtWanTok(gb.total))}</button>`;
+                      return `<button type="button" id="mkw_ps_budget_badge" title="点击查看当前人设实时 Token 预算明细（绝不硬拦截）" style="height:22px;min-height:0;line-height:1;padding:0 5px;font-size:9.5px;border-radius:999px;display:inline-flex;align-items:center;gap:2px;white-space:nowrap;flex-shrink:0;cursor:pointer;font-variant-numeric:tabular-nums;${bStyle}">📊 ${esc(fmtWanTok(gb.total))}</button>`;
                     })()}
-                    <span class="tr-muted" style="font-size:10px;white-space:nowrap;flex-shrink:0;">💬 ${history.filter((m) => !m.isMemNotice).length}条</span>
-                    <button type="button" class="tr-btn xs ${clearChatArmed ? 'danger' : 'sec'}" id="mkw_ps_clear_chat" style="height:22px;min-height:0;line-height:1;padding:0 7px;font-size:10.5px;white-space:nowrap;flex-shrink:0;margin-left:auto;">${clearChatArmed ? '确认清空?' : '清空'}</button>
+                    <span class="tr-muted mkw-ps-msg-count" style="font-size:9.5px;white-space:nowrap;flex-shrink:0;">💬 ${history.filter((m) => !m.isMemNotice).length}条</span>
+                    <button type="button" class="tr-btn xs ${clearChatArmed ? 'danger' : 'sec'}" id="mkw_ps_clear_chat" style="height:22px;min-height:0;line-height:1;padding:0 6px;font-size:10px;white-space:nowrap;flex-shrink:0;margin-left:auto;">${clearChatArmed ? '确认清空?' : '清空'}</button>
                   </div>
                 </div>
               `;
@@ -3646,6 +3669,12 @@ const MKW_PresetStudioUi = (function () {
         }
         if (touched) await persistSession();
       };
+      container.querySelector('#mkw_ps_basket_enable_all')?.addEventListener('click', async () => {
+        basketFiles.forEach((bf) => { bf.enabled = true; });
+        await persistBasket();
+        notify('已全选启用统筹文件篮全部文件（不影响策划）', 'info');
+        render();
+      });
       container.querySelector('#mkw_ps_basket_mute_all')?.addEventListener('click', async () => {
         basketFiles.forEach((bf) => { bf.enabled = false; });
         await persistBasket();
@@ -3657,13 +3686,13 @@ const MKW_PresetStudioUi = (function () {
         if (basketFiles.length === 0) return;
         const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
         const ok = typeof topWin?.confirm === 'function'
-          ? topWin.confirm(`确定清空文件篮里的全部 ${basketFiles.length} 个文件吗？清空后无法恢复。\n（如只是暂时不想带上，建议点「全部休眠」）`)
+          ? topWin.confirm(`确定取消统筹文件篮里的全部 ${basketFiles.length} 个引用吗？\n共享文件库内容会保留，之后可从共享库重新引用。`)
           : true;
         if (!ok) return;
         basketFiles = [];
         await persistBasket();
         await syncMutedBasketToHistory(null);
-        notify('已清空文件篮', 'info');
+        notify('已取消统筹文件篮全部引用（共享文件库保留内容）', 'info');
         render();
       });
       container.querySelectorAll('.mkw-ps-basket-chk').forEach((chk) => {
@@ -3682,13 +3711,75 @@ const MKW_PresetStudioUi = (function () {
           if (!target) return;
           const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
           const ok = typeof topWin?.confirm === 'function'
-            ? topWin.confirm(`确定从文件篮永久删除「${target.name}」吗？\n（如只是暂时不想带上，取消勾选即可休眠保留）`)
+            ? topWin.confirm(`确定从统筹文件篮取消引用「${target.name}」吗？\n共享文件库会保留该文件，不会删除内容。`)
             : true;
           if (!ok) return;
           basketFiles = basketFiles.filter((x) => x.id !== btn.dataset.bid);
           await persistBasket();
           await syncMutedBasketToHistory([target.name]);
-          notify(`已从文件篮删除「${target.name}」`, 'info');
+          notify(`已从统筹文件篮取消引用「${target.name}」（共享文件库保留）`, 'info');
+          render();
+        });
+      });
+      container.querySelectorAll('.mkw-ps-basket-purge').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const target = basketFiles.find((x) => x.id === btn.dataset.bid);
+          const fname = target?.name || btn.dataset.bname || '';
+          const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+          const ok = typeof topWin?.confirm === 'function'
+            ? topWin.confirm(`确定永久删除「${fname}」吗？\n将从共享文件库彻底移除，统筹与策划都会同步移除且无法恢复。`)
+            : true;
+          if (!ok) return;
+          basketFiles = basketFiles.filter((x) => x.id !== btn.dataset.bid && (!fname || x.name !== fname));
+          await persistBasket();
+          if (typeof MKW_FileLibrary !== 'undefined' && typeof MKW_FileLibrary.deleteFile === 'function') {
+            await MKW_FileLibrary.deleteFile(btn.dataset.bid, fname);
+          }
+          if (fname) await syncMutedBasketToHistory([fname]);
+          notify(`已永久删除「${fname}」`, 'info');
+          render();
+        });
+      });
+      container.querySelectorAll('.mkw-ps-shared-purge').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const fid = btn.dataset.fid || '';
+          const fname = btn.dataset.fname || '';
+          const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+          const ok = typeof topWin?.confirm === 'function'
+            ? topWin.confirm(`确定永久删除「${fname}」吗？\n将从共享文件库彻底移除，统筹与策划都会同步移除且无法恢复。`)
+            : true;
+          if (!ok) return;
+          basketFiles = basketFiles.filter((x) => x.id !== fid && (!fname || x.name !== fname));
+          await persistBasket();
+          if (typeof MKW_FileLibrary !== 'undefined' && typeof MKW_FileLibrary.deleteFile === 'function') {
+            await MKW_FileLibrary.deleteFile(fid, fname);
+          }
+          if (fname) await syncMutedBasketToHistory([fname]);
+          notify(`已永久删除「${fname}」`, 'info');
+          render();
+        });
+      });
+      container.querySelectorAll('.mkw-ps-shared-add').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const fid = btn.dataset.fid;
+          const f = (typeof MKW_FileLibrary !== 'undefined') ? MKW_FileLibrary.getById(fid) : null;
+          if (!f) return;
+          const exists = basketFiles.find((x) => x.name === f.name || x.id === f.id);
+          if (exists) {
+            exists.enabled = true;
+            await persistBasket();
+            notify(`「${f.name}」已在统筹文件篮中并已启用`, 'info');
+            render();
+            return;
+          }
+          basketFiles.push({
+            id: 'bsk_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+            name: f.name, content: f.content, tokens: Number(f.tokens) || estTok(f.content),
+            bytes: Number(f.bytes) > 0 ? Number(f.bytes) : estBytes(f.content), enabled: true, addedAt: Date.now(),
+          });
+          await persistBasket();
+          await syncMutedBasketToHistory(null);
+          notify(`已从共享文件库引用「${f.name}」到统筹文件篮`, 'success');
           render();
         });
       });
@@ -4554,6 +4645,24 @@ const MKW_PresetStudioUi = (function () {
       MKW_EventBus.on('persona:changed', () => {
         if (!isPsModalOpen()) return;
         render();
+      });
+      MKW_EventBus.on('file_library:changed', async (ev) => {
+        if (ev?.action === 'delete') {
+          const mid = String(ev.id || '');
+          const mname = String(ev.name || '');
+          const before = basketFiles.length;
+          basketFiles = basketFiles.filter((x) => {
+            if (!x) return false;
+            if (mid && x.id === mid) return false;
+            if (mname && x.name === mname) return false;
+            return true;
+          });
+          if (basketFiles.length !== before) {
+            await persistBasket();
+            if (mname) await syncMutedBasketToHistory([mname]);
+          }
+        }
+        if (isPsModalOpen()) render();
       });
       MKW_EventBus.on('preset:refresh', async () => {
         if (!isPsModalOpen()) return;

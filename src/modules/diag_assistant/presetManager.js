@@ -63,19 +63,68 @@ const MKW_PresetManager = (function () {
     const pm = getManager();
     const activeName = getActivePresetName();
     const names = new Set();
-    if (activeName) names.add(activeName);
+    const addName = (n) => {
+      const clean = String(n ?? '').trim();
+      if (clean) names.add(clean);
+    };
+    const addFromCollection = (collection) => {
+      if (!collection) return;
+      if (Array.isArray(collection)) {
+        collection.forEach((x) => {
+          if (typeof x === 'string') addName(x);
+          else if (x && typeof x === 'object') addName(x.name || x.preset_name);
+        });
+        return;
+      }
+      if (typeof collection === 'object') {
+        Object.keys(collection).forEach((k) => {
+          const v = collection[k];
+          if (typeof v === 'string') addName(v);
+          else if (v && typeof v === 'object') addName(v.name || v.preset_name || k);
+          else addName(k);
+        });
+      }
+    };
+    if (activeName) addName(activeName);
 
     try {
       const list = pm?.getPresetList?.();
       if (Array.isArray(list)) {
-        list.forEach((x) => {
-          const n = typeof x === 'string' ? x : (x?.name || x?.preset_name);
-          if (n) names.add(String(n));
-        });
+        addFromCollection(list);
       } else if (list && typeof list === 'object') {
         const pn = list.preset_names;
-        if (Array.isArray(pn)) pn.forEach((n) => n && names.add(String(n)));
-        else if (pn && typeof pn === 'object') Object.keys(pn).forEach((n) => n && names.add(String(n)));
+        if (Array.isArray(pn)) pn.forEach((n) => addName(n));
+        else if (pn && typeof pn === 'object') Object.keys(pn).forEach((n) => addName(n));
+        // 兼容只暴露 presets 数组/索引对象而没有 preset_names 的壳子
+        if (list.presets) addFromCollection(list.presets);
+      }
+    } catch {}
+
+    // 安全回退 1: pm.getAllPresets（仅调用已暴露的同步只读接口，不引入新依赖）
+    try {
+      if (pm && typeof pm.getAllPresets === 'function') {
+        const all = pm.getAllPresets();
+        if (all && typeof all.then !== 'function') addFromCollection(all);
+      }
+    } catch {}
+
+    // 安全回退 2: TavernHelper.getPresetNames（只读枚举预设名）
+    try {
+      const topWin = getTop();
+      const th = topWin?.TavernHelper || (typeof TavernHelper !== 'undefined' ? TavernHelper : null);
+      if (th && typeof th.getPresetNames === 'function') {
+        const thNames = th.getPresetNames();
+        if (thNames && typeof thNames.then !== 'function') {
+          if (thNames && typeof thNames === 'object' && !Array.isArray(thNames)) {
+            if (Array.isArray(thNames.presets) || Array.isArray(thNames.preset_names)) {
+              addFromCollection(thNames.presets || thNames.preset_names);
+            } else {
+              addFromCollection(thNames);
+            }
+          } else {
+            addFromCollection(thNames);
+          }
+        }
       }
     } catch {}
 
@@ -428,11 +477,7 @@ const MKW_PresetManager = (function () {
   }
 
   function deleteDraftEntry(entryId) {
-    const idx = draft.entries.findIndex((x) => x.id === entryId);
-    if (idx < 0) return { ok: false };
-    draft.entries.splice(idx, 1);
-    draft.dirtyCount += 1;
-    return { ok: true, dirtyCount: draft.dirtyCount };
+    return { ok: false, blocked: true, reason: '工坊已禁止删除资产（预设条目），请到酒馆原生界面手动删除；可改用 toggle 停用' };
   }
 
   // 落盘保护：合并预设在磁盘/PresetManager 中已有的 extensions（如 regex_scripts、TavernHelper_scripts），防止仅写内存 oai 时冲掉预设级正则或脚本
@@ -729,15 +774,7 @@ const MKW_PresetManager = (function () {
   }
 
   function deleteEntry(presetName, entryId) {
-    return mutatePreset(presetName, (prompts, promptOrder, ctx) => {
-      const idx = prompts.findIndex((p) => String(p?.identifier || '') === String(entryId));
-      if (idx >= 0) prompts.splice(idx, 1);
-      const orderList = getOrCreateActiveOrderList(promptOrder, ctx);
-      if (orderList) {
-        const oIdx = orderList.findIndex((e) => String(e?.identifier || '') === String(entryId));
-        if (oIdx >= 0) orderList.splice(oIdx, 1);
-      }
-    });
+    return { ok: false, blocked: true, reason: '工坊已禁止删除资产（预设条目），请到酒馆原生界面手动删除；可改用 toggle 停用' };
   }
 
   function rollbackLast() {
@@ -878,8 +915,7 @@ const MKW_PresetManager = (function () {
         const mv = moveDraftEntryTo(id, op.insertMode || op.position || 'bottom', op.anchorId || op.afterId || '');
         if (mv.ok) appliedOps++;
       } else if (act === 'delete') {
-        const del = deleteDraftEntry(id);
-        if (del.ok) appliedOps++;
+        patchMisses.push('已禁止删除预设条目，请到酒馆原生界面手动删除；可改用 toggle 停用');
       }
     }
 
@@ -1273,8 +1309,7 @@ const MKW_PresetManager = (function () {
           appliedOps++;
         }
       } else if (act === 'delete') {
-        const idx = entries.findIndex((x) => x.id === id);
-        if (idx !== -1 && !entries[idx].marker) { entries.splice(idx, 1); appliedOps++; }
+        patchMisses.push('已禁止删除预设条目，请到酒馆原生界面手动删除；可改用 toggle 停用');
       }
     }
 
@@ -1327,6 +1362,196 @@ const MKW_PresetManager = (function () {
       downloaded,
       patchMisses,
     };
+  }
+
+  // v2.3.6：预设 extensions 正则/脚本 create/update/patch/toggle（禁删）
+  async function applyPresetExtensionOperations(targetPresetName, ops = [], { cloneAsName = '' } = {}) {
+    const activeName = getActivePresetName();
+    const targetName = String(targetPresetName || activeName || '').trim();
+    const saveName = String(cloneAsName || targetName).trim();
+    const list = Array.isArray(ops) ? ops : [];
+    if (!targetName || list.length === 0) return { ok: false, appliedCount: 0, blocked: ['没有可应用的预设资产操作'] };
+    let rawObj = await readRawPresetObjectSilently(targetName);
+    if (!rawObj && targetName === activeName) {
+      const oai = getActiveOai();
+      if (oai && typeof oai === 'object') rawObj = structuredClone(oai);
+    }
+    if (!rawObj || typeof rawObj !== 'object' || !Array.isArray(rawObj.prompts)) {
+      return { ok: false, appliedCount: 0, blocked: ['未能读取目标预设《' + targetName + '》'] };
+    }
+    const previous = structuredClone(rawObj);
+    const ext = rawObj.extensions && typeof rawObj.extensions === 'object' ? rawObj.extensions : (rawObj.extensions = {});
+    const regexList = Array.isArray(ext.regex_scripts) ? ext.regex_scripts : (ext.regex_scripts = []);
+    let scriptList = null;
+    let scriptSink = null;
+    if (Array.isArray(ext.TavernHelper_scripts)) {
+      scriptList = ext.TavernHelper_scripts; scriptSink = 'th';
+    } else if (Array.isArray(ext.tavern_helper?.scripts)) {
+      scriptList = ext.tavern_helper.scripts; scriptSink = 'thObj';
+    } else {
+      if (!ext.tavern_helper || typeof ext.tavern_helper !== 'object') ext.tavern_helper = {};
+      if (!Array.isArray(ext.tavern_helper.scripts)) ext.tavern_helper.scripts = [];
+      scriptList = ext.tavern_helper.scripts; scriptSink = 'thObj';
+    }
+    const applyPatch = (orig, patches) => {
+      let out = String(orig || '');
+      let hit = 0;
+      for (const pt of (Array.isArray(patches) ? patches : [])) {
+        if (typeof applyTolerantTextPatch === 'function') {
+          const res = applyTolerantTextPatch(out, pt);
+          if (res.hit) { out = res.text; hit++; }
+          continue;
+        }
+        if (pt && typeof pt.find === 'string' && pt.find && out.includes(pt.find)) {
+          out = out.replace(pt.find, String(pt.replace ?? ''));
+          hit++;
+        }
+      }
+      return { text: out, hit };
+    };
+    const danger = (code) => (typeof checkDangerousCode === 'function' ? checkDangerousCode(String(code || '')) : null);
+    let applied = 0;
+    const blocked = [];
+    for (const rawOp of list) {
+      const op = rawOp && typeof rawOp === 'object' ? rawOp : {};
+      const kind = String(op.assetKind || op.kind || (op.findRegex !== undefined || op.replaceString !== undefined ? 'regex' : (op.content !== undefined ? 'script' : ''))).toLowerCase();
+      const act = String(op.action || (kind === 'regex' ? 'create' : 'create')).toLowerCase();
+      if (act === 'delete') { blocked.push('已禁止删除预设正则/脚本，请到酒馆原生界面手动删除'); continue; }
+      const isRegex = kind === 'regex' || kind === 'regex_script' || kind === 'regexScript';
+      if (!isRegex && kind !== 'script') { blocked.push('不支持的预设资产类型：' + kind); continue; }
+      const opId = String(op.id || '').trim();
+      const opName = String(op.scriptName || op.name || '').trim();
+      if (isRegex) {
+        const idx = (opId || opName) ? regexList.findIndex((r, i) => (opId && String(r?.id || ('prx_' + i)) === opId) || (!opId && opName && String(r?.scriptName || '').trim() === opName)) : -1;
+        if (act === 'create') {
+          if (idx >= 0) { blocked.push('预设正则「' + (opName || opId) + '」已存在，拒绝重复创建'); continue; }
+          const rep = String(op.replaceString ?? '');
+          const d = danger(rep); if (d) { blocked.push('硬拦截预设正则「' + (opName || '') + '」' + d); continue; }
+          if (op.findRegex) {
+            const rxErr = typeof testRegexSyntax === 'function' ? testRegexSyntax(op.findRegex) : null;
+            if (rxErr) { blocked.push('预设正则语法错误：' + rxErr); continue; }
+          }
+          regexList.push({
+            id: opId || 'prx_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+            scriptName: opName || '新建预设正则',
+            findRegex: String(op.findRegex || ''),
+            replaceString: rep,
+            trimStrings: Array.isArray(op.trimStrings) ? op.trimStrings : [],
+            placement: Array.isArray(op.placement) && op.placement.length ? op.placement : [2],
+            disabled: Boolean(op.disabled),
+            markdownOnly: op.markdownOnly !== undefined ? Boolean(op.markdownOnly) : true,
+            promptOnly: Boolean(op.promptOnly),
+            runOnEdit: op.runOnEdit !== false,
+            substituteRegex: Number(op.substituteRegex) || 0,
+            minDepth: op.minDepth ?? null,
+            maxDepth: op.maxDepth ?? null,
+          });
+          applied++;
+        } else if (idx < 0) {
+          blocked.push('未找到预设正则「' + (opName || opId) + '」');
+        } else {
+          const cur = regexList[idx];
+          if (act === 'toggle') {
+            cur.disabled = op.disabled !== undefined ? Boolean(op.disabled) : (op.enabled !== undefined ? !Boolean(op.enabled) : !Boolean(cur.disabled));
+            applied++;
+          } else if (act === 'patch') {
+            const pr = applyPatch(cur.replaceString, op.patches);
+            if (!pr.hit) { blocked.push('预设正则「' + (cur.scriptName || cur.id) + '」补丁未命中'); continue; }
+            const d = danger(pr.text); if (d) { blocked.push('硬拦截预设正则「' + (cur.scriptName || cur.id) + '」' + d); continue; }
+            cur.replaceString = pr.text;
+            if (op.findRegex !== undefined) cur.findRegex = String(op.findRegex);
+            applied++;
+          } else if (act === 'update' || act === 'replace') {
+            if (op.findRegex !== undefined) {
+              const rxErr = typeof testRegexSyntax === 'function' ? testRegexSyntax(op.findRegex) : null;
+              if (rxErr) { blocked.push('预设正则语法错误：' + rxErr); continue; }
+              cur.findRegex = String(op.findRegex);
+            }
+            if (op.replaceString !== undefined) {
+              const d = danger(op.replaceString); if (d) { blocked.push('硬拦截预设正则「' + (cur.scriptName || cur.id) + '」' + d); continue; }
+              cur.replaceString = String(op.replaceString);
+            }
+            if (op.scriptName !== undefined || op.name !== undefined) cur.scriptName = String(op.scriptName || op.name || cur.scriptName);
+            if (op.disabled !== undefined) cur.disabled = Boolean(op.disabled);
+            if (op.enabled !== undefined) cur.disabled = !Boolean(op.enabled);
+            if (Array.isArray(op.placement)) cur.placement = op.placement.slice();
+            applied++;
+          } else {
+            blocked.push('不支持的预设正则动作：' + act);
+          }
+        }
+      } else {
+        const idx = (opId || opName) ? scriptList.findIndex((s, i) => (opId && String(s?.id || ('psc_' + i)) === opId) || (!opId && opName && String(s?.name || '').trim() === opName)) : -1;
+        if (act === 'create') {
+          if (idx >= 0) { blocked.push('预设脚本「' + (opName || opId) + '」已存在，拒绝重复创建'); continue; }
+          const code = String(op.content || '');
+          const d = danger(code); if (d) { blocked.push('硬拦截预设脚本「' + (opName || '') + '」' + d); continue; }
+          const jsErr = typeof testJsSyntax === 'function' ? testJsSyntax(code) : null;
+          if (jsErr) { blocked.push(jsErr); continue; }
+          scriptList.push({
+            type: 'script',
+            id: opId || 'psc_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+            name: opName || '新建预设脚本',
+            enabled: op.enabled !== false,
+            content: code,
+            info: String(op.info || ''),
+            button: op.button || { enabled: false, buttons: [] },
+            data: op.data || {},
+          });
+          applied++;
+        } else if (idx < 0) {
+          blocked.push('未找到预设脚本「' + (opName || opId) + '」');
+        } else {
+          const cur = scriptList[idx];
+          if (act === 'toggle') {
+            cur.enabled = op.enabled !== undefined ? Boolean(op.enabled) : (op.disabled !== undefined ? !Boolean(op.disabled) : !Boolean(cur.enabled));
+            applied++;
+          } else if (act === 'patch') {
+            const pr = applyPatch(cur.content, op.patches);
+            if (!pr.hit) { blocked.push('预设脚本「' + (cur.name || cur.id) + '」补丁未命中'); continue; }
+            const d = danger(pr.text); if (d) { blocked.push('硬拦截预设脚本「' + (cur.name || cur.id) + '」' + d); continue; }
+            cur.content = pr.text;
+            applied++;
+          } else if (act === 'update' || act === 'replace') {
+            if (op.content !== undefined) {
+              const d = danger(op.content); if (d) { blocked.push('硬拦截预设脚本「' + (cur.name || cur.id) + '」' + d); continue; }
+              const jsErr = typeof testJsSyntax === 'function' ? testJsSyntax(op.content) : null;
+              if (jsErr) { blocked.push(jsErr); continue; }
+              cur.content = String(op.content);
+            }
+            if (op.name !== undefined || op.scriptName !== undefined) cur.name = String(op.name || op.scriptName || cur.name);
+            if (op.enabled !== undefined) cur.enabled = Boolean(op.enabled);
+            if (op.disabled !== undefined) cur.enabled = !Boolean(op.disabled);
+            if (op.info !== undefined) cur.info = String(op.info);
+            applied++;
+          } else {
+            blocked.push('不支持的预设脚本动作：' + act);
+          }
+        }
+      }
+    }
+    if (applied === 0) return { ok: false, appliedCount: 0, blocked, presetName: saveName };
+    if (scriptSink === 'thObj' && ext.tavern_helper && typeof ext.tavern_helper === 'object') {
+      ext.tavern_helper.scripts = scriptList;
+    }
+    const saved = await saveRawPresetSilently(saveName, rawObj);
+    if (saved.ok && previous && !cleanClone) pushSnapshot({ presetName: targetName, silentRaw: previous, isActive: targetName === activeName });
+    try {
+      if (targetName === activeName) {
+        const oai = getActiveOai();
+        if (oai && typeof oai === 'object') {
+          if (!oai.extensions || typeof oai.extensions !== 'object') oai.extensions = {};
+          oai.extensions.regex_scripts = structuredClone(regexList);
+          if (scriptSink === 'th') oai.extensions.TavernHelper_scripts = structuredClone(scriptList);
+          else {
+            if (!oai.extensions.tavern_helper || typeof oai.extensions.tavern_helper !== 'object') oai.extensions.tavern_helper = {};
+            oai.extensions.tavern_helper.scripts = structuredClone(scriptList);
+          }
+          try { getCtx()?.saveSettingsDebounced?.(); } catch {}
+        }
+      }
+    } catch {}
+    return { ok: Boolean(saved.ok), appliedCount: applied, blocked, presetName: saveName, silentNonActive: targetName !== activeName, snapshotPushed: Boolean(saved.ok && previous && !cleanClone) };
   }
 
   async function exportPresetFullByName(targetPresetName, { download = true } = {}) {
@@ -1401,6 +1626,7 @@ const MKW_PresetManager = (function () {
     getSnapshotCount,
     clearSnapshots,
     applyPresetOperations,
-    applyPresetOperationsToTarget
+    applyPresetOperationsToTarget,
+    applyPresetExtensionOperations
   };
 })();

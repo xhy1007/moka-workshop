@@ -33,6 +33,7 @@ function _fastCloneMergedConfig(m) {
     casualChatRouting: m.casualChatRouting ? { ...m.casualChatRouting } : { enabled: false, api: '' },
     personaMemory: m.personaMemory ? { ...m.personaMemory } : { mode: 'local', cycleRounds: 50 },
     presetTools: m.presetTools ? { ...m.presetTools, selected: Array.isArray(m.presetTools.selected) ? m.presetTools.selected.slice() : [] } : { ...DEFAULT_CONFIG.presetTools, selected: [...DEFAULT_CONFIG.presetTools.selected] },
+    cardModTools: m.cardModTools ? { ...m.cardModTools, selected: Array.isArray(m.cardModTools.selected) ? m.cardModTools.selected.slice() : [] } : { ...DEFAULT_CONFIG.cardModTools, selected: [...DEFAULT_CONFIG.cardModTools.selected] },
     context: m.context ? {
       ...m.context,
       worldbookSelections: m.context.worldbookSelections && typeof m.context.worldbookSelections === 'object'

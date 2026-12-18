@@ -157,6 +157,87 @@ const MKW_AutoDiagUi = (function () {
     return `<div class="mkw-handoff-row"><button type="button" class="mkw-btn mkw-handoff-btn" data-to-dept="${escFn(toDept)}" data-summary="${escFn(summary)}" data-from-persona="${escFn(fromPersonaName)}" title="${escFn(summary || `转交至${deptName}部`)}">${escFn(btnText)}</button></div>`;
   }
 
+  // v2.4.1 待确认建议（只提示、不计入自动应用、不提供应用按钮），兼容新字段与旧 diag 结果。
+  function getPendingDiagnosticSuggestions(dr) {
+    if (!dr || typeof dr !== 'object') return [];
+    const out = [];
+    const pushList = (list, defaultTrack) => {
+      if (!Array.isArray(list)) return;
+      for (const raw of list) {
+        if (!raw) continue;
+        if (typeof raw === 'string') {
+          const text = raw.trim();
+          if (text) out.push({ track: defaultTrack, key: '', suggested: '', reason: text, evidence: '', whyMust: '', confidence: '', needsConfirm: true });
+          continue;
+        }
+        if (typeof raw !== 'object') continue;
+        const tr = String(raw.track ?? raw.trackKind ?? raw.type ?? '').toLowerCase();
+        const track = /message|msg|正文|prose|美化/.test(tr) ? 'message' : (/variable|var|变量|stat_data/.test(tr) ? 'variable' : defaultTrack);
+        let suggested = raw.suggested ?? raw.suggestedValue ?? raw.value ?? raw.proposed ?? raw.to ?? raw.change ?? '';
+        if (suggested && typeof suggested === 'object') suggested = JSON.stringify(suggested);
+        suggested = String(suggested ?? '').trim();
+        const find = typeof raw.find === 'string' ? raw.find : '';
+        const replace = typeof raw.replace === 'string' ? raw.replace : '';
+        if (!suggested && (find || replace)) suggested = `${find} → ${replace}`;
+        const s = {
+          track,
+          key: String(raw.key ?? raw.path ?? raw.target ?? raw.field ?? raw.name ?? '').trim(),
+          suggested,
+          reason: String(raw.reason ?? raw.summary ?? raw.note ?? raw.description ?? raw.detail ?? '').trim(),
+          evidence: String(raw.evidence ?? raw.basis ?? raw.source ?? raw.quote ?? raw.rule ?? raw.ruleBasis ?? raw.rule_basis ?? '').trim(),
+          whyMust: String(raw.whyMust ?? raw.why_must ?? raw.necessity ?? raw.mustReason ?? raw.must_reason ?? '').trim(),
+          confidence: String(raw.confidence ?? raw.conf ?? raw.level ?? '').trim(),
+          needsConfirm: true,
+        };
+        if (!s.key && !s.suggested && !s.reason && !s.evidence) continue;
+        out.push(s);
+      }
+    };
+    pushList(dr.variableSuggestions, 'variable');
+    pushList(dr.variable_suggestions, 'variable');
+    pushList(dr.varSuggestions, 'variable');
+    pushList(dr.messageSuggestions, 'message');
+    pushList(dr.message_suggestions, 'message');
+    pushList(dr.msgSuggestions, 'message');
+    pushList(dr.pendingSuggestions, 'variable');
+    pushList(dr.pending_suggestions, 'variable');
+    pushList(dr.suggestions, 'variable');
+    const seen = new Set();
+    return out.filter((s) => {
+      const sig = `${s.track}|${s.key}|${s.suggested}|${s.reason}|${s.evidence}|${s.whyMust}`;
+      if (seen.has(sig)) return false;
+      seen.add(sig);
+      return true;
+    });
+  }
+
+  function renderPendingSuggestionsHtml(sugs, escFn) {
+    if (!Array.isArray(sugs) || sugs.length === 0) return '';
+    const confMap = { high: '高', medium: '中', low: '低' };
+    const items = sugs.map((s) => {
+      const trackLbl = s.track === 'message' ? '正文/美化' : '变量';
+      const keyLbl = s.key ? ` · ${escFn(s.key)}` : '';
+      const sugLbl = s.suggested ? `<span style="color:var(--tr-tx,#141824);">建议：${escFn(s.suggested)}</span>` : '';
+      const metaParts = [];
+      if (s.reason) metaParts.push(`理由：${escFn(s.reason)}`);
+      if (s.whyMust) metaParts.push(`为何必须：${escFn(s.whyMust)}`);
+      if (s.evidence) metaParts.push(`<span style="color:var(--tr-gold,#b45309);">依据：${escFn(s.evidence)}</span>`);
+      if (s.confidence) metaParts.push(`置信度：${escFn(confMap[String(s.confidence).toLowerCase()] || s.confidence)}`);
+      const meta = metaParts.join('；');
+      return `<li style="margin:2px 0;"><strong>[${trackLbl}]${keyLbl}</strong>${sugLbl ? ` ${sugLbl}` : ''}${meta ? `<div style="font-size:11px;line-height:1.5;opacity:0.9;margin-top:1px;">${meta}</div>` : ''}</li>`;
+    }).join('');
+    return `
+      <div class="mkw-ad-track mkw-ad-suggest-track" style="border-color:rgba(217,119,6,0.42);background:rgba(217,119,6,0.08);">
+        <div class="mkw-ad-track-row" style="align-items:flex-start;">
+          <span class="mkw-ad-track-txt" style="display:block;line-height:1.5;">
+            <strong>💡 待确认建议（${sugs.length} 项）：</strong>
+            <span style="font-size:11px;opacity:0.85;">仅提示、不计入自动应用、不会直接生效，需玩家自行核对；本区块无应用按钮</span>
+            <ul style="margin:4px 0 0;padding-left:16px;font-size:11.5px;line-height:1.55;">${items}</ul>
+          </span>
+        </div>
+      </div>`;
+  }
+
   function dispose() {
     disposed = true;
     renderEpoch += 1;
@@ -987,7 +1068,10 @@ const MKW_AutoDiagUi = (function () {
             if (!_am) continue;
             const _ac = String(_am.content || '');
             const _ar = String(_am.rawReply || '');
-            _adStreamSig += `|${_am.id || _ai}:${_ac.length}:${_mkwFastStrHash(_ac)}:${_ar.length}:${_mkwFastStrHash(_ar)}:${_am.msgApplied ? 1 : 0}:${_am.varApplied ? 1 : 0}:${_am.isError ? 1 : 0}:${_am.diagResult ? 1 : 0}`;
+            const _dr = _am.diagResult;
+            const _drFlags = _dr ? `${_dr._missingPatchWarn ? 1 : 0}${_dr._fromReasoning ? 1 : 0}${_dr.messageFix?.needed ? 1 : 0}${_dr.variableFix?.needed ? 1 : 0}` : '';
+            const _sugRaw = _dr ? JSON.stringify({ v: _dr.variableSuggestions || [], m: _dr.messageSuggestions || [], p: _dr.pendingSuggestions || [], s: _dr.suggestions || [] }) : '';
+            _adStreamSig += `|${_am.id || _ai}:${_ac.length}:${_mkwFastStrHash(_ac)}:${_ar.length}:${_mkwFastStrHash(_ar)}:${_am.msgApplied ? 1 : 0}:${_am.varApplied ? 1 : 0}:${_am.isError ? 1 : 0}:${_am.diagResult ? 1 : 0}:${_drFlags}:${_sugRaw.length}:${_mkwFastStrHash(_sugRaw)}`;
           }
           if (chatBox._lastAdStreamSig === _adStreamSig && chatBox.childNodes.length > 0) {
             const sendBtnFast = body.querySelector('#mkw_ad_send');
@@ -1103,6 +1187,7 @@ const MKW_AutoDiagUi = (function () {
                 }
                 const mf = dr.messageFix || { needed: false, reason: '无异常', patches: [] };
                 const vf = dr.variableFix || { needed: false, reason: '无异常', patch: {} };
+                const pendingSugs = getPendingDiagnosticSuggestions(dr);
                 const varKeys = Object.keys(vf.patch || {}).slice(0, 4).join('、');
                 const rawProseTxt = String(m.content || dr.summary || '').trim();
                 const proseHandoff = parseDiagHandoffDirective(rawProseTxt);
@@ -1112,10 +1197,11 @@ const MKW_AutoDiagUi = (function () {
                 const hasDetailBlocks = Boolean(
                   (mf.needed && Array.isArray(mf.patches) && mf.patches.length > 0)
                   || (vf.needed && vf.patch && Object.keys(vf.patch).length > 0)
+                  || pendingSugs.length > 0
                   || m.rawReply
                 );
                 const spTag2 = (m.speaker?.badge || m.speaker?.name) ? `<div style="font-size:10.5px;font-weight:700;color:var(--tr-gold,var(--tr-accent,#8D6A38));margin-bottom:3px;">${m.speaker.badge ? esc(m.speaker.badge) : `${m.speaker.mode === 'tool' ? '🛠️ ' : '✨ '}${esc(m.speaker.name)}`}</div>` : '';
-                const isPureCasualCard = Boolean((dr._isPureChat || m.routeKind === 'casual') && !mf.needed && !vf.needed && !dr._missingPatchWarn);
+                const isPureCasualCard = Boolean((dr._isPureChat || m.routeKind === 'casual') && !mf.needed && !vf.needed && !dr._missingPatchWarn && pendingSugs.length === 0);
                 if (isPureCasualCard && proseTxt) {
                   const casualParts = typeof splitCasualVisualBubbles === 'function' ? splitCasualVisualBubbles(proseTxt, 3) : [proseTxt];
                   const segCls = ' mkw-casual-seg';
@@ -1144,10 +1230,10 @@ const MKW_AutoDiagUi = (function () {
                     <div class="mkw-ad-card">
                       ${spTag2}
                       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                        <span style="font-size:12px;font-weight:700;">${dr._isPureChat && !mf.needed && !vf.needed ? '💬 闲聊' : `${m.isAuto ? '🤖 自动诊断' : '🩺 诊断结果'}${m.targetFloor >= 0 ? ` · #${m.targetFloor}楼` : ''}`}</span>
+                        <span style="font-size:12px;font-weight:700;">${dr._isPureChat && !mf.needed && !vf.needed && pendingSugs.length === 0 ? '💬 闲聊' : `${m.isAuto ? '🤖 自动诊断' : '🩺 诊断结果'}${m.targetFloor >= 0 ? ` · #${m.targetFloor}楼` : ''}`}</span>
                       </div>
                       ${proseTxt ? `<div class="mkw-ad-prose">${typeof renderWorkReplyMarkdown === 'function' ? renderWorkReplyMarkdown(proseTxt, esc) : esc(proseTxt)}</div>` : ''}
-                      ${dr._isPureChat && !mf.needed && !vf.needed && !dr._missingPatchWarn ? '' : `
+                      ${dr._isPureChat && !mf.needed && !vf.needed && !dr._missingPatchWarn && pendingSugs.length === 0 ? '' : `
                       <div class="mkw-ad-track ${!mf.needed ? 'is-ok' : ''}">
                         <div class="mkw-ad-track-row">
                           <span class="mkw-ad-track-txt"><strong>📝 正文/美化：</strong>${mf.needed ? esc(mf.reason) : '无异常（已跳过）'}</span>
@@ -1172,6 +1258,7 @@ const MKW_AutoDiagUi = (function () {
                             : `<button type="button" class="mkw-btn mkw-btn-primary mkw-ad-act-btn mkw-ad-var-apply" data-mid="${esc(m.id)}">应用变量</button>`}</div>` : ''}
                         </div>
                       </div>`}`}
+                      ${renderPendingSuggestionsHtml(pendingSugs, esc)}
                       ${hasDetailBlocks ? `
                       <details class="mkw-ad-details" data-mid="${esc(m.id)}">
                         <summary>🔍 查看改动明细与原始回复</summary>
@@ -1207,6 +1294,18 @@ const MKW_AutoDiagUi = (function () {
               }
               if (vfItem.needed && vfItem.patch && Object.keys(vfItem.patch).length > 0) {
                 blocks.push(`【变量改动 Patch】\n${JSON.stringify(vfItem.patch, null, 2)}`);
+              }
+              const sugItems = getPendingDiagnosticSuggestions(drItem);
+              if (sugItems.length > 0) {
+                blocks.push(`【待确认建议 (${sugItems.length} 项，不计入自动应用/不直接生效)】\n` + sugItems.map((s, i) => {
+                  const parts = [`#${i + 1} [${s.track === 'message' ? '正文/美化' : '变量'}]${s.key ? ` ${s.key}` : ''}`];
+                  if (s.suggested) parts.push(`建议: ${s.suggested}`);
+                  if (s.reason) parts.push(`理由: ${s.reason}`);
+                  if (s.whyMust) parts.push(`为何必须: ${s.whyMust}`);
+                  if (s.evidence) parts.push(`依据: ${s.evidence}`);
+                  if (s.confidence) parts.push(`置信度: ${s.confidence}`);
+                  return parts.join('\n');
+                }).join('\n'));
               }
               if (item.rawReply) {
                 blocks.push(`【模型完整原始回复】\n${item.rawReply}`);

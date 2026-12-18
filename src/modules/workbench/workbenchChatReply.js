@@ -2,26 +2,20 @@
 // 策划页回复操作清洗与异常分类/错误气泡构造（重构批次9自 workbench/ui.js 拆出）
 
 function normalizeChatReplyOperations(textParsedOps) {
-    let parsedOps = textParsedOps;
-    // 策划工作台职责收口硬拦截：保留世界书 operations 与角色卡本体字段（target="field"），正则/脚本/全局/文件导出统一由「统筹」承接
-    if (parsedOps) {
-      const origCardOps = Array.isArray(parsedOps.cardOperations) ? parsedOps.cardOperations : [];
-      const keptFieldCardOps = origCardOps.filter((op) => String(op?.target || '').toLowerCase() === 'field');
-      const strippedCardCount = origCardOps.length - keptFieldCardOps.length;
-      const strippedExtra = strippedCardCount
-        + (parsedOps.globalOperations?.length || 0)
-        + (parsedOps.exportFiles?.length || 0);
-      if (strippedExtra > 0 || strippedCardCount > 0) {
-        parsedOps = {
-          ...parsedOps,
-          cardOperations: keptFieldCardOps,
-          globalOperations: [],
-          exportFiles: [],
-          _strippedNonWbCount: strippedExtra,
-        };
-      }
-    }
-  return parsedOps;
+    const parsedOps = textParsedOps;
+    // v2.3.6：策划与统筹能力对等，保留角色卡字段/正则/脚本、预设、全局操作；删除动作由校验/应用层硬拦截
+    return parsedOps;
+}
+
+function countChatReplyOps(parsedOps) {
+  if (!parsedOps || typeof parsedOps !== 'object') return 0;
+  return (parsedOps.operations?.length || 0)
+    + (parsedOps.cardOperations?.length || 0)
+    + (parsedOps.globalOperations?.length || 0)
+    + (parsedOps.regexOperations?.length || 0)
+    + (parsedOps.scriptOperations?.length || 0)
+    + (parsedOps.presetOperations?.length || 0)
+    + (parsedOps.exportFiles?.length || 0);
 }
 
 function classifyChatTurnError(err) {

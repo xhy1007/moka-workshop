@@ -11,27 +11,68 @@ function bindChatInputEvents(modal) {
     renderFloorControls(modal);
   });
 
-  modal.querySelector('#tr_act_diagnose')?.addEventListener('click', async () => {
-    if (currentAbortCtrl) return showToast('当前有请求正在进行，请稍候', true);
-    showToast('🩺 正在只读扫描全卡正则/脚本/变量与最近楼层...');
-    try {
-      const report = await runReadOnlyCardDiagnosis();
-      const diagPrompt = `请根据以下【本地只读排雷体检报告】，帮我排查为什么出现掉状态栏、爆代码、爆思维链、变量异常或正则/脚本冲突：\n\n${report}\n\n要求：\n1. 明确区分病根在「酒馆全局正则/外部插件」还是「当前角色卡内部」；\n2. 如果是全局正则冲突，只告诉我具体哪条全局正则的名字并指导我手动关闭（严禁尝试修改全局）；\n3. 如果是当前角色卡内部问题，先给我清晰的修复方案与查漏补缺，等我确认后再输出 JSON 补丁。`;
-      runChatTurn(modal, diagPrompt);
-    } catch (err) {
-      showToast(`诊断失败：${err?.message || err}`, true);
-    }
-  });
-
   modal.querySelector('#tr_wb_budget_badge')?.addEventListener('click', () => {
     const b = updateWbBudgetBadge(modal);
     if (!b) return;
-    const fmt = (n) => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : `${n}`));
-    showToast(
-      `📊 策划上下文估算约 ${fmt(b.total)} Token（基础+备忘 ${fmt(b.baseTokens)} · 角色/世界书 ${fmt(b.ctxTokens)} · 可见历史 ${fmt(b.histTokens)} · 待发/自动保活图(${b.retainedImgCount}张) ${fmt(b.pendingTokens + b.imgTokens)}）`,
-      false,
-      { duration: 5500 }
-    );
+    const doc = modal.ownerDocument || document;
+    modal.querySelector('#mkw_wb_budget_viewer')?.remove();
+    const fmtWan = (n) => {
+      const v = Math.max(0, Math.round(Number(n) || 0));
+      if (v >= 10000) return `~${(v / 10000).toFixed(1)}万`;
+      if (v >= 1000) return `~${(v / 1000).toFixed(1)}k`;
+      return `~${v}`;
+    };
+    const imgCap = (typeof ATT_IMAGE_SLIDING_WINDOW === 'number' && ATT_IMAGE_SLIDING_WINDOW > 0) ? ATT_IMAGE_SLIDING_WINDOW : 4;
+    const lvColor = b.total > 800000 ? '#dc2626' : (b.total >= 350000 ? '#d97706' : 'var(--tr-tx)');
+    const lvLabel = b.total > 800000 ? '极高（>80万）' : (b.total >= 350000 ? '偏高（≥35万）' : '正常（<35万）');
+    const rows = [
+      { label: '基础底座（系统提示词 + 人设 + 压缩备忘）', val: fmtWan(b.baseTokens) },
+      { label: '角色卡本体 + 已勾选世界书', val: fmtWan(b.ctxTokens) },
+      { label: `附带聊天记录楼层（当前 ${b.floorCount || 0} 层）`, val: fmtWan(b.floorTokens) },
+      { label: `已勾选技术资产（预设/正则/脚本，共 ${b.techCount || 0} 项）`, val: fmtWan(b.techTokens) },
+      { label: `文件篮（已启用 ${b.refsCount || 0}/${b.refsTotal || b.refsCount || 0} 份）`, val: fmtWan(b.refsTokens) },
+      { label: '当前人设可见对话历史', val: fmtWan(b.histTokens) },
+      { label: '待发送输入与文本附件', val: fmtWan(b.pendingTokens) },
+      { label: `图片上下文（待发 + 历史自动保留，当前 ${b.retainedImgCount}/${imgCap} 张）`, val: fmtWan(b.imgTokens) },
+      ...(b.memoryTokens > 0 ? [{ label: '跨卡记忆注入（超过10万仅提醒，仍可发送）', val: fmtWan(b.memoryTokens) }] : []),
+    ];
+    const overlay = doc.createElement('div');
+    overlay.id = 'mkw_wb_budget_viewer';
+    overlay.style.cssText = 'position:absolute;inset:0;z-index:90;background:rgba(15,21,19,0.42);display:flex;justify-content:center;align-items:center;padding:14px;box-sizing:border-box;';
+    overlay.innerHTML = `
+      <div class="ws-view-sheet" style="width:100%;max-width:380px;max-height:85%;overflow-y:auto;background:var(--tr-card,#fff);border:1px solid var(--tr-bd);border-radius:18px;box-shadow:0 8px 24px rgba(0,0,0,0.18);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--tr-bd-soft,var(--tr-bd));background:var(--tr-hd,var(--tr-card));">
+          <div style="font-weight:700;font-size:13.5px;color:var(--tr-tx);">📊 本轮实时 Token 预算明细</div>
+          <button type="button" class="tr-btn xs sec" id="mkw_wb_v_close" style="height:24px;min-height:24px;padding:0 10px;border-radius:999px;">关闭</button>
+        </div>
+        <div style="padding:12px;display:flex;flex-direction:column;gap:8px;font-size:12px;line-height:1.5;color:var(--tr-tx);">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 9px;border-radius:8px;background:var(--tr-bg);border:1px solid var(--tr-bd);">
+            <span style="font-weight:700;">预计总计</span>
+            <span style="font-weight:700;color:${lvColor};font-variant-numeric:tabular-nums;">${fmtWan(b.total)} · ${lvLabel}</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            ${rows.map((r) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 6px;border-bottom:1px dashed var(--tr-bd-soft,var(--tr-bd));font-size:11.5px;">
+                <span style="color:var(--tr-tx);">${esc(r.label)}</span>
+                <span style="font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap;flex-shrink:0;">${esc(r.val)}</span>
+              </div>
+            `).join('')}
+          </div>
+          <div class="tr-muted" style="font-size:11px;line-height:1.45;">
+            本统计仅为发送前参考估算，<strong>绝不硬性拦截发送</strong>；切换值班人设或增减世界书、技术资产时会自动按当前可见上下文重新计算。
+          </div>
+        </div>
+      </div>
+    `;
+    const closeViewer = () => {
+      overlay.remove();
+      doc.removeEventListener('keydown', onKey);
+    };
+    const onKey = (ev) => { if (ev.key === 'Escape') closeViewer(); };
+    overlay.addEventListener('click', (ev) => { if (ev.target === overlay) closeViewer(); });
+    overlay.querySelector('#mkw_wb_v_close')?.addEventListener('click', closeViewer);
+    doc.addEventListener('keydown', onKey);
+    modal.appendChild(overlay);
   });
 
   const userInputEl = modal.querySelector('#tr_user_input');
@@ -200,6 +241,7 @@ function bindChatInputEvents(modal) {
   modal.querySelector('#tr_stop_btn')?.addEventListener('click', () => {
     if (currentAbortCtrl) currentAbortCtrl.abort();
   });
+  try { bindWorkbenchToolsEvents(modal); } catch {}
   (() => {
     let wbClearArmed = false;
     let wbClearArmedCardKey = '';

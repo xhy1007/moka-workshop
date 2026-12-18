@@ -157,8 +157,14 @@ const MKW_PresetAi = (function () {
      (F) 跨层联动工程（状态栏/新系统/多资产联动：同步联动【数据层】worldbookOperations 改初始变量与规则 + 【表现层】regexOperations 复制新建独立局部正则保留原版作退路 + 【指令层】presetOperations 对齐输出标签/CoT，或 fileOperations 生成独立文件）
    - 明确权限边界：
      * 【世界书】已开放确认式补丁修改权限（worldbookOperations，自带 EJS 语法预检与一键撤回；改长条目/EJS 条目优先用 action="patch"，严禁破坏 <% ... %> 语法与变量名）。
-     * 【角色卡局部正则】已开放「仅新建（复制新建）」确认式直写权限（regexOperations，仅允许 action="create"，绝不覆盖或删除原正则，撞名自动加后缀并支持一键撤回）——改状态栏、新增外挂/升级美化时，优先直接复制原正则思路新建一份独立局部正则，并在回复中提示玩家可关闭旧正则或按独立标签共存，同时通过 worldbookOperations 同步修改世界书初始变量与更新规则。玩家说“新增/添加/加一条正则”时，默认用 regexOperations 直接新建当前角色卡局部正则；只有玩家明确要导出 JSON 文件、全局正则或预设绑定正则时，才用 fileOperations 生成文件并提示导入步骤，绝不能只生成文件却声称已添加生效。
-     * 【宿主已有正则/脚本/Git插件】参考预设以及酒馆内已安装的正则与脚本均为纯只读素材，严禁覆写或删除；如需脚本文件或其他独立成品，走 fileOperations 的 action="create"。
+     * 【持久化资产全权限（策划与统筹能力对等）】统筹可读写以下全部持久化资产，所有写入确认后应用并保留快照/撤回：
+       - 角色卡局部正则/脚本（regexOperations/scriptOperations，scope=card；create/update/patch/toggle）
+       - 当前预设正则/脚本（scope=preset；create/update/patch/toggle）；预设条目用 presetOperations（add/update/patch/toggle/move）
+       - 全局正则/脚本（scope=global；create/update/patch/toggle）；世界书用 worldbookOperations（create/update/patch/toggle）
+       - 角色卡文本字段用 cardOperations（target="field"：description/personality/scenario/first_mes/mes_example/alternate_greetings；action=patch/update/append/create，禁止 delete）
+       - 全工坊禁止 delete 任何资产（正则/脚本/条目/全局项/文件）；需要停用请用 toggle 并说明，需要删除请玩家到酒馆原生界面手动操作。
+       - 禁止修改当前存档实时变量/当前楼层正文；实时数值与楼层修复引导质检。
+       - 新建正则/脚本/条目必须检查同名冲突；更新/补丁必须保留未知字段与既有顺序；写入前程序会做正则编译/EJS/JS 安全校验。
    - 【上下文盲区自然提醒铁律】：每次请先核对 <本轮上下文勾选概况>；若玩家需求明显依赖你当前看不到（未勾选=0项）的目标预设条目、世界书、正则/脚本或 Git 插件，请在中文回复中自然简短提醒玩家「勾选对应项后再发一次，我就能看到完整内容」，**严禁以任何方式提示、建议或引导玩家去开启「工具」开关**。
    - 【第三方插件防盲猜铁律】：当玩家要求基于第三方酒馆插件（如数据库/表格插件/状态栏插件等）制作可导入的填表模板、脚本或配置，但当前上下文和已读文件中未提供该插件的真实格式、字段或导出样例时，严禁凭空编造字段名或导入结构；若已开工具且酒馆装有该插件应先调工具核验，否则主动提醒玩家先把对应插件的模板、导出样例或说明文档发过来再动工。
 
@@ -193,7 +199,7 @@ const MKW_PresetAi = (function () {
 6. 【输出自检】
    - 纯问答(A)不输出 JSON；纯新建/改附件(B/C)确保 presetOperations=[]；JSON 严格合法无注释无尾逗号；正文先用简洁自然的中文直接回答或说明改动思路，再附 JSON 块。
    - 【只输出最终答复】严禁把“按某某的口吻/语气/风格直接回答”“不用等下一轮”“下一轮再……”“我先输出……”这类内部指令、流程规划、提示词复述或草稿重复写进给玩家看的正文；思考过程只留在内部或规定标签里，正文不要把同一段回答重复两遍。
-   - 【EJS/MVU 权限边界】改世界书规则/初始值/更新规则时沿用原卡现有变量名、字段、标签与更新结构，优先局部 patch，不新造一套变量体系；仅当前存档确实缺字段时才考虑受控初始化/迁移并说明原因。变量由独立脚本/正则控制时归统筹处理，实时数值/当前楼层报错归质检；不为低频场景扩张策划权限或重做变量体系。
+   - 【EJS/MVU 权限边界】改世界书规则/初始值/更新规则时沿用原卡现有变量名、字段、标签与更新结构，优先局部 patch，不新造一套变量体系；仅当前存档确实缺字段时才考虑受控初始化/迁移并说明原因。持久化正则/脚本/预设/全局资产可走统一操作协议读写，须预览确认/快照撤回/全程禁删；当前存档实时数值与当前楼层报错归质检，不直接改。
 </内置思维链协议>
 
 <输出协议>
@@ -203,10 +209,10 @@ const MKW_PresetAi = (function () {
     * 若条目正文是从某条世界书复制/同步而来，在对应 operation 增加 "sourceRef":{"book":"世界书名","uid":123}；来源只能写本轮手动勾选或工具实际读取过的条目，不得编造。
     * 新增：{"action":"add","name":"条目名","role":"system|user|assistant","enabled":true,"content":"正文","insertMode":"after|before|top|bottom","anchorId":"锚点identifier","injection_position":0,"injection_depth":0,"reason":"说明"}
     * 局部补丁：{"action":"patch","id":"条目identifier","patches":[{"find":"精确原片段","replace":"替换片段"}],"reason":"说明"}
-    * 整条改写/启停/移动/删除：{"action":"update","id":"identifier","content":"新正文"} / {"action":"toggle","id":"identifier","enabled":false} / {"action":"move","id":"identifier","insertMode":"after","anchorId":"锚点identifier"} / {"action":"delete","id":"identifier"}
+    * 整条改写/启停/移动（禁止 delete，需停用用 toggle）：{"action":"update","id":"identifier","content":"新正文"} / {"action":"toggle","id":"identifier","enabled":false} / {"action":"move","id":"identifier","insertMode":"after","anchorId":"锚点identifier"}
   - 附件修改或从零新建文件写入 "fileOperations": [...]：
     * 【改附件预设 JSON 首选】结构化预设条目操作（自动识别 prompts/prompt_order 或 entries 结构，entries 预设新增条目会生成 id/name/role/content/enabled/triggerMode/triggerWords/andTriggerWords，prompts 预设自动同步 prompt_order）：
-      {"action":"preset_ops","filename":"原预设文件名.json","outputName":"可选新文件名.json","ops":[{"action":"add","name":"条目名","role":"system|user|assistant","enabled":true,"content":"正文","afterId":"锚点identifier或条目名","position":"top|bottom|after|before"},{"action":"update","id":"identifier或条目名","name":"可选新名","role":"可选","enabled":true,"content":"新正文"},{"action":"patch","id":"identifier或条目名","find":"条目正文内精确片段","replace":"替换后片段"},{"action":"toggle","id":"identifier或条目名","enabled":false},{"action":"move","id":"identifier或条目名","afterId":"锚点identifier或条目名","position":"top|bottom|after|before"},{"action":"delete","id":"identifier或条目名"},{"action":"add_regex","scriptName":"正则名","findRegex":"/pattern/g","replaceString":"","placement":[2],"disabled":false},{"action":"delete_regex","scriptName":"正则名或id"},{"action":"set_field","path":"name","value":"新预设名"}],"reason":"说明"}
+      {"action":"preset_ops","filename":"原预设文件名.json","outputName":"可选新文件名.json","ops":[{"action":"add","name":"条目名","role":"system|user|assistant","enabled":true,"content":"正文","afterId":"锚点identifier或条目名","position":"top|bottom|after|before"},{"action":"update","id":"identifier或条目名","name":"可选新名","role":"可选","enabled":true,"content":"新正文"},{"action":"patch","id":"identifier或条目名","find":"条目正文内精确片段","replace":"替换后片段"},{"action":"toggle","id":"identifier或条目名","enabled":false},{"action":"move","id":"identifier或条目名","afterId":"锚点identifier或条目名","position":"top|bottom|after|before"},{"action":"add_regex","scriptName":"正则名","findRegex":"/pattern/g","replaceString":"","placement":[2],"disabled":false},{"action":"set_field","path":"name","value":"新预设名"}],"reason":"说明"}
     * 从零新建文件：{"action":"create","outputName":"文件名.ext","content":"完整文件内容","reason":"说明"}
     * 非预设文本局部精确替换：{"action":"patch","filename":"原文件名","outputName":"可选新文件名","patches":[{"find":"原文本精确片段","replace":"替换后片段"}],"reason":"说明"}
     * 普通 JSON 字段改值：{"action":"json_set","filename":"原文件名","outputName":"可选新文件名","sets":[{"path":"a.b.c","value":"新值"}],"reason":"说明"}
@@ -214,9 +220,12 @@ const MKW_PresetAi = (function () {
   - 世界书修改写入 "worldbookOperations": [...]（玩家确认后才写入，自带 EJS 语法编译预检与一键撤回）：
     * 新增：{"book":"世界书名","action":"create","comment":"条目标题","key":["关键词1","关键词2"],"content":"条目正文","constant":false,"selective":true,"order":2000,"position":1,"reason":"说明"}（未显式指定 order/position/displayIndex 时，程序会尝试沿用同类相邻条目的触发与顺序设置）
     * 局部补丁（改长条目/含 EJS 模板条目首选）：{"book":"世界书名","action":"patch","comment":"条目标题","uid":123,"patches":[{"find":"精确原片段","replace":"替换片段"}],"reason":"说明"}
-    * 整条改写/删除：{"book":"世界书名","action":"update","comment":"条目标题","uid":123,"content":"新正文","reason":"说明"} / {"book":"世界书名","action":"delete","comment":"条目标题","uid":123,"reason":"说明"}
-  - 复制新建角色卡局部正则写入 "regexOperations": [...]（仅允许 action="create"，绝不改动原正则，确认后直写当前角色卡并可一键撤回）：
-    * 新建：{"action":"create","scriptName":"新版状态栏美化","findRegex":"/pattern/gs","replaceString":"替换后的HTML或文本","placement":[2],"disabled":false,"markdownOnly":true,"promptOnly":false,"runOnEdit":true,"reason":"说明（如：基于原状态栏复制新建，保留原版可随时切回）"}
+    * 整条改写/启停（禁止 delete）：{"book":"世界书名","action":"update","comment":"条目标题","uid":123,"content":"新正文","reason":"说明"} / {"book":"世界书名","action":"toggle","comment":"条目标题","uid":123,"reason":"说明"}
+  - 角色卡/预设/全局正则写入 "regexOperations": [...]；脚本写入 "scriptOperations": [...]（可带 scope=card|preset|global，action=create|update|patch|toggle，禁止 delete）：
+    * 新建正则：{"scope":"card","action":"create","scriptName":"新版状态栏美化","findRegex":"/pattern/gs","replaceString":"替换后的HTML或文本","placement":[2],"disabled":false,"markdownOnly":true,"promptOnly":false,"runOnEdit":true,"reason":"说明"}
+    * 修改/补丁/启停：{"scope":"card","action":"patch","scriptName":"旧正则名","patches":[{"find":"旧片段","replace":"新片段"}]} / {"scope":"preset","action":"toggle","scriptName":"预设正则名","disabled":true}
+    * 新建脚本：{"scope":"card","action":"create","name":"状态栏脚本","content":"完整JS代码","enabled":true,"reason":"说明"}；补丁/更新/启停同理
+    * 全局正则/脚本也可用 "globalOperations": [...]（target=global_regex|global_script，action=create|update|patch|toggle，禁止 delete）；角色卡文本字段用 "cardOperations": [{"target":"field","field":"description|personality|scenario|first_mes|mes_example|alternate_greetings","action":"patch|update|append|create","index":0,"content":"...","patches":[{"find":"旧","replace":"新"}]}]（禁止 delete）
 \`\`\`json
 {
   "summary": "一句话概括本次改动或生成结果",
@@ -224,6 +233,9 @@ const MKW_PresetAi = (function () {
   "presetOperations": [],
   "worldbookOperations": [],
   "regexOperations": [],
+  "scriptOperations": [],
+  "globalOperations": [],
+  "cardOperations": [],
   "fileOperations": []
 }
 \`\`\`
@@ -841,7 +853,16 @@ ${authorityLines.join('\n')}
       const rawRx = obj && (Array.isArray(obj.regexOperations)
         ? obj.regexOperations
         : (Array.isArray(obj.regex_operations) ? obj.regex_operations : (Array.isArray(obj.localRegexOperations) ? obj.localRegexOperations : null)));
-      if (rawList || rawFiles || rawWb || rawRx) {
+      const rawScript = obj && (Array.isArray(obj.scriptOperations)
+        ? obj.scriptOperations
+        : (Array.isArray(obj.script_operations) ? obj.script_operations : null));
+      const rawGlobal = obj && (Array.isArray(obj.globalOperations)
+        ? obj.globalOperations
+        : (Array.isArray(obj.global_operations) ? obj.global_operations : null));
+      const rawCard = obj && (Array.isArray(obj.cardOperations)
+        ? obj.cardOperations
+        : (Array.isArray(obj.card_operations) ? obj.card_operations : null));
+      if (rawList || rawFiles || rawWb || rawRx || rawScript || rawGlobal || rawCard) {
         const ops = (rawList || []).filter((op) => op && typeof op === 'object');
         const wbOps = (rawWb || []).filter((op) => op && typeof op === 'object').map((w) => {
           const actRaw = String(w.action || 'create').toLowerCase();
@@ -875,6 +896,19 @@ ${authorityLines.join('\n')}
             action: String(r.action || 'create').toLowerCase(),
             scriptName: String(r.scriptName || r.name || '新建局部正则').trim(),
           })),
+          scriptOperations: (rawScript || []).filter((op) => op && typeof op === 'object').map((r) => ({
+            ...r,
+            action: String(r.action || 'create').toLowerCase(),
+            name: String(r.name || r.scriptName || '新建脚本').trim(),
+          })),
+          globalOperations: (rawGlobal || []).filter((op) => op && typeof op === 'object').map((r) => ({
+            ...r,
+            action: String(r.action || 'create').toLowerCase(),
+          })),
+          cardOperations: (rawCard || []).filter((op) => op && typeof op === 'object').map((r) => ({
+            ...r,
+            action: String(r.action || 'patch').toLowerCase(),
+          })),
           fileOperations: fileOps,
           _jsonSpan: items[i].span,
         };
@@ -885,14 +919,20 @@ ${authorityLines.join('\n')}
       const rPre = rescueJsonArrayByKey(txt, 'presetOperations', (o) => Boolean(o.action || o.id || o.name || o.patches));
       const rWb = rescueJsonArrayByKey(txt, 'worldbookOperations', (o) => Boolean(o.action || o.comment || o.content || o.patches));
       const rRx = rescueJsonArrayByKey(txt, 'regexOperations', (o) => Boolean(o.scriptName || o.name || o.findRegex));
+      const rScript = rescueJsonArrayByKey(txt, 'scriptOperations', (o) => Boolean(o.name || o.scriptName || o.content || o.action));
+      const rGlobal = rescueJsonArrayByKey(txt, 'globalOperations', (o) => Boolean(o.target || o.scriptName || o.name || o.action));
+      const rCard = rescueJsonArrayByKey(txt, 'cardOperations', (o) => Boolean(o.target || o.field || o.action || o.content));
       const rFile = rescueJsonArrayByKey(txt, 'fileOperations', (o) => Boolean(o.action || o.outputName || o.filename || o.content));
-      if (rPre.length + rWb.length + rRx.length + rFile.length > 0) {
+      if (rPre.length + rWb.length + rRx.length + rScript.length + rGlobal.length + rCard.length + rFile.length > 0) {
         return {
           summary: '已自动抢救被截断输出中的完整补丁',
           conflicts: [],
           presetOperations: rPre,
           worldbookOperations: rWb,
           regexOperations: rRx.map((r) => ({ ...r, action: String(r.action || 'create').toLowerCase(), scriptName: String(r.scriptName || r.name || '新建局部正则').trim() })),
+          scriptOperations: rScript.map((r) => ({ ...r, action: String(r.action || 'create').toLowerCase(), name: String(r.name || r.scriptName || '新建脚本').trim() })),
+          globalOperations: rGlobal,
+          cardOperations: rCard,
           fileOperations: rFile,
           _truncatedRescued: true,
         };
@@ -976,6 +1016,10 @@ ${authorityLines.join('\n')}
       const rawAction = String(raw.action || '').trim().toLowerCase();
       const action = rawAction === 'create' ? 'add' : rawAction;
       if (!['add', 'patch', 'update', 'toggle', 'move', 'delete'].includes(action)) continue;
+      if (action === 'delete') {
+        blockedOps.push({ ...raw, action, _blocked: true, _blockReason: '安全红线：工坊禁止删除预设条目，请到酒馆原生界面手动删除；可改用 toggle 停用' });
+        continue;
+      }
       const id = String(raw.id || '').trim();
       const existing = id ? byId.get(id) : null;
 
@@ -1194,7 +1238,7 @@ ${authorityLines.join('\n')}
               hasCheckedItems: false,
               hasPendingHandoff: Boolean(committedHandoffBlock),
               lastAssistantMsg: lastAiInRoom,
-              hardWorkRegex: /预设|条目|世界书|正则|脚本|补丁|json|修改|新增|删除|套皮|导出|文件篮|排序|破限|提示词|模板|插件|排查|报错|冲突|不生效|没生效|正文|楼层|第\s*\d+\s*楼|文风|核对|对比|检查|重写|优化|禁用|启用|词库|人设|开场白|角色卡|工具|多格|漫画|变量|状态栏|帮我看|帮我查|帮我改|写一个|生成一个/i,
+              recentMessages: rawRecent.slice(-6).map((m) => ({ role: m?.role || '', content: String(m?.content || '') })),
               signal,
             })
           : { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false });
@@ -1404,6 +1448,25 @@ ${authorityLines.join('\n')}
     const handoffGuideBlock = (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildHandoffGuideBlock === 'function')
       ? String(MKW_Personas.buildHandoffGuideBlock('preset') || '').trim()
       : '';
+    let presetStudioBriefBlock = '';
+    let presetStudioLogBlock = '';
+    let presetPromptContext = null;
+    try {
+      if (typeof MKW_StudioWorkspace !== 'undefined') {
+        const syncHit = MKW_StudioWorkspace.handleSyncIntent(cleanText, { fromDept: 'preset', history: rawRecent });
+        if (syncHit?.brief) {
+          try { if (typeof showToast === 'function') showToast('已同步给' + MKW_StudioWorkspace.deptLabel(syncHit.toDept) + '：《' + syncHit.brief.title + '》', 'success'); } catch {}
+        }
+        // 只在工作模式注入后台交接上下文，闲聊不反复带入；工作完成后自动消费
+        if (!usedCasualModel) {
+          if (typeof MKW_StudioWorkspace.getPromptContextIds === 'function') {
+            presetPromptContext = MKW_StudioWorkspace.getPromptContextIds('preset');
+          }
+          presetStudioBriefBlock = MKW_StudioWorkspace.formatBriefsForPrompt('preset');
+          presetStudioLogBlock = MKW_StudioWorkspace.formatLogsForPrompt('preset', 6);
+        }
+      }
+    } catch {}
 
     const prevUserForMood = [...(Array.isArray(rawRecent) ? rawRecent : [])].reverse().find((m) => m && m.role === 'user' && String(m.content || '').trim());
     const recentMood = (usedCasualModel && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.detectCasualMood === 'function')
@@ -1427,12 +1490,16 @@ ${authorityLines.join('\n')}
             repeatNote,
           }),
           handoffGuideBlock,
+          presetStudioBriefBlock,
+          presetStudioLogBlock,
         ].filter(Boolean).join('\n')
       : [
           PRESET_AI_SYSTEM_PROMPT,
           staticPersonaBlock,
           toolGuideBlock,
           handoffGuideBlock,
+          presetStudioBriefBlock,
+          presetStudioLogBlock,
           (summary && route.memMode !== 'disabled') ? `\n<较早一起调整预设时的大概印象（仅作自然回忆参考，切勿在对话中提“压缩/摘要/备忘录”，回答时间只用模糊口语如“前几天/昨天下午/早上八点多”，绝不精确报几点几分）>\n${summary}\n</较早一起调整预设时的大概印象>` : '',
         ].filter(Boolean).join('\n');
 
@@ -1927,32 +1994,128 @@ ${authorityLines.join('\n')}
     }
     let validRxOps = [];
     let blockedRxOps = [];
-    if (parsed && Array.isArray(parsed.regexOperations) && parsed.regexOperations.length > 0) {
-      for (const op of parsed.regexOperations) {
+    if (parsed) {
+      const assetInputs = [];
+      for (const op of (Array.isArray(parsed.regexOperations) ? parsed.regexOperations : [])) {
+        if (op && typeof op === 'object') assetInputs.push({ op, kind: 'regex' });
+      }
+      for (const op of (Array.isArray(parsed.scriptOperations) ? parsed.scriptOperations : [])) {
+        if (op && typeof op === 'object') assetInputs.push({ op, kind: 'script' });
+      }
+      for (const op of (Array.isArray(parsed.globalOperations) ? parsed.globalOperations : [])) {
+        if (!op || typeof op !== 'object') continue;
+        const tgt = String(op.target || '').toLowerCase();
+        assetInputs.push({ op: { ...op, scope: 'global', target: tgt }, kind: /script/.test(tgt) || op.content !== undefined ? 'script' : 'regex' });
+      }
+      if (Array.isArray(parsed.cardOperations) && parsed.cardOperations.length > 0 && typeof validateCardOperations === 'function') {
+        const fieldRaw = parsed.cardOperations.filter((o) => o && String(o.target || '').toLowerCase() === 'field');
+        const vCardField = validateCardOperations(fieldRaw);
+        for (const item of vCardField) {
+          if (item._errors.length > 0) {
+            blockedRxOps.push({ op: item, reason: item._errors.join('；') });
+            continue;
+          }
+          validRxOps.push({
+            ...item,
+            kind: 'field',
+            assetKind: 'field',
+            scope: 'card',
+            _selected: true,
+          });
+        }
+      }
+      for (const { op, kind } of assetInputs) {
         const act = String(op.action || 'create').toLowerCase();
-        if (act !== 'create' && act !== 'add') {
-          blockedRxOps.push({ op, reason: `安全红线：统筹仅允许「新建(create)」局部正则，已拦截 ${act} 操作` });
+        if (act === 'delete') {
+          blockedRxOps.push({ op, reason: '安全红线：工坊禁止删除任何资产，请到酒馆原生界面手动删除；需要停用请用 toggle' });
           continue;
         }
-        const sn = String(op.scriptName || op.name || '').trim();
-        const fr = String(op.findRegex || '').trim();
-        if (!sn || !fr) {
-          blockedRxOps.push({ op, reason: '缺少 scriptName 或 findRegex' });
+        if (!['create', 'update', 'replace', 'patch', 'toggle', 'add'].includes(act)) {
+          blockedRxOps.push({ op, reason: '不支持的资产操作动作：' + act });
           continue;
         }
-        validRxOps.push({
-          ...op,
-          action: 'create',
-          target: 'regex',
-          scriptName: sn,
-          findRegex: fr,
-          replaceString: String(op.replaceString ?? ''),
-          placement: Array.isArray(op.placement) && op.placement.length > 0 ? op.placement : [2],
-          disabled: Boolean(op.disabled),
-          markdownOnly: Boolean(op.markdownOnly),
-          promptOnly: Boolean(op.promptOnly),
-          runOnEdit: op.runOnEdit !== false,
-        });
+        const scope = String(op.scope || 'card').toLowerCase();
+        if (!['card', 'preset', 'global'].includes(scope)) {
+          blockedRxOps.push({ op, reason: '不支持的资产范围：' + scope });
+          continue;
+        }
+        const action = act === 'add' ? 'create' : act;
+        if (kind === 'regex') {
+          const sn = String(op.scriptName || op.name || '').trim();
+          if (action === 'create' || action === 'update' || action === 'replace') {
+            if (!sn || !String(op.findRegex || '').trim()) {
+              blockedRxOps.push({ op, reason: '正则新建/更新缺少 scriptName 或 findRegex' });
+              continue;
+            }
+          } else if (action === 'patch') {
+            if (!Array.isArray(op.patches) || op.patches.length === 0) {
+              blockedRxOps.push({ op, reason: '正则 patch 缺少 patches 数组' });
+              continue;
+            }
+          } else if (action === 'toggle' && !sn && !String(op.id || '').trim()) {
+            blockedRxOps.push({ op, reason: '正则 toggle 缺少 id 或 scriptName' });
+            continue;
+          }
+          if (op.findRegex && typeof testRegexSyntax === 'function') {
+            const rxErr = testRegexSyntax(op.findRegex);
+            if (rxErr) { blockedRxOps.push({ op, reason: rxErr }); continue; }
+          }
+          if (String(op.replaceString || '') && typeof checkDangerousCode === 'function') {
+            const d = checkDangerousCode(String(op.replaceString || ''));
+            if (d) { blockedRxOps.push({ op, reason: d }); continue; }
+          }
+          validRxOps.push({
+            ...op,
+            kind: 'regex',
+            assetKind: 'regex',
+            scope,
+            action,
+            scriptName: sn || String(op.scriptName || op.name || '').trim(),
+            findRegex: String(op.findRegex ?? ''),
+            replaceString: String(op.replaceString ?? ''),
+            placement: Array.isArray(op.placement) && op.placement.length > 0 ? op.placement : (op.placement !== undefined ? op.placement : undefined),
+            disabled: op.disabled !== undefined ? Boolean(op.disabled) : undefined,
+            enabled: op.enabled !== undefined ? Boolean(op.enabled) : undefined,
+            markdownOnly: op.markdownOnly !== undefined ? Boolean(op.markdownOnly) : undefined,
+            promptOnly: op.promptOnly !== undefined ? Boolean(op.promptOnly) : undefined,
+            runOnEdit: op.runOnEdit !== undefined ? Boolean(op.runOnEdit) : undefined,
+            _selected: true,
+          });
+        } else {
+          const sn = String(op.name || op.scriptName || '').trim();
+          if (action === 'create' || action === 'update' || action === 'replace') {
+            if (!sn || typeof op.content !== 'string') {
+              blockedRxOps.push({ op, reason: '脚本新建/更新缺少 name 或 content' });
+              continue;
+            }
+          } else if (action === 'patch') {
+            if (!Array.isArray(op.patches) || op.patches.length === 0) {
+              blockedRxOps.push({ op, reason: '脚本 patch 缺少 patches 数组' });
+              continue;
+            }
+          } else if (action === 'toggle' && !sn && !String(op.id || '').trim()) {
+            blockedRxOps.push({ op, reason: '脚本 toggle 缺少 id 或 name' });
+            continue;
+          }
+          if (String(op.content || '') && typeof testJsSyntax === 'function') {
+            const jsErr = testJsSyntax(String(op.content || ''));
+            if (jsErr) { blockedRxOps.push({ op, reason: jsErr }); continue; }
+          }
+          if (String(op.content || '') && typeof checkDangerousCode === 'function') {
+            const d = checkDangerousCode(String(op.content || ''));
+            if (d) { blockedRxOps.push({ op, reason: d }); continue; }
+          }
+          validRxOps.push({
+            ...op,
+            kind: 'script',
+            assetKind: 'script',
+            scope,
+            action,
+            name: sn || String(op.name || op.scriptName || '').trim(),
+            content: typeof op.content === 'string' ? op.content : op.content,
+            _selected: true,
+          });
+        }
       }
     }
     const generatedFiles = parsed && Array.isArray(parsed.fileOperations) && parsed.fileOperations.length > 0
@@ -1964,7 +2127,7 @@ ${authorityLines.join('\n')}
       || validWbOps.length > 0
       || validRxOps.length > 0
       || generatedFiles.length > 0
-      || Boolean(parsed && (parsed.presetOperations?.length || parsed.worldbookOperations?.length || parsed.regexOperations?.length || parsed.fileOperations?.length));
+      || Boolean(parsed && (parsed.presetOperations?.length || parsed.worldbookOperations?.length || parsed.regexOperations?.length || parsed.scriptOperations?.length || parsed.globalOperations?.length || parsed.cardOperations?.length || parsed.fileOperations?.length));
     const presetRoutedWork = Boolean(routeDec?.casualActive && routeDec.mode === 'work');
     const isPureChatPreset = !hasAnyPresetOps && (usedCasualModel || (!looksLikePresetWork && !presetRoutedWork));
     try {
@@ -2030,6 +2193,14 @@ ${authorityLines.join('\n')}
       const localHandoff = MKW_Personas.buildLocalHandoffFallback('preset', cleanText, String(reply || ''), { hasOwnWork: hasOwnWorkPreset });
       if (localHandoff) reply = String(reply || '') + localHandoff;
     }
+    // 工作完成后自动消费本次注入的后台简报/记录，避免重复注入；闲聊或失败不消费
+    try {
+      if (!usedCasualModel && !isPureChatPreset && presetPromptContext
+        && typeof MKW_StudioWorkspace !== 'undefined'
+        && typeof MKW_StudioWorkspace.consumePromptContext === 'function') {
+        MKW_StudioWorkspace.consumePromptContext(presetPromptContext);
+      }
+    } catch {}
     return {
       presetName: curPresetName,
       reply,
@@ -2122,6 +2293,41 @@ ${authorityLines.join('\n')}
       if (raw) {
         const parsed = parseExternalPresetJson(JSON.stringify(raw), name);
         if (parsed.ok) return parsed;
+      }
+    } catch {}
+
+    // 1b. pm.getCompletionPresetByName（只读按名取，不切换预设）
+    try {
+      if (pm && typeof pm.getCompletionPresetByName === 'function') {
+        const data = pm.getCompletionPresetByName(name);
+        if (data && Array.isArray(data.prompts)) {
+          const parsed = parseExternalPresetJson(JSON.stringify(data), name);
+          if (parsed.ok) return parsed;
+        }
+      }
+    } catch {}
+
+    // 1c. 当前激活预设：直接读取酒馆内存中的 prompts（纯只读，与 active 状态一致）
+    try {
+      const activeOai = ctx?.chatCompletionSettings || topWin?.oai_settings || null;
+      let activeName = '';
+      try { activeName = String(pm?.getSelectedPresetName?.() || ''); } catch {}
+      if (!activeName) activeName = String(activeOai?.preset_settings_openai || activeOai?.preset_name || '');
+      if (activeOai && Array.isArray(activeOai.prompts) && activeName && activeName === name) {
+        const parsed = parseExternalPresetJson(JSON.stringify(activeOai), name);
+        if (parsed.ok) return parsed;
+      }
+    } catch {}
+
+    // 1d. TavernHelper.getPreset（壳子暴露的只读读取接口）
+    try {
+      const th = topWin?.TavernHelper || (typeof TavernHelper !== 'undefined' ? TavernHelper : null);
+      if (th && typeof th.getPreset === 'function') {
+        const data = th.getPreset(name);
+        if (data && Array.isArray(data.prompts)) {
+          const parsed = parseExternalPresetJson(JSON.stringify(data), name);
+          if (parsed.ok) return parsed;
+        }
       }
     } catch {}
 
@@ -2268,11 +2474,7 @@ ${authorityLines.join('\n')}
           appliedCount++;
         }
       } else if (action === 'delete') {
-        const idx = list.findIndex((x) => String(x.id) === String(op.id));
-        if (idx !== -1 && !isSystemAnchor(op.id) && !list[idx].marker) {
-          list.splice(idx, 1);
-          appliedCount++;
-        }
+        patchMisses.push('已禁止删除预设条目，请到酒馆原生界面手动删除；可改用 toggle 停用');
       }
     }
 
@@ -2688,14 +2890,7 @@ ${authorityLines.join('\n')}
         insertIntoOrderBlocks(entryKeyOf(moved), moved.enabled !== false, posMode, anchorId);
         appliedCount++;
       } else if (act === 'delete') {
-        const idx = resolvePromptIdx(targetKey);
-        if (idx < 0) { misses.push(`delete 未找到条目: ${targetKey}`); continue; }
-        const [del] = prompts.splice(idx, 1);
-        const delId = entryKeyOf(del);
-        for (const blk of orderBlocks) {
-          blk.order = blk.order.filter((o) => String(o?.identifier || '') !== delId);
-        }
-        appliedCount++;
+        misses.push('已禁止删除预设条目，请到酒馆原生界面手动删除；可改用 toggle 停用');
       } else if (act === 'add_regex') {
         const scriptName = String(raw.scriptName || raw.name || '新建正则').trim();
         const rule = {
@@ -2730,23 +2925,43 @@ ${authorityLines.join('\n')}
           wrote = true;
         }
         if (wrote) appliedCount++;
-      } else if (act === 'delete_regex') {
+      } else if (act === 'update_regex' || act === 'patch_regex' || act === 'toggle_regex') {
         const rKey = String(raw.scriptName || raw.name || raw.id || '').trim();
-        let removedAny = false;
-        const filterOut = (arr) => {
-          if (!Array.isArray(arr)) return arr;
-          const next = arr.filter((r) => String(r?.scriptName || '') !== rKey && String(r?.id || '') !== rKey);
-          if (next.length !== arr.length) removedAny = true;
-          return next;
-        };
-        if (Array.isArray(obj.extensions?.SPreset?.RegexBinding?.regexes)) {
-          obj.extensions.SPreset.RegexBinding.regexes = filterOut(obj.extensions.SPreset.RegexBinding.regexes);
+        const rId = String(raw.id || '').trim();
+        const targets = [];
+        if (Array.isArray(obj.extensions?.SPreset?.RegexBinding?.regexes)) targets.push(obj.extensions.SPreset.RegexBinding.regexes);
+        if (Array.isArray(obj.extensions?.regex_scripts)) targets.push(obj.extensions.regex_scripts);
+        let hit = false;
+        for (const arr of targets) {
+          const idx = arr.findIndex((r) => (rId && String(r?.id || '') === rId) || (rKey && (String(r?.scriptName || '') === rKey || String(r?.name || '') === rKey)));
+          if (idx < 0) continue;
+          const cur = arr[idx];
+          if (act === 'toggle_regex') {
+            cur.disabled = raw.disabled !== undefined ? Boolean(raw.disabled) : (raw.enabled !== undefined ? !Boolean(raw.enabled) : !Boolean(cur.disabled));
+            hit = true;
+          } else if (act === 'patch_regex') {
+            let txt = String(cur.replaceString || '');
+            let any = false;
+            for (const pt of (Array.isArray(raw.patches) ? raw.patches : [])) {
+              if (typeof applyTolerantTextPatch === 'function') {
+                const pr = applyTolerantTextPatch(txt, pt);
+                if (pr.hit) { txt = pr.text; any = true; }
+              } else if (pt && pt.find && txt.includes(pt.find)) { txt = txt.replace(pt.find, String(pt.replace ?? '')); any = true; }
+            }
+            if (any) { cur.replaceString = txt; hit = true; } else { misses.push('patch_regex 未命中: ' + rKey); }
+          } else {
+            if (raw.scriptName !== undefined || raw.name !== undefined) cur.scriptName = String(raw.scriptName || raw.name);
+            if (raw.findRegex !== undefined) cur.findRegex = String(raw.findRegex);
+            if (raw.replaceString !== undefined) cur.replaceString = String(raw.replaceString);
+            if (raw.disabled !== undefined) cur.disabled = Boolean(raw.disabled);
+            if (raw.enabled !== undefined) cur.disabled = !Boolean(raw.enabled);
+            hit = true;
+          }
         }
-        if (Array.isArray(obj.extensions?.regex_scripts)) {
-          obj.extensions.regex_scripts = filterOut(obj.extensions.regex_scripts);
-        }
-        if (removedAny) appliedCount++;
-        else misses.push(`delete_regex 未找到正则: ${rKey}`);
+        if (hit) appliedCount++;
+        else misses.push(act + ' 未找到正则: ' + (rKey || rId));
+      } else if (act === 'delete_regex') {
+        misses.push('已禁止删除预设正则，请到酒馆原生界面手动删除；可改用 toggle 停用');
       } else if (act === 'set_field') {
         const pathParts = String(raw.path || '').split('.').filter(Boolean);
         const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);

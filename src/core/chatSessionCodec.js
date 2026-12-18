@@ -34,6 +34,9 @@ function _mapCardChatMessageLean(m) {
     appliedSnapshot: m.appliedSnapshot ? { id: m.appliedSnapshot.id, globalSnapshotId: m.appliedSnapshot.globalSnapshotId || '' } : null,
     speaker: m.speaker || null,
     targetBook: m.targetBook || '',
+    toolTrace: Array.isArray(m.toolTrace) ? m.toolTrace : [],
+    apiRequestCount: Number(m.apiRequestCount) || 0,
+    toolFallbackNote: String(m.toolFallbackNote || ''),
     attachments: Array.isArray(m.attachments)
       ? m.attachments.map((a) => ({ name: a.name, kind: a.kind, kbStr: a.kbStr || '' }))
       : [],

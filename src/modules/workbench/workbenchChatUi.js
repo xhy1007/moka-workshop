@@ -74,6 +74,25 @@ function parseWbHandoffDirective(rawText) {
   return { cleanText: src, handoff: null };
 }
 
+function buildWbToolTraceHtml(m) {
+  if (!m || m.role === 'user') return '';
+  const trace = Array.isArray(m.toolTrace) ? m.toolTrace : [];
+  const traceHtml = trace.length > 0
+    ? `
+      <details style="margin-top:6px;padding:5px 7px;border-radius:7px;border:1px solid var(--tr-bd);background:var(--tr-bg);font-size:11px;">
+        <summary style="cursor:pointer;font-weight:600;color:var(--tr-accent,#285446);">🔧 共发 ${Number(m.apiRequestCount) || (trace.length + 1)} 次请求 · 调用 ${trace.length} 次只读工具（点击展开明细）</summary>
+        <div style="margin-top:5px;display:flex;flex-direction:column;gap:3px;">
+          ${trace.map((t) => `<div>• 第${esc(String(t?.round ?? ''))}轮 ${t?.ok ? '✅' : '⚠️'} <strong>${esc(String(t?.label || t?.name || ''))}</strong>：${esc(String(t?.summary || ''))}</div>`).join('')}
+        </div>
+      </details>
+    `
+    : '';
+  const noteHtml = m.toolFallbackNote
+    ? `<div style="margin-top:5px;font-size:10.5px;color:#b45309;">ℹ️ ${esc(String(m.toolFallbackNote))}</div>`
+    : '';
+  return traceHtml + noteHtml;
+}
+
 function buildWbHandoffBtnHtml(handoff, speaker) {
   if (!handoff || !handoff.toDept) return '';
   const toDept = String(handoff.toDept).trim().toLowerCase();
@@ -128,7 +147,10 @@ function _computeWbMsgRenderSig(m, idx, busy, aliveImgSet) {
   const attSig = Array.isArray(m.attachments) && m.attachments.length > 0
     ? m.attachments.map((a, ai) => `${a?.muted ? 1 : 0}${a?.forceWake ? 1 : 0}${aliveImgSet?.has(`${idx}:${ai}`) ? 1 : 0}`).join('')
     : '';
-  return `${idx}|${m.role || ''}|${m.ts || m.timestamp || ''}|${c.length}:${_mkwFastStrHash(c)}|${busy ? 1 : 0}|${editingUserMsgIdx === idx ? 1 : 0}|${m.isError ? 1 : 0}|${m.isStreaming ? 1 : 0}|${m.appliedSnapshot ? 1 : 0}|${m.parsedOps ? 1 : 0}|${m.speaker?.id || ''}|${m.speaker?.badge || ''}|${attSig}`;
+  const toolSig = Array.isArray(m.toolTrace) && m.toolTrace.length > 0
+    ? `${m.toolTrace.length}:${_mkwFastStrHash(JSON.stringify(m.toolTrace))}`
+    : '';
+  return `${idx}|${m.role || ''}|${m.ts || m.timestamp || ''}|${c.length}:${_mkwFastStrHash(c)}|${busy ? 1 : 0}|${editingUserMsgIdx === idx ? 1 : 0}|${m.isError ? 1 : 0}|${m.isStreaming ? 1 : 0}|${m.appliedSnapshot ? 1 : 0}|${m.parsedOps ? 1 : 0}|${m.speaker?.id || ''}|${m.speaker?.badge || ''}|${attSig}|${toolSig}|${Number(m.apiRequestCount) || 0}|${_mkwFastStrHash(String(m.toolFallbackNote || ''))}`;
 }
 
 function buildWbChatMsgHtml(m, idx, { busy, aliveImgSet }) {
@@ -157,6 +179,9 @@ function _buildWbChatMsgHtmlUncached(m, idx, { busy, aliveImgSet }) {
     ...(Array.isArray(m.parsedOps?.operations) ? m.parsedOps.operations : []),
     ...(Array.isArray(m.parsedOps?.cardOperations) ? m.parsedOps.cardOperations : []),
     ...(Array.isArray(m.parsedOps?.globalOperations) ? m.parsedOps.globalOperations : []),
+    ...(Array.isArray(m.parsedOps?.regexOperations) ? m.parsedOps.regexOperations : []),
+    ...(Array.isArray(m.parsedOps?.scriptOperations) ? m.parsedOps.scriptOperations : []),
+    ...(Array.isArray(m.parsedOps?.presetOperations) ? m.parsedOps.presetOperations : []),
   ];
   const exportFiles = Array.isArray(m.parsedOps?.exportFiles) ? validateExportFiles(m.parsedOps.exportFiles) : [];
 
@@ -286,6 +311,7 @@ function _buildWbChatMsgHtmlUncached(m, idx, { busy, aliveImgSet }) {
   const roleLabel = isErr ? '⚠️ 请求失败' : (m.speaker?.badge ? esc(m.speaker.badge) : (m.speaker?.name ? `${m.speaker.mode === 'tool' ? '🛠️ ' : '✨ '}${esc(m.speaker.name)}` : '🛠️ 策划助手'));
   const cls = isErr ? 'assistant error' : m.role;
   const isPureCasualWb = Boolean(!isUser && !isErr && !m.isStreaming && (m._isPureChat || m.routeKind === 'casual') && !innerWorkOpsHtml);
+  const wbToolTraceHtml = buildWbToolTraceHtml(m);
   if (isPureCasualWb) {
     const wbCleanTxt = parseWbHandoffDirective(getCachedStrippedAiText(m)).cleanText.trim();
     const wbParts = wbCleanTxt
@@ -300,6 +326,7 @@ function _buildWbChatMsgHtmlUncached(m, idx, { busy, aliveImgSet }) {
                 <div class="tr-msg-body">${esc(seg)}</div>
               </div>
             `).join('')}
+            ${wbToolTraceHtml}
             ${wbHandoffBtnHtml}
             ${extOpsHtml}
           </div>`;
@@ -310,6 +337,7 @@ function _buildWbChatMsgHtmlUncached(m, idx, { busy, aliveImgSet }) {
         <div class="tr-msg ${cls}" data-stream-idx="${idx}">
           ${isUser ? '' : `<div class="tr-msg-role"><span>${roleLabel}</span></div>`}
           ${bodyHtml}
+          ${wbToolTraceHtml}
           ${innerWorkOpsHtml}
         </div>
         ${wbHandoffBtnHtml}
@@ -547,18 +575,21 @@ function bindWbChatMsgHandlers(rootEl, modal) {
       const activePaneNow = modal?.querySelector?.('.tr-pane.active')?.getAttribute('data-pane') || '';
       const isCardModMode = activePaneNow === 'chat' || (activePaneNow === '' && cfg?.workMode === 'card_mod');
       const rawWb = Array.isArray(item.parsedOps.operations) ? item.parsedOps.operations : [];
-      const rawCard = (Array.isArray(item.parsedOps.cardOperations) ? item.parsedOps.cardOperations : []).filter((op) => !isCardModMode || String(op?.target || '').toLowerCase() === 'field');
-      const rawGlobal = isCardModMode ? [] : (Array.isArray(item.parsedOps.globalOperations) ? item.parsedOps.globalOperations : []);
+      const assetBundle = buildPlannerAssetApplyOps(item.parsedOps || {});
+      const rawCard = assetBundle.cardOps;
+      const rawGlobal = assetBundle.globalOps;
       const chatRules = { ...(std.rules || {}), warnNonHumanTags: false, enforceTraitMatch: false };
       const validatedWb = rawWb.length > 0 ? await validateOperations(rawWb, targetBook, chatRules) : [];
       const validatedCard = rawCard.length > 0 ? validateCardOperations(rawCard) : [];
       const validatedGlobal = rawGlobal.length > 0 ? validateGlobalOperations(rawGlobal, {}) : [];
-      const allVal = [...validatedWb, ...validatedCard, ...validatedGlobal];
+      const validatedPreset = validatePresetPlannerOps(assetBundle.presetAssetOps, assetBundle.presetEntryOps);
+      const allVal = [...validatedWb, ...validatedCard, ...validatedGlobal, ...validatedPreset];
       pendingReview = {
         msgIdx: idx,
         summary: item.parsedOps.summary || `共 ${allVal.length} 条改动`,
         ops: allVal,
         targetBook,
+        targetPresetName: String(item.parsedOps.targetPresetName || (typeof MKW_PresetManager !== 'undefined' && MKW_PresetManager.getActivePresetName ? MKW_PresetManager.getActivePresetName() : '') || '').trim(),
       };
       openReviewModal(modal);
     });
@@ -655,7 +686,7 @@ function renderChatLog(modal) {
   pruneWorkbenchMemoryHistory(chatHistory);
   const personaSlot = modal.querySelector('#tr_chat_persona_slot');
   if (personaSlot && typeof MKW_Personas !== 'undefined') {
-    const nextSlotHtml = MKW_Personas.renderSwitcherSelectHtml('chat', curCardKey, 'tr_chat_persona_sel', 'max-width:142px;');
+    const nextSlotHtml = MKW_Personas.renderSwitcherSelectHtml('chat', curCardKey, 'tr_chat_persona_sel', 'max-width:106px;');
     if (personaSlot._lastHtml !== nextSlotHtml) {
       personaSlot._lastHtml = nextSlotHtml;
       personaSlot.innerHTML = nextSlotHtml;

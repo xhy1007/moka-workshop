@@ -140,6 +140,103 @@ async function buildChatTurnSystemPrompt({ userText, std, fullCtx, curChatCardKe
         }
       } catch {}
 
+      let cardToolGuideBlock = '';
+      try {
+        const ctCfg = typeof getCardModToolsCfg === 'function' ? getCardModToolsCfg() : { enabled: false, selected: [] };
+        if (ctCfg.enabled && typeof MKW_PresetTools !== 'undefined') {
+          const defs = MKW_PresetTools.getToolDefinitions(ctCfg.selected, 'card_mod');
+          const names = defs.map((d) => d?.function?.name).filter(Boolean);
+          if (names.length > 0) {
+            cardToolGuideBlock = [
+              '',
+              '=== 【策划只读/校验/预演工具】 ===',
+              `本轮已开启策划工具（可调用：${names.join('、')}）。优先直接调用工具核对角色卡/世界书/预设/正则/脚本/工作记录，不要让玩家手动去勾选或重复粘贴；工具只读/预演，不直接写盘，所有改动仍走标准 JSON 操作卡由玩家确认后应用。`,
+              '若当前接口不支持工具调用，会自动降级为单轮回复，不要向玩家提示工具开关。',
+            ].join('\n');
+          }
+        }
+      } catch {}
+      let plannerFileBlock = '';
+      try {
+        if (typeof MKW_FileLibrary !== 'undefined') {
+          await MKW_FileLibrary.loadLibrary(false);
+          const refs = MKW_FileLibrary.resolveRefs(MKW_FileLibrary.getCardKey());
+          if (refs.length > 0) {
+            const parts = refs.slice(0, 12).map((f, i) => {
+              const body = String(f.content || '');
+              const shown = body.length > 16000 ? body.slice(0, 16000) + '\n…（内容较长已截断，请开启工具用 read_file_basket 按文件名/行号继续读取）' : body;
+              return '[' + (i + 1) + '] 《' + f.name + '》 ' + body.length + ' 字符\n' + shown;
+            });
+            plannerFileBlock = '【策划文件篮（本卡已启用 ' + refs.length + ' 份；与统筹状态独立，仅作参考，不会自动写入角色卡）】\n' + parts.join('\n---\n') + '\n【/策划文件篮】';
+          }
+        }
+      } catch {}
+      let presetEnvSummary = '';
+      try {
+        const stCtxEnv = typeof getSTContext === 'function' ? getSTContext() : null;
+        const oaiEnv = stCtxEnv?.chatCompletionSettings || getTopWin()?.oai_settings || null;
+        const pname = String(oaiEnv?.preset_name || oaiEnv?.name || '当前预设');
+        const prompts = Array.isArray(oaiEnv?.prompts) ? oaiEnv.prompts : [];
+        const extEnv = oaiEnv?.extensions && typeof oaiEnv.extensions === 'object' ? oaiEnv.extensions : {};
+        const rxCnt = Array.isArray(extEnv.regex_scripts) ? extEnv.regex_scripts.length : 0;
+        const scCnt = Array.isArray(extEnv.TavernHelper_scripts) ? extEnv.TavernHelper_scripts.length : (Array.isArray(extEnv.tavern_helper?.scripts) ? extEnv.tavern_helper.scripts.length : 0);
+        const lines = ['【当前预设只读环境摘要（仅作参考，修改预设请通过 presetOperations / regexOperations/scriptOperations 的 scope=preset）】', '预设：《' + pname + '》 条目 ' + prompts.length + ' 项 · 预设正则 ' + rxCnt + ' 项 · 预设脚本 ' + scCnt + ' 项'];
+        const keyItems = prompts.filter((e) => e && /变量|MVU|EJS|状态|数据库|格式|输出/i.test(String(e.name || '') + String(e.identifier || ''))).slice(0, 12);
+        if (keyItems.length > 0) lines.push('关键条目：' + keyItems.map((e) => (e.name || e.identifier || '未命名') + (e.enabled === false ? '(禁用)' : '')).join('、'));
+        let cardTech = null;
+        try { if (typeof inspectCurrentCharacterCard === 'function') cardTech = inspectCurrentCharacterCard(); } catch {}
+        if (cardTech && cardTech.available) {
+          const rxList = Array.isArray(cardTech.regexScripts) ? cardTech.regexScripts : [];
+          const scripts = Array.isArray(cardTech.rawSnapshot?.tavern_helper?.scripts) ? cardTech.rawSnapshot.tavern_helper.scripts : (Array.isArray(cardTech.rawSnapshot?.tavern_helper) ? cardTech.rawSnapshot.tavern_helper : []);
+          lines.push('当前角色卡：局部正则 ' + rxList.length + ' 项（' + rxList.slice(0, 8).map((r) => (r.scriptName || r.id || '') + (r.disabled ? '(禁用)' : '')).join('、') + '）');
+          lines.push('当前角色卡：局部脚本 ' + scripts.length + ' 项（' + scripts.slice(0, 8).map((s) => (s.name || s.id || '') + (s.enabled === false ? '(禁用)' : '')).join('、') + '）');
+        }
+        presetEnvSummary = lines.join('\n');
+      } catch {}
+      let plannerTechBlock = '';
+      try {
+        const techKey = (typeof getChatSessionCardKey === 'function' ? getChatSessionCardKey() : (typeof getCurrentCharacterKeyFast === 'function' ? getCurrentCharacterKeyFast() : '__global__')) || '__global__';
+        const selRaw = getTopWin()?.localStorage?.getItem('mkw_planner_tech_sel_v1::' + techKey);
+        const sel = selRaw ? JSON.parse(selRaw) : {};
+        const wantPreset = new Set(Array.isArray(sel.preset) ? sel.preset.map(String) : []);
+        const wantRx = new Set(Array.isArray(sel.regex) ? sel.regex.map(String) : []);
+        const wantSc = new Set(Array.isArray(sel.scripts) ? sel.scripts.map(String) : []);
+        if (wantPreset.size > 0 || wantRx.size > 0 || wantSc.size > 0) {
+          const parts = [];
+          if (wantPreset.size > 0) {
+            try {
+              const oai = getSTContext()?.chatCompletionSettings || getTopWin()?.oai_settings || null;
+              const prompts = Array.isArray(oai?.prompts) ? oai.prompts : [];
+              for (let pi = 0; pi < prompts.length; pi++) {
+                const p = prompts[pi];
+                if (!p) continue;
+                const id = String(p.identifier || p.id || ('pm_' + pi));
+                if (!wantPreset.has(id)) continue;
+                const body = String(p.content || '');
+                parts.push('【当前预设条目】' + String(p.name || id) + '（id: ' + id + '）\n' + (body.length > 16000 ? body.slice(0, 16000) + '\n…（已截断）' : body));
+              }
+            } catch {}
+          }
+          const techInfo = (wantRx.size > 0 || wantSc.size > 0) && typeof inspectCurrentCharacterCard === 'function' ? inspectCurrentCharacterCard() : null;
+          if (techInfo && techInfo.available) {
+            const rxs = Array.isArray(techInfo.regexScripts) ? techInfo.regexScripts : [];
+            const scripts = Array.isArray(techInfo.rawSnapshot?.tavern_helper?.scripts) ? techInfo.rawSnapshot.tavern_helper.scripts : (Array.isArray(techInfo.rawSnapshot?.tavern_helper) ? techInfo.rawSnapshot.tavern_helper : []);
+            for (const r of rxs) {
+              const id = String(r.id || r.scriptName || '');
+              if (!wantRx.has(id)) continue;
+              const body = String(r.replaceString || '');
+              parts.push('【角色卡局部正则】' + (r.scriptName || id) + (r.disabled ? '（已停用）' : '') + ' findRegex: ' + String(r.findRegex || '') + '\nreplaceString:\n' + (body.length > 16000 ? body.slice(0, 16000) + '\n…（已截断）' : body));
+            }
+            for (const sc of scripts) {
+              const id = String(sc.id || sc.name || '');
+              if (!wantSc.has(id)) continue;
+              const body = String(sc.content || '');
+              parts.push('【角色卡局部脚本】' + (sc.name || id) + (sc.enabled === false ? '（已停用）' : '') + '\n' + (body.length > 16000 ? body.slice(0, 16000) + '\n…（已截断）' : body));
+            }
+          }
+          if (parts.length > 0) plannerTechBlock = '【本轮手动勾选带入全文的技术资产（谨慎修改，写入需走操作协议/预览确认/禁删）】\n' + parts.join('\n---\n') + '\n【/技术资产】';
+        }
+      } catch {}
       const chatDeptPersonaBlock = typeof MKW_Personas !== 'undefined'
         ? MKW_Personas.buildPersonaSystemBlock({
             dept: 'chat',
@@ -149,7 +246,7 @@ async function buildChatTurnSystemPrompt({ userText, std, fullCtx, curChatCardKe
         : '';
 
       systemPrompt = [
-        `【当前任务环境：${EXT_NAME} · 策划工作台（角色卡与世界书改造）】核心职责边界：1) 本工作台负责修改玩家勾选的世界书（operations：增删改查、局部 patch、跨书缝合与润色）以及当前角色卡本体字段（cardOperations，仅限 target="field"：description / personality / scenario / first_mes / mes_example / alternate_greetings），输出补丁由玩家一键应用与撤回；2) 不承担新建/修改正则、编写酒馆助手脚本或导出独立脚本文件——涉及正则、脚本、预设与文件处理时，请礼貌引导玩家前往「📑 统筹」处理；涉及当前楼层的状态栏格式与变量修复，引导前往「🩺 质检」处理；3) 严守安全隔离护栏，绝不触碰第三方独立插件与正文预设；4) 新增/微调套皮或 user 套皮时按需联动《同人图鉴》与套皮规范；5) 【玩家指令最高优先级】只要玩家明确指定了外貌、种族或同人角色，100% 无条件服从，豁免纯人类与特征锁定限制；6) 【第三方插件防盲猜】当玩家要求编写适配第三方酒馆插件（如数据库/表格/状态栏等）的世界书、角色卡或正则规则，但上下文里没有该插件的真实标签、字段或宏格式样例时，不要盲猜编造不兼容格式，先提醒玩家把对应插件的格式样例或说明贴过来再精准落笔。`,
+        `【当前任务环境：${EXT_NAME} · 策划工作台（角色卡与世界书改造）】核心职责边界：1) 本工作台可读写持久化初始资产：玩家勾选的世界书（operations：create/update/patch/toggle，禁止 delete，改动走局部 patch 与缝合润色）、当前角色卡本体字段（cardOperations，target="field"：description / personality / scenario / first_mes / mes_example / alternate_greetings）、角色卡局部正则/脚本（regexOperations/scriptOperations，scope=card，可 create/update/patch/toggle，禁止 delete）、预设条目/预设正则脚本（scope=preset）与全局正则/脚本（scope=global）；所有写入都由玩家预览确认并保留快照撤回。2) 不写当前存档实时变量与当前楼层正文；涉及当前楼层状态栏/实时数值修复，引导前往「🩺 质检」。3) 工坊全资产禁止删除，需停用请用 toggle 并说明原因；需要删除请到酒馆原生界面手动操作。4) 严守安全隔离护栏，绝不削弱内置破限与系统保护项；新增/微调套皮按需联动《同人图鉴》与套皮规范；5) 【玩家指令最高优先级】玩家明确指定外貌/种族/同人角色时 100% 服从；6) 【第三方插件防盲猜】缺少真实格式样例时先提醒玩家补充再落笔。7) 可读取策划参考资料、当前预设只读摘要与工作室交接简报；需要同步方案/工作记录时使用工作室交接能力。`,
         `当前启用的标准：${std.name}`,
         '',
         std.workflow || '',
@@ -167,7 +264,14 @@ async function buildChatTurnSystemPrompt({ userText, std, fullCtx, curChatCardKe
         '【本轮来源优先级】玩家本轮手动勾选的世界书条目（含显示已禁用/未生效的条目）是最高权威来源；历史摘要、旧对话、预设旧内容、其他世界书条目只能作参考，不得替换、改名或跨来源缝合；发现同名/新旧版本冲突，必须先列出「书名 + uid + 标题 + 差异」让玩家选择，禁止编造未读取的书名或 uid。',
         '【新增条目定位】新增世界书条目必须按标题/关键词/正文语义、触发方式、角色与相邻条目的 order/position/displayIndex 选择同类条目旁插入；禁止一律追加到末尾（同人套皮条目仍按现有内置套皮规则执行，不套用本判断）。',
         '【只输出最终答复】不要输出“按某某的口吻直接回答”“不用等下一轮”“下一轮再……”等内部指令、流程规划或提示词复述；不要把同一段答复重复写两遍。',
-        '【EJS/MVU 权限边界】改世界书规则/初始值/更新规则时，沿用原卡现有变量名、字段、标签与更新结构，优先局部 patch，不新造一套变量体系；只有当前存档确实缺字段时才做受控初始化/迁移并说明原因。变量由独立脚本/正则控制时引导统筹；实时数值/当前楼层报错引导质检，不直接改实时变量、不重写独立脚本或正则。',
+        '【EJS/MVU 权限边界】改世界书规则/初始值/更新规则时，沿用原卡现有变量名、字段、标签与更新结构，优先局部 patch，不新造一套变量体系；只有当前存档确实缺字段时才做受控初始化/迁移并说明原因。当前角色卡局部脚本/正则、预设/全局资产可走统一操作协议读写，但必须走预览确认/快照撤回/全程禁删；当前存档实时数值/当前楼层报错仍引导质检，不直接改当前变量。',
+        '【持久化资产操作协议】regexOperations/scriptOperations 可带 scope=card|preset|global，action=create|update|patch|toggle（禁止 delete，需停用用 toggle）；presetOperations 修改当前预设条目，targetPresetName 可指定目标；globalOperations 修改全局正则/脚本；worldbookOperations 使用 create/update/patch/toggle（禁止 delete）。同一回应可同时包含 worldbookOperations/cardOperations/regexOperations/scriptOperations/presetOperations/globalOperations，所有改动都会先预览确认再写入。',
+        (typeof MKW_StudioWorkspace !== 'undefined' && typeof MKW_StudioWorkspace.formatBriefsForPrompt === 'function' ? MKW_StudioWorkspace.formatBriefsForPrompt('chat') : ''),
+        (typeof MKW_StudioWorkspace !== 'undefined' && typeof MKW_StudioWorkspace.formatLogsForPrompt === 'function' ? MKW_StudioWorkspace.formatLogsForPrompt('chat', 6) : ''),
+        cardToolGuideBlock,
+        plannerFileBlock,
+        presetEnvSummary,
+        plannerTechBlock,
         '',
         '=== 已勾选的世界书与可选聊天上下文 ===',
         fullCtx.text,

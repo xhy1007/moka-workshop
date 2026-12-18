@@ -35,6 +35,7 @@ const SYNC_CONFIG_WHITELIST = [
   'diagFastMode',
   'scheduleSeed',
   'presetTools',
+  'cardModTools',
   'normalPrefs',
   'expertCardModules',
   'customStandards',
@@ -68,7 +69,7 @@ const SYNC_ENDPOINT_WHITELIST = [
 const SYNC_FIELD_GROUPS = {
   endpoints: ['endpoints', 'activeEndpointId', 'apiMode', 'stProfileId'],
   routing: ['moduleRouting', 'casualChatRouting'],
-  preset: ['activeLlmPresetId', 'applyStPromptRegex', 'jbToolSink', 'jbTrimRolls', 'presetTools'],
+  preset: ['activeLlmPresetId', 'applyStPromptRegex', 'jbToolSink', 'jbTrimRolls', 'presetTools', 'cardModTools'],
   memory: ['personaMemory'],
   context: ['context', 'knowledge'],
   workbench: [
@@ -99,6 +100,7 @@ const SYNC_FIELD_GROUP_ALIASES = {
   presets: 'preset',
   llmPresets: 'preset',
   presetTools: 'preset',
+  cardModTools: 'preset',
   expert: 'workbench',
   taopi: 'workbench',
   normal: 'workbench',
@@ -465,7 +467,10 @@ function enforceSyncEnvelopeBudget(envelope) {
 
     // 5. 兜底裁剪 presetTools.selected（绝不抛错、绝不丢弃核心配置）
     if (c.presetTools && Array.isArray(c.presetTools.selected) && c.presetTools.selected.length > 0 && checkSize() > SYNC_MAX_BYTES) {
-      c.presetTools.selected = c.presetTools.selected.slice(0, 10);
+      c.presetTools.selected = c.presetTools.selected.slice(0, 12);
+    }
+    if (c.cardModTools && Array.isArray(c.cardModTools.selected) && c.cardModTools.selected.length > 0 && checkSize() > SYNC_MAX_BYTES) {
+      c.cardModTools.selected = c.cardModTools.selected.slice(0, 12);
     }
     if (checkSize() <= SYNC_MAX_BYTES) return envelope;
 
@@ -491,6 +496,9 @@ function enforceSyncEnvelopeBudget(envelope) {
     }
     if (c.presetTools && typeof c.presetTools === 'object' && Array.isArray(c.presetTools.selected)) {
       c.presetTools.selected = [];
+    }
+    if (c.cardModTools && typeof c.cardModTools === 'object' && Array.isArray(c.cardModTools.selected)) {
+      c.cardModTools.selected = [];
     }
     if (checkSize() <= SYNC_MAX_BYTES) return envelope;
 
@@ -539,7 +547,7 @@ function enforceSyncEnvelopeBudget(envelope) {
     // 最终确定性硬截断：按低优先级依次移除 cfg 非核心字段，必要时仅保留最小核心信封
     const stripCfgKeys = [
       'ui', 'album', 'knowledge', 'context', 'normalPrefs', 'expertCardModules',
-      'presetTools', 'moduleRouting', 'casualChatRouting',
+      'presetTools', 'cardModTools', 'moduleRouting', 'casualChatRouting',
       'personaMemory', 'customStandards', 'endpoints',
     ];
     for (let i = 0; i < stripCfgKeys.length && checkSize() > SYNC_MAX_BYTES; i++) {
@@ -1068,6 +1076,20 @@ function deepMergeConfig(saved) {
         : [...defPt.selected];
       return {
         enabled: Boolean(rawPt.enabled),
+        maxRounds,
+        selected,
+      };
+    })(),
+    cardModTools: (() => {
+      const defCt = DEFAULT_CONFIG.cardModTools;
+      const rawCt = s.cardModTools && typeof s.cardModTools === 'object' ? s.cardModTools : {};
+      const rawMax = Number(rawCt.maxRounds);
+      const maxRounds = Number.isFinite(rawMax) && rawMax >= 0 && rawMax <= 99 ? Math.round(rawMax) : defCt.maxRounds;
+      const selected = Array.isArray(rawCt.selected)
+        ? Array.from(new Set(rawCt.selected.map(String).filter(Boolean)))
+        : [...defCt.selected];
+      return {
+        enabled: Boolean(rawCt.enabled),
         maxRounds,
         selected,
       };

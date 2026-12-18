@@ -351,9 +351,14 @@ const MKW_PresetStudioTemplates = (function () {
   }
 
   function renderExtDrawerHtml(state) {
-    const { externalPresets, activeExtId, extPresetPageLimits } = state || {};
+    const { externalPresets, activeExtId, extPresetPageLimits, targetPresetName } = state || {};
+    const targetName = String(targetPresetName || '').trim();
     const installed = typeof MKW_PresetManager !== 'undefined'
-      ? MKW_PresetManager.listPresets().filter((p) => !p.isActive)
+      ? MKW_PresetManager.listPresets().filter((p) => {
+          const pName = String(p?.name || '').trim();
+          if (targetName) return pName !== targetName;
+          return !p?.isActive;
+        })
       : [];
     const curEp = externalPresets.find((x) => x.id === activeExtId) || externalPresets[0] || null;
     const q = String(curEp?.search || '').trim().toLowerCase();
@@ -591,7 +596,9 @@ const MKW_PresetStudioTemplates = (function () {
   }
 
   function renderBasketDrawerHtml(state) {
-    const { basketFiles } = state || {};
+    const { basketFiles, sharedLibraryFiles } = state || {};
+    const sharedLib = Array.isArray(sharedLibraryFiles) ? sharedLibraryFiles : [];
+    const sharedExtra = sharedLib.filter((f) => f && f.name && !basketFiles.some((b) => b && (b.id === f.id || b.name === f.name)));
     const activeList = basketFiles.filter((f) => f.enabled);
     const activeCnt = activeList.length;
     const sendableList = activeList.filter((f) => String(f.content || '').trim().length > 0);
@@ -599,19 +606,20 @@ const MKW_PresetStudioTemplates = (function () {
     const activeTok = sendableList.reduce((acc, f) => acc + (Number(f.tokens) || estTok(f.content)), 0);
     const sendNote = sendableCnt !== activeCnt ? ` · 实际发送 ${sendableCnt} 份` : '';
     return `
-      <div id="mkw_ps_basket_dropzone" style="border:1px solid var(--tr-bd);border-radius:10px;background:var(--tr-card);padding:8px;display:flex;flex-direction:column;gap:6px;flex-shrink:0;max-height:260px;overflow:hidden;">
+      <div id="mkw_ps_basket_dropzone" style="border:1px solid var(--tr-bd);border-radius:10px;background:var(--tr-card);padding:8px;display:flex;flex-direction:column;gap:6px;flex-shrink:0;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
           <strong style="font-size:12px;">📎 文件篮（已启用 ${activeCnt}/${basketFiles.length}${sendNote} · ${fmtTok(activeTok)}）</strong>
-          <div style="display:flex;gap:4px;align-items:center;">
-            <label class="tr-btn xs" style="height:26px;min-height:26px;padding:0 8px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;margin:0;cursor:pointer;flex-shrink:0;white-space:nowrap;">+ 上传文件
+          <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+            <label class="tr-btn xs" style="height:24px;min-height:24px;padding:0 7px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;margin:0;cursor:pointer;flex-shrink:0;white-space:nowrap;">+ 上传文件
               <input type="file" id="mkw_ps_basket_file" multiple accept=".json,.txt,.md,.yaml,.yml,.js,.ts,.css,.html,.htm,.xml,.csv,.py,.jsonl,text/*,application/json" style="display:none;" />
             </label>
-            ${activeCnt > 0 ? '<button type="button" class="tr-btn xs sec" id="mkw_ps_basket_mute_all" style="height:26px;min-height:26px;padding:0 8px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">全部休眠</button>' : ''}
-            ${basketFiles.length > 0 ? '<button type="button" class="tr-btn xs sec" id="mkw_ps_basket_clear" style="height:26px;min-height:26px;padding:0 8px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">清空</button>' : ''}
-            <button type="button" class="tr-btn xs sec" id="mkw_ps_close_drawer" style="height:26px;min-height:26px;padding:0 8px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">收起</button>
+            ${basketFiles.length > 0 && activeCnt < basketFiles.length ? '<button type="button" class="tr-btn xs sec" id="mkw_ps_basket_enable_all" style="height:24px;min-height:24px;padding:0 7px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">全选</button>' : ''}
+            ${activeCnt > 0 ? '<button type="button" class="tr-btn xs sec" id="mkw_ps_basket_mute_all" style="height:24px;min-height:24px;padding:0 7px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">全部休眠</button>' : ''}
+            ${basketFiles.length > 0 ? '<button type="button" class="tr-btn xs sec" id="mkw_ps_basket_clear" style="height:24px;min-height:24px;padding:0 7px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">全部取消引用</button>' : ''}
+            <button type="button" class="tr-btn xs sec" id="mkw_ps_close_drawer" style="height:24px;min-height:24px;padding:0 7px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">收起</button>
           </div>
         </div>
-        <div class="tr-muted" style="font-size:10.5px;">上传的文件自动入篮并默认勾选；取消勾选仅休眠不丢失（单文件上限 10MB / 总上限 25MB，不再硬拦截大 Token 文件）。</div>
+        <div class="tr-muted" style="font-size:10.5px;">上传内容进入共享文件库；× 仅取消统筹引用（不影响策划），🗑️ 从共享库永久删除（单文件上限 10MB / 总上限 25MB）。共享库共 ${sharedLib.length} 份。</div>
         <div id="mkw_ps_basket_list" style="flex:1 1 0%;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:4px;">
           ${basketFiles.length === 0
             ? '<div class="tr-muted" style="font-size:11.5px;padding:6px 2px;">文件篮为空，点击「+ 上传文件」或左下角 📎 添加任意 JSON / 脚本 / 文本文件。</div>'
@@ -621,11 +629,22 @@ const MKW_PresetStudioTemplates = (function () {
                   <div style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;${bf.enabled ? 'font-weight:600;' : 'text-decoration:line-through;'}">
                     📎 ${esc(bf.name)}
                   </div>
-                  <span class="tr-muted" style="font-size:10.5px;flex-shrink:0;">${bf.enabled ? fmtTok(bf.tokens) : '已休眠'}</span>
-                  <button type="button" class="tr-btn xs sec mkw-ps-basket-del" data-bid="${esc(bf.id)}" title="从文件篮删除此文件" style="padding:1px 6px;font-size:10.5px;flex-shrink:0;">🗑</button>
+                  <span class="tr-muted" style="font-size:10.5px;flex-shrink:0;">${bf.enabled ? fmtTok(Number(bf.tokens) || estTok(bf.content)) : '已休眠'}</span>
+                  <button type="button" class="tr-btn xs sec mkw-ps-basket-del" data-bid="${esc(bf.id)}" title="仅从统筹文件篮取消引用（共享库保留，不影响策划）" style="padding:1px 6px;font-size:10.5px;flex-shrink:0;">×</button>
+                  <button type="button" class="tr-btn xs sec mkw-ps-basket-purge" data-bid="${esc(bf.id)}" data-bname="${esc(bf.name)}" title="从共享文件库永久删除该文件（统筹与策划同步移除）" style="padding:1px 5px;font-size:10.5px;flex-shrink:0;color:var(--tr-err,#dc2626);">🗑️</button>
                 </div>
               `).join('')}
         </div>
+        ${sharedExtra.length > 0 ? `
+        <div style="border-top:1px dashed var(--tr-bd);padding-top:5px;display:flex;flex-direction:column;gap:4px;">
+          <div class="tr-muted" style="font-size:10.5px;font-weight:600;">共享库中其他文件（${sharedExtra.length} 份，可引用到统筹文件篮）</div>
+          ${sharedExtra.slice(0, 30).map((f) => `
+            <div style="display:flex;align-items:center;gap:6px;padding:4px 7px;border:1px solid var(--tr-bd);border-radius:8px;background:var(--tr-bg);">
+              <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;">📎 ${esc(f.name)}</span>
+              <button type="button" class="tr-btn xs sec mkw-ps-shared-add" data-fid="${esc(f.id)}" style="padding:1px 6px;font-size:10.5px;flex-shrink:0;">引用</button>
+              <button type="button" class="tr-btn xs sec mkw-ps-shared-purge" data-fid="${esc(f.id)}" data-fname="${esc(f.name)}" title="从共享文件库永久删除该文件" style="padding:1px 5px;font-size:10.5px;flex-shrink:0;color:var(--tr-err,#dc2626);">🗑️</button>
+            </div>`).join('')}
+        </div>` : ''}
       </div>
     `;
   }
@@ -677,7 +696,7 @@ const MKW_PresetStudioTemplates = (function () {
     }).filter(Boolean).join('');
 
     return `
-      <div style="border:1px solid var(--tr-bd);border-radius:10px;background:var(--tr-card);padding:8px;display:flex;flex-direction:column;gap:6px;flex-shrink:0;max-height:280px;overflow:hidden;">
+      <div style="border:1px solid var(--tr-bd);border-radius:10px;background:var(--tr-card);padding:8px;display:flex;flex-direction:column;gap:6px;flex-shrink:0;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
           <strong style="font-size:12px;">🧩 正则/脚本（只读 · 已勾 ${hostSelectedIds.size}/${hostAssetsList.length}${checkedTok > 0 ? ` · ${fmtTok(checkedTok)}` : ''}）</strong>
           <div style="display:flex;gap:4px;align-items:center;">
@@ -730,7 +749,7 @@ const MKW_PresetStudioTemplates = (function () {
           </div>
         </div>
         <div class="tr-muted" style="font-size:10.5px;line-height:1.45;">
-          仅「📑 统筹」页签可用（策划、质检、自动记忆、套皮严格保持单次请求）；所有工具均为纯只读或内存预演，绝不直接改写酒馆；若接口不支持工具调用会自动降级单轮。
+          仅当前部门页签可用（统筹与策划各自独立开关/勾选/最大轮次，互不影响；质检、自动记忆、套皮保持单次请求）；所有工具均为纯只读或内存预演，绝不直接改写酒馆；若接口不支持工具调用会自动降级单轮。
         </div>
 
         ${toolConfirmStep === 1 ? `
@@ -775,8 +794,7 @@ const MKW_PresetStudioTemplates = (function () {
         <div style="display:flex;flex-direction:column;gap:4px;">
           <span class="tr-muted" style="font-size:10.5px;font-weight:600;">快捷套餐</span>
           <div class="mkw-ps-packs-grid">
-            <button type="button" class="tr-btn xs sec mkw-ps-tool-pack" data-pack="preset_edit" style="height:26px;min-height:26px;font-size:11px;">改预设/缝合</button>
-            <button type="button" class="tr-btn xs sec mkw-ps-tool-pack" data-pack="troubleshoot" style="height:26px;min-height:26px;font-size:11px;">排雷/查插件</button>
+            ${Object.entries((typeof MKW_PresetTools !== 'undefined' && MKW_PresetTools.TOOL_PACKS) ? MKW_PresetTools.TOOL_PACKS : {}).map(([pk, pv]) => `<button type="button" class="tr-btn xs sec mkw-ps-tool-pack" data-pack="${esc(pk)}" style="height:26px;min-height:26px;font-size:11px;">${esc(pv.label || pk)}</button>`).join('')}
             <button type="button" class="tr-btn xs sec mkw-ps-tool-pack" data-pack="all" style="height:26px;min-height:26px;font-size:11px;">全选(${catalog.length})</button>
             <button type="button" class="tr-btn xs sec" id="mkw_ps_tools_reset_rec" style="height:26px;min-height:26px;font-size:11px;">恢复推荐</button>
           </div>

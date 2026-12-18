@@ -10,9 +10,10 @@ const MKW_BackstageLedger = (() => {
   const LEDGER_KEY = 'mkw_backstage_ledger_v1';
   const ROOM_SNAP_KEY = 'mkw_backstage_room_snaps_v1';
   const MODE_STATE_KEY = 'mkw_backstage_mode_state_v1';
-  const MAX_ENTRIES = 30;
-  const MAX_ROOM_ITEMS = 5;
-  const MAX_ROOMS = 24;
+  const MAX_ENTRIES = 100;
+  const MAX_ROOM_ITEMS = 8;
+  const MAX_ROOMS = 48;
+  const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
   let memEntries = null;
   let memRoomSnaps = null;
@@ -98,7 +99,10 @@ const MKW_BackstageLedger = (() => {
   function ensureEntries() {
     if (!Array.isArray(memEntries)) {
       const loaded = readStorage(LEDGER_KEY, []);
-      memEntries = Array.isArray(loaded) ? loaded.slice(-MAX_ENTRIES) : [];
+      const nowTs = Date.now();
+      memEntries = Array.isArray(loaded)
+        ? loaded.filter((e) => e && (nowTs - (Number(e.ts) || nowTs)) <= MAX_AGE_MS).slice(-MAX_ENTRIES)
+        : [];
     }
     return memEntries;
   }
@@ -165,7 +169,7 @@ const MKW_BackstageLedger = (() => {
         actor: '工坊广播',
         cardName: String(cardName || '').trim(),
         kind: 'mode_to_persona',
-        summary: '老板在运维切回「幕后群像」模式，大家重新上岗接班（刚才冷静工具人代班干的活都记在黑板上了）',
+        summary: '老板在运维切回「幕后群像」模式，大家重新上岗接班（刚才冷静工具人代班干的活都记在协作记录里了）',
       });
     } else {
       saveModeState();
@@ -191,7 +195,14 @@ const MKW_BackstageLedger = (() => {
     if (snaps[key].length > MAX_ROOM_ITEMS) {
       snaps[key].splice(0, snaps[key].length - MAX_ROOM_ITEMS);
     }
-    // 防止跨卡快照无限膨胀，最多保留最近 24 个房间键
+    // 7 天时间窗 + 最多保留最近 48 个房间键
+    const nowRoomTs = Date.now();
+    for (const rk of Object.keys(snaps)) {
+      if (Array.isArray(snaps[rk])) {
+        snaps[rk] = snaps[rk].filter((it) => it && (nowRoomTs - (Number(it.ts) || nowRoomTs)) <= MAX_AGE_MS);
+        if (snaps[rk].length === 0) delete snaps[rk];
+      }
+    }
     const keys = Object.keys(snaps);
     if (keys.length > MAX_ROOMS) {
       keys.sort((a, b) => {
@@ -287,12 +298,12 @@ const MKW_BackstageLedger = (() => {
     let returnTip = '';
     if (ms.pendingReturnTip) {
       const hadToolWork = Boolean(ms.hadToolWork);
-      returnTip = `\n（提示：老板刚从「冷静工具人」切回群像${hadToolWork ? '，且黑板上有冷静工具人代班记录' : ''}，本轮可按你自己的性格自然顺嘴接茬一句即可，不必夸张重复。）`;
+      returnTip = `\n（提示：老板刚从「冷静工具人」切回群像${hadToolWork ? '，协作记录里有冷静工具人代班内容' : ''}，本轮可按你自己的性格自然顺嘴接茬一句即可，不必夸张重复。）`;
       if (opts?.consumeReturnTip !== false) {
         consumeReturnTip();
       }
     }
-    return `\n【工坊跨卡交接黑板（最近 ${items.length} 条全工坊动态，跨角色卡共享；仅作背景知情与自然接茬，严禁假装看过别的部门的文件全文，严禁把外卡设定混写进当前卡，也不要越界揽活）】\n${lines.join('\n')}${returnTip}`;
+    return `\n【团队近期协作背景（最近 ${items.length} 条内部参考，跨角色卡共享；仅作背景知情与自然接茬，不要向玩家提及内部记录/流程/标签/摘要/交接等名词，严禁假装看过别的部门的文件全文，严禁把外卡设定混写进当前卡，也不要越界揽活）】\n${lines.join('\n')}${returnTip}`;
   }
 
   /**

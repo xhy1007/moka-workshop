@@ -280,18 +280,37 @@ function renderTaopiPendingResultUI(modal, pending) {
   const syncPatchCount = st.syncPatchCount || 0;
   const targetOps = validated.filter((o) => sanitizeBookName(o.book || targetBook) === cleanTargetBook && o.action !== 'delete');
   const unverifiedCount = targetOps.filter((o) => o._taopiMatched && o._atlasChecked && !o._atlasVerified).length;
+  const blockingOps = validated.filter((o) => o && (o._hardError || (Array.isArray(o._errors) && o._errors.length > 0)));
+  const blockingCount = blockingOps.length;
+  const blockingErrorTotal = blockingOps.reduce((sum, o) => sum + (Array.isArray(o._errors) ? o._errors.length : 0), 0) || blockingCount;
+  const firstBlockingError = blockingOps.map((o) => (Array.isArray(o._errors) ? o._errors[0] : '')).find(Boolean) || '';
   if (resCnt) {
     const scanPart = `主书有效 ${scannedCount} 条${pluginSkippedCount > 0 ? `（已跳过插件/数据条目 ${pluginSkippedCount} 条）` : ''}`;
-    resCnt.textContent = `${scanPart}：✅ 匹配 ${matchedCount}${unverifiedCount > 0 ? `（图鉴未收录 ${unverifiedCount}）` : ''} · ⬜ 留空 ${unmatchedCount} · 🔁 已有跳过 ${skippedExistingCount} · ⏭️ 同人跳过 ${skippedFanworkCount}${skippedMinorCount > 0 ? ` · 🧹 路人跳过 ${skippedMinorCount}` : ''}${syncPatchCount > 0 ? ` · 🔄 同步 ${syncPatchCount}` : ''}`;
+    resCnt.textContent = `${scanPart}：✅ 匹配 ${matchedCount}${unverifiedCount > 0 ? `（图鉴未收录 ${unverifiedCount}）` : ''} · ⬜ 留空 ${unmatchedCount} · 🔁 已有跳过 ${skippedExistingCount} · ⏭️ 同人跳过 ${skippedFanworkCount}${skippedMinorCount > 0 ? ` · 🧹 路人跳过 ${skippedMinorCount}` : ''}${syncPatchCount > 0 ? ` · 🔄 同步 ${syncPatchCount}` : ''}${blockingCount > 0 ? ` · ⛔ 校验拦截 ${blockingCount} 项` : ''}`;
   }
   if (applyBtn) {
     applyBtn.style.display = validated.length > 0 ? '' : 'none';
+    if (validated.length > 0 && blockingCount > 0) {
+      applyBtn.disabled = true;
+      applyBtn.textContent = `⛔ 校验未通过，无法应用（${blockingCount} 项）`;
+      applyBtn.title = firstBlockingError || '存在校验错误或撞脸冲突，请重新生成后再应用';
+      applyBtn.style.opacity = '0.55';
+      applyBtn.style.cursor = 'not-allowed';
+    } else {
+      applyBtn.disabled = false;
+      applyBtn.textContent = '✅ 一键应用写入世界书';
+      applyBtn.title = '';
+      applyBtn.style.opacity = '';
+      applyBtn.style.cursor = '';
+    }
   }
   if (resList) {
     const cardsHtml = validated.map((op) => {
       const isTargetChar = sanitizeBookName(op.book || targetBook) === cleanTargetBook && op.action !== 'delete';
       const hasTraitWarn = Array.isArray(op._traitConflicts) && op._traitConflicts.length > 0;
       const isUnverified = Boolean(op._taopiMatched && op._atlasChecked && !op._atlasVerified);
+      const opErrors = Array.isArray(op._errors) ? op._errors.map((e) => String(e || '').trim()).filter(Boolean) : [];
+      const opBlocked = Boolean(op._hardError) || opErrors.length > 0;
       const actLbl = isTargetChar
         ? (op._taopiMatched
             ? (hasTraitWarn
@@ -301,7 +320,10 @@ function renderTaopiPendingResultUI(modal, pending) {
         : (op.action === 'delete' ? '删除' : (op.action === 'update' || op.action === 'patch' ? '🔄 同步主书' : '新增'));
       const title = op.comment || (Array.isArray(op.key) ? op.key[0] : '') || '未命名条目';
       const snippet = String(op.content || '').replace(/\s+/g, ' ').slice(0, 72);
-      return `<div style="padding:6px 8px;border-radius:7px;background:var(--tr-card);border:1px solid var(--tr-bd);"><strong>• [${actLbl}] ${esc(title)}</strong>${snippet ? `<div class="tr-muted" style="font-size:11px;margin-top:2px;">${esc(snippet)}...</div>` : ''}</div>`;
+      const errHtml = opBlocked
+        ? `<div style="margin-top:4px;padding:4px 7px;border-radius:6px;background:rgba(220,38,38,0.08);border:1px solid rgba(220,38,38,0.38);color:#b91c1c;font-size:11px;line-height:1.45;"><strong>⛔ ${op._hardError ? '硬校验拦截' : '校验拦截'}：</strong>${opErrors.length > 0 ? opErrors.map((e) => esc(e)).join('<br/>') : '该操作存在硬性校验错误，禁止应用'}</div>`
+        : '';
+      return `<div style="padding:6px 8px;border-radius:7px;background:${opBlocked ? 'rgba(220,38,38,0.04)' : 'var(--tr-card)'};border:1px solid ${opBlocked ? 'rgba(220,38,38,0.45)' : 'var(--tr-bd)'};"><strong>• [${actLbl}] ${esc(title)}</strong>${snippet ? `<div class="tr-muted" style="font-size:11px;margin-top:2px;">${esc(snippet)}...</div>` : ''}${errHtml}</div>`;
     });
     if (skippedExistingCount > 0) {
       cardsHtml.push(`<div style="padding:6px 8px;border-radius:7px;background:var(--tr-card);border:1px dashed var(--tr-bd);"><strong>🔁 已有套皮跳过（${skippedExistingCount} 个）</strong><div class="tr-muted" style="font-size:11px;margin-top:2px;">${esc(skippedExisting.join('、'))}</div></div>`);
@@ -319,6 +341,9 @@ function renderTaopiPendingResultUI(modal, pending) {
         parts.push(`已跳过 ${skippedMinorCount} 个无独立条目的过场路人（${skippedMinor.join('、')}）`);
       }
       cardsHtml.push(`<div style="padding:6px 8px;border-radius:7px;background:rgba(245,158,11,0.08);border:1px solid rgba(217,119,6,0.35);"><strong>🧹 插件数据 / 过场路人已自动跳过</strong><div class="tr-muted" style="font-size:11px;margin-top:2px;">${esc(parts.join('；'))}。如需对剧情累计/插件记录的人物进行套皮匹配，请直接前往「🛠️ 策划」输入你的想法或指令。</div></div>`);
+    }
+    if (blockingCount > 0) {
+      cardsHtml.unshift(`<div id="tr_tp_validation_block" style="padding:7px 9px;border-radius:8px;background:rgba(220,38,38,0.08);border:1px solid rgba(220,38,38,0.45);color:#b91c1c;font-size:11.5px;line-height:1.5;"><strong>⛔ 校验未通过，已禁用一键应用（${blockingCount} 项）</strong><div style="margin-top:2px;">${esc(firstBlockingError || '存在硬性校验错误')}${blockingErrorTotal > 1 ? ` 等共 ${blockingErrorTotal} 条错误` : ''}。AI 生成结果不会绕过校验强制写入，请重新生成。</div></div>`);
     }
     resList.innerHTML = cardsHtml.join('');
   }
@@ -702,6 +727,13 @@ function bindTaopiWizardEvents(modal) {
     if (!activePending || !activePending.ops?.length) return;
     if (activePending.originCardKey && curCardKeyNow && activePending.originCardKey !== curCardKeyNow) {
       showToast(`⚠️ 当前角色卡已切换：该选角方案属于「${activePending.originCardName || '原角色卡'}」→《${activePending.targetBook}》，已拦截写入以防串卡。请切回原卡或重新生成。`, true, { duration: 6000 });
+      return;
+    }
+    const blockingOpsNow = (Array.isArray(activePending.ops) ? activePending.ops : []).filter((op) => op && (op._hardError || (Array.isArray(op._errors) && op._errors.length > 0)));
+    if (blockingOpsNow.length > 0) {
+      const firstErr = blockingOpsNow.map((op) => (Array.isArray(op._errors) ? op._errors[0] : '')).find(Boolean) || '存在硬性校验错误';
+      showToast(`⛔ 选角结果存在 ${blockingOpsNow.length} 项校验拦截，已阻止写入：${firstErr}。请重新生成后再应用。`, true, { duration: 6000 });
+      renderTaopiPendingResultUI(modal, activePending);
       return;
     }
     taopiPendingResult = activePending;

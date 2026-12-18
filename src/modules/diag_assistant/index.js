@@ -385,26 +385,7 @@ function registerDiagAssistantPlugin() {
         const st = MKW_PresetManager.getDraftState();
 
         if (mode === 'delete') {
-          card.innerHTML = `
-            <div class="mkw-modal-head">
-              <div style="font-weight:700;font-size:14px;">确认从草稿删除</div>
-            </div>
-            <div class="mkw-modal-body">
-              <div class="mkw-muted-line">确定移除「${esc(entry.name)}」吗？（仅从草稿移除，点「应用并保存」前不会影响酒馆）</div>
-            </div>
-            <div class="mkw-modal-foot">
-              <button type="button" class="mkw-btn" id="mkw_pm_cancel">取消</button>
-              <button type="button" class="mkw-btn mkw-btn-danger" id="mkw_pm_ok">确认删除</button>
-            </div>
-          `;
-          modal.style.display = 'flex';
-          card.querySelector('#mkw_pm_cancel').onclick = () => { modal.style.display = 'none'; };
-          card.querySelector('#mkw_pm_ok').onclick = () => {
-            MKW_PresetManager.deleteDraftEntry(entry.id);
-            modal.style.display = 'none';
-            renderPresetManagerView(getManualPresetBody(), true);
-            notify(`已从草稿移除「${entry.name}」`);
-          };
+          notify('工坊已禁止删除预设条目，请到酒馆原生界面手动删除；可改用条目开关停用', 'warning');
           return;
         }
 
@@ -698,7 +679,6 @@ function registerDiagAssistantPlugin() {
                         <button type="button" class="mkw-ico-btn mkw-pm-stitch" data-eid="${esc(e.id)}" title="加入缝合篮">${SVG.stitch}</button>
                         <button type="button" class="mkw-ico-btn mkw-pm-insert-here" data-eid="${esc(e.id)}" title="在此条后新增">${SVG.pin}</button>
                         <button type="button" class="mkw-ico-btn mkw-pm-edit" data-eid="${esc(e.id)}" title="查看/编辑">${SVG.edit}</button>
-                        <button type="button" class="mkw-ico-btn is-danger mkw-pm-del" data-eid="${esc(e.id)}" title="删除">${SVG.trash}</button>
                         ` : `
                         <button type="button" class="mkw-ico-btn mkw-pm-copy" data-eid="${esc(e.id)}" title="一键复制">${SVG.copy}</button>
                         <button type="button" class="mkw-ico-btn mkw-pm-stitch" data-eid="${esc(e.id)}" title="加入缝合篮">${SVG.stitch}</button>
@@ -854,12 +834,6 @@ function registerDiagAssistantPlugin() {
           btn.addEventListener('click', (e) => {
             const entry = st.entries.find((x) => x.id === e.currentTarget.dataset.eid);
             if (entry) openPresetModal('edit', entry);
-          });
-        });
-        body.querySelectorAll('.mkw-pm-del').forEach((btn) => {
-          btn.addEventListener('click', (e) => {
-            const entry = st.entries.find((x) => x.id === e.currentTarget.dataset.eid);
-            if (entry) openPresetModal('delete', entry);
           });
         });
       }

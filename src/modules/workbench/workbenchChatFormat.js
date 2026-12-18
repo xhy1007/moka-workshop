@@ -7,7 +7,7 @@ function formatAssistantReplyHtml(rawContent, ops = []) {
   const resClean = typeof cleanAssistantDisplayText === 'function'
     ? cleanAssistantDisplayText(
         rawContent,
-        (obj) => Boolean(obj && (Array.isArray(obj.operations) || Array.isArray(obj.cardOperations) || Array.isArray(obj.globalOperations) || Array.isArray(obj.exportFiles)))
+        (obj) => Boolean(obj && (Array.isArray(obj.operations) || Array.isArray(obj.cardOperations) || Array.isArray(obj.globalOperations) || Array.isArray(obj.regexOperations) || Array.isArray(obj.scriptOperations) || Array.isArray(obj.presetOperations) || Array.isArray(obj.exportFiles)))
       )
     : { text: String(rawContent || '').trim(), jsonBlocks: [] };
   const cleanText = resClean.text;
@@ -227,8 +227,83 @@ function updateWbBudgetBadge(modal) {
       pendingTokens += Number(a.tokens) || estFn(a.text);
     }
   }
+  // 4.5 附带聊天记录楼层估算（与实际发送的 extractChatFloors 口径一致）
+  let floorTokens = 0;
+  let floorCount = 0;
+  try {
+    if (cfg?.context?.floorMode && cfg.context.floorMode !== 'none' && typeof extractChatFloors === 'function') {
+      const flInfo = extractChatFloors(cfg.context);
+      if (flInfo && flInfo.count > 0) {
+        floorCount = flInfo.count;
+        floorTokens = estFn(flInfo.text || '');
+      }
+    }
+  } catch {}
+
+  // 4.6 已手动勾选的技术资产（预设条目 / 角色卡局部正则 / 角色卡局部脚本，默认全不选为 0）
+  let techTokens = 0;
+  let techCount = 0;
+  try {
+    const sel = typeof getPlannerTechSelection === 'function' ? getPlannerTechSelection(curCardKey) : { preset: [], regex: [], scripts: [] };
+    const wantPreset = new Set(Array.isArray(sel.preset) ? sel.preset : []);
+    const wantRx = new Set(Array.isArray(sel.regex) ? sel.regex : []);
+    const wantSc = new Set(Array.isArray(sel.scripts) ? sel.scripts : []);
+    if (wantPreset.size > 0) {
+      const oai = getSTContext()?.chatCompletionSettings || getTopWin()?.oai_settings || null;
+      const prompts = Array.isArray(oai?.prompts) ? oai.prompts : [];
+      for (let pi = 0; pi < prompts.length; pi++) {
+        const p = prompts[pi];
+        if (!p) continue;
+        const id = String(p.identifier || p.id || ('pm_' + pi));
+        if (!wantPreset.has(id)) continue;
+        techCount++;
+        const body = String(p.content || '');
+        techTokens += estFn(body.length > 16000 ? body.slice(0, 16000) : body);
+      }
+    }
+    if ((wantRx.size > 0 || wantSc.size > 0) && typeof inspectCurrentCharacterCard === 'function') {
+      const techInfo = inspectCurrentCharacterCard();
+      if (techInfo && techInfo.available) {
+        const rxs = Array.isArray(techInfo.regexScripts) ? techInfo.regexScripts : [];
+        const scripts = Array.isArray(techInfo.rawSnapshot?.tavern_helper?.scripts) ? techInfo.rawSnapshot.tavern_helper.scripts : (Array.isArray(techInfo.rawSnapshot?.tavern_helper) ? techInfo.rawSnapshot.tavern_helper : []);
+        for (const r of rxs) {
+          const id = String(r.id || r.scriptName || '');
+          if (!wantRx.has(id)) continue;
+          techCount++;
+          const body = String(r.findRegex || '') + String(r.replaceString || '');
+          techTokens += estFn(body.length > 16000 ? body.slice(0, 16000) : body);
+        }
+        for (const sc of scripts) {
+          const id = String(sc.id || sc.name || '');
+          if (!wantSc.has(id)) continue;
+          techCount++;
+          const body = String(sc.content || '');
+          techTokens += estFn(body.length > 16000 ? body.slice(0, 16000) : body);
+        }
+      }
+    }
+  } catch {}
+
+  // 4.7 策划文件篮（本卡独立启用/休眠，与 plannerFileBlock 单份 16000 字/最多 12 份口径一致）
+  let refsTokens = 0;
+  let refsCount = 0;
+  let refsTotal = 0;
+  try {
+    if (typeof MKW_FileLibrary !== 'undefined') {
+      if (typeof MKW_FileLibrary.getPlannerBasket === 'function') refsTotal = MKW_FileLibrary.getPlannerBasket(curCardKey).length;
+      if (typeof MKW_FileLibrary.resolveRefs === 'function') {
+        const refs = MKW_FileLibrary.resolveRefs(curCardKey);
+        refsCount = refs.length;
+        for (const f of refs.slice(0, 12)) {
+          const body = String(f?.content || '');
+          refsTokens += estFn(body.length > 16000 ? body.slice(0, 16000) : body);
+        }
+      }
+    }
+  } catch {}
+
   const imgTokens = retainedImgCount * imgTokUnit;
-  const total = baseTokens + ctxTokens + histTokens + pendingTokens + imgTokens + memoryTokens;
+  const total = baseTokens + ctxTokens + floorTokens + techTokens + refsTokens + histTokens + pendingTokens + imgTokens + memoryTokens;
 
   if (badge) {
     const label = total >= 10000
@@ -247,7 +322,7 @@ function updateWbBudgetBadge(modal) {
       badge.style.borderColor = 'var(--tr-bd)';
     }
   }
-  return { total, baseTokens, ctxTokens, histTokens, pendingTokens, imgTokens, retainedImgCount, memoryTokens, memoryOver };
+  return { total, baseTokens, ctxTokens, floorTokens, floorCount, techTokens, techCount, refsTokens, refsCount, refsTotal, histTokens, pendingTokens, imgTokens, retainedImgCount, memoryTokens, memoryOver };
 }
 
 function renderAttachmentBar(modal) {

@@ -33,11 +33,19 @@ function bindPersonaModeAndConfigSyncEvents(modal) {
   syncPersonaModeButtons();
   try {
     if (typeof workbenchPersonaUnsub === 'function') workbenchPersonaUnsub();
+    if (typeof workbenchFileLibUnsub === 'function') workbenchFileLibUnsub();
     if (typeof workbenchConfigSyncedUnsub === 'function') workbenchConfigSyncedUnsub();
     if (typeof MKW_EventBus !== 'undefined' && typeof MKW_EventBus.on === 'function') {
       workbenchPersonaUnsub = MKW_EventBus.on('persona:changed', () => {
         syncPersonaModeButtons();
         renderChatLog(modal);
+      });
+      workbenchFileLibUnsub = MKW_EventBus.on('file_library:changed', async () => {
+        if (!modal || !modal.isConnected) return;
+        try { if (wbRefsDrawerOpen) await refreshWorkbenchRefsDrawer(modal); } catch {}
+        try { renderWorkbenchTechAssets(modal); } catch {}
+        try { syncWorkbenchShellSummary(modal); } catch {}
+        try { updateWbBudgetBadge(modal); } catch {}
       });
       let refreshPending = false;
       const clearStaleChatDirtyFlags = () => {
@@ -158,7 +166,6 @@ function bindTabSwitchEvents(modal) {
               });
             }
             renderCrashRecoveryBanner(modal);
-            syncWorkModeUi(modal);
             renderContextSwitches(modal);
             renderFloorControls(modal);
             if (!needChatSessionSync) {

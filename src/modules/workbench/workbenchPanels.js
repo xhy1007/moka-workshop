@@ -11,7 +11,7 @@ function openReviewModal(modal) {
 function renderReviewList(modal) {
   const listEl = modal.querySelector('#tr_review_list');
   if (!pendingReview || !listEl) return;
-  const actionMap = { create: '➕ 新增', update: '✏️ 更新', patch: '🩹 局部补丁', delete: '🗑 删除' };
+  const actionMap = { create: '➕ 新增', add: '➕ 新增', update: '✏️ 更新', replace: '✏️ 替换', patch: '🩹 局部补丁', toggle: '🔁 启停', move: '↕️ 移动', delete: '⛔ 删除（禁止）' };
   listEl.innerHTML = pendingReview.ops.map((op, i) => {
     const errs = op._errors.map((e) => `<span class="tr-pill err">❌ ${esc(e)}</span>`).join(' ');
     const warns = op._warnings.map((w) => `<span class="tr-pill warn">⚠️ ${esc(w)}</span>`).join(' ');
@@ -32,8 +32,8 @@ function renderReviewList(modal) {
         return parts.join('');
       }).join('');
     } else if (op.action !== 'delete') {
-      const previewTxt = (op._isCardOp || op._isGlobalOp)
-        ? ((op.target === 'regex' || op.target === 'global_regex')
+      const previewTxt = (op._isCardOp || op._isGlobalOp || op._isPresetAssetOp || op._isPresetEntryOp)
+        ? ((op.target === 'regex' || op.target === 'global_regex' || op.assetKind === 'regex' || op.findRegex !== undefined || op.replaceString !== undefined)
           ? `findRegex: ${op.findRegex || ''}\nreplaceString:\n${op.replaceString || ''}`
           : (op.content || ''))
         : (op.content || '');
@@ -49,7 +49,11 @@ function renderReviewList(modal) {
       ? `<span>🌐 ${esc(globalTargetLabel)}</span>`
       : (op._isCardOp
         ? `<span>🧩 ${esc(cardTargetLabel)}</span>`
-        : `<span>《${esc(op.book)}》 · ${esc(op.comment || `uid:${op.uid ?? '新'}`)}</span>`);
+        : (op._isPresetAssetOp
+          ? `<span>📑 预设${op.assetKind === 'regex' ? '正则' : '脚本'} · ${esc(op.scriptName || op.name || op.id || '未命名')}</span>`
+          : (op._isPresetEntryOp
+            ? `<span>📑 预设条目 · ${esc(op.name || op.id || op.comment || '未命名')}</span>`
+            : `<span>《${esc(op.book)}》 · ${esc(op.comment || `uid:${op.uid ?? '新'}`)}</span>`)));
     return `
       <div class="tr-op-card">
         <div class="tr-row">

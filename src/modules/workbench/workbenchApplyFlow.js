@@ -58,69 +58,8 @@ function renderCrashRecoveryBanner(modal) {
 }
 
 function renderExpertCardPicker(modal) {
-  const picker = modal.querySelector('#tr_expert_card_picker');
-  if (!picker) return;
-  picker.style.display = 'flex';
-
-  const mods = cfg.expertCardModules || { basic: true, greetings: true, regex: true, scripts: true, variables: false };
-  modal.querySelector('#tr_exp_mod_basic').checked = mods.basic !== false;
-  modal.querySelector('#tr_exp_mod_greet').checked = mods.greetings !== false;
-  modal.querySelector('#tr_exp_mod_regex').checked = mods.regex !== false;
-  modal.querySelector('#tr_exp_mod_scripts').checked = mods.scripts !== false;
-  modal.querySelector('#tr_exp_mod_vars').checked = Boolean(mods.variables);
-
-  const info = inspectCurrentCharacterCard();
-  const rxLbl = modal.querySelector('#tr_exp_regex_lbl');
-  const scLbl = modal.querySelector('#tr_exp_script_lbl');
-  const sumEl = modal.querySelector('#tr_expert_card_summary');
-  const metaEl = modal.querySelector('#tr_expert_card_meta');
-
-  if (!info.available) {
-    if (sumEl) sumEl.textContent = '🧩 当前角色卡可修改模块（未打开角色卡）';
-    if (metaEl) metaEl.textContent = '请先在酒馆中打开要修改的角色卡。';
-    return;
-  }
-  if (rxLbl) rxLbl.textContent = `局部正则 (${info.regexScripts.length}条)`;
-  if (scLbl) scLbl.textContent = `角色脚本/状态栏 (${info.helperScripts.length}个)`;
-
-  let tok = estimateTextTokens(`=== [当前角色卡完整元信息：${info.name}] ===\navatar: ${info.avatar}\nbound_worldbook: ${info.boundBook || '未绑定'}`);
-  if (mods.basic !== false) {
-    tok += 14;
-    for (const [k, v] of Object.entries(info.fields || {})) {
-      if (k === 'first_mes' || k === 'name' || !v) continue;
-      tok += 6 + estimateTextTokens(v);
-    }
-  }
-  if (mods.greetings !== false) {
-    tok += 16 + (info.fields?.first_mes ? 6 + estimateTextTokens(info.fields.first_mes) : 0);
-    for (let i = 0; i < info.alternateGreetings.length; i++) {
-      tok += 8 + estimateTextTokens(info.alternateGreetings[i]);
-    }
-  }
-  if (mods.regex !== false) {
-    tok += 18;
-    for (let i = 0; i < info.regexScripts.length; i++) {
-      const r = info.regexScripts[i] || {};
-      tok += 24 + estimateTextTokens(r.scriptName) + estimateTextTokens(r.findRegex) + estimateTextTokens(r.replaceString);
-    }
-  }
-  if (mods.scripts !== false) {
-    tok += 20;
-    for (let i = 0; i < info.helperScripts.length; i++) {
-      const s = info.helperScripts[i] || {};
-      tok += 18 + estimateTextTokens(s.name) + estimateTextTokens(s.content);
-    }
-  }
-  if (mods.variables) {
-    tok += 24 + (info.chatVariables ? estimateTextTokens(JSON.stringify(info.chatVariables, null, 2)) : 8);
-  }
-  if (sumEl) sumEl.textContent = `🧩 当前角色卡模块：${info.name}（约${formatTokenCount(tok)} token）`;
-  if (metaEl) metaEl.textContent = `备选开场白 ${info.alternateGreetings.length} 条 · 局部正则 ${info.regexScripts.length} 条 · 角色脚本 ${info.helperScripts.length} 个`;
-}
-
-function syncWorkModeUi(modal) {
-  const diagBtn = modal.querySelector('#tr_act_diagnose');
-  if (diagBtn) diagBtn.style.display = 'none';
+  // 已移至「⚙️ 技术」统一管理，此处保留空实现以兼容历史调用点
+  try { modal?.querySelector?.('#tr_expert_card_picker')?.remove(); } catch {}
 }
 
 function refreshAllViews() {
@@ -134,7 +73,6 @@ function refreshAllViews() {
     renderKnowledgeStatus(modal);
   } else if (activeTab === 'chat') {
     renderCrashRecoveryBanner(modal);
-    syncWorkModeUi(modal);
     renderExpertCardPicker(modal);
     refreshChatHeaderBadges(modal);
     renderContextSwitches(modal);
@@ -225,6 +163,7 @@ function renderFloorPreview(modal) {
     const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
     const totalFloors = Array.isArray(ctx?.chat) ? ctx.chat.length : 0;
     el.textContent = `当前聊天共 ${totalFloors} 层；已设为不附带聊天楼层。`;
+    try { updateWbBudgetBadge(modal); } catch {}
     return;
   }
   const detailsEl = modal.querySelector('#tr_ctx_opt_card');
@@ -282,13 +221,71 @@ async function ensureOriginBackupBeforeExpertApply(modal, extraBooks, proceedFn)
   modal.querySelector('#tr_origin_confirm_mask').classList.add('open');
 }
 
-async function executeJointApply(modal, msgIdx, wbOps, cardOps, summary, globalOps = []) {
+function buildPlannerAssetApplyOps(parsedOps = {}) {
+  const cardOps = Array.isArray(parsedOps.cardOperations) ? parsedOps.cardOperations.slice() : [];
+  const globalOps = Array.isArray(parsedOps.globalOperations) ? parsedOps.globalOperations.slice() : [];
+  const presetAssetOps = [];
+  const presetEntryOps = Array.isArray(parsedOps.presetOperations) ? parsedOps.presetOperations.slice() : [];
+  for (const raw of (Array.isArray(parsedOps.regexOperations) ? parsedOps.regexOperations : [])) {
+    if (!raw || typeof raw !== 'object') continue;
+    const scope = String(raw.scope || 'card').toLowerCase();
+    if (scope === 'global') {
+      globalOps.push({ ...raw, target: 'global_regex', scriptName: raw.scriptName || raw.name });
+    } else if (scope === 'preset') {
+      presetAssetOps.push({ ...raw, assetKind: 'regex' });
+    } else {
+      cardOps.push({ ...raw, target: 'regex', scriptName: raw.scriptName || raw.name });
+    }
+  }
+  for (const raw of (Array.isArray(parsedOps.scriptOperations) ? parsedOps.scriptOperations : [])) {
+    if (!raw || typeof raw !== 'object') continue;
+    const scope = String(raw.scope || 'card').toLowerCase();
+    if (scope === 'global') {
+      globalOps.push({ ...raw, target: 'global_script', name: raw.name || raw.scriptName });
+    } else if (scope === 'preset') {
+      presetAssetOps.push({ ...raw, assetKind: 'script' });
+    } else {
+      cardOps.push({ ...raw, target: 'script', name: raw.name || raw.scriptName });
+    }
+  }
+  return { cardOps, globalOps, presetAssetOps, presetEntryOps };
+}
+
+function validatePresetPlannerOps(presetAssetOps = [], presetEntryOps = []) {
+  const out = [];
+  const assetList = Array.isArray(presetAssetOps) ? presetAssetOps : [];
+  for (let i = 0; i < assetList.length; i++) {
+    const op = assetList[i] || {};
+    const errors = [];
+    const action = String(op.action || 'create').toLowerCase();
+    if (action === 'delete') errors.push('安全红线：禁止删除预设正则/脚本，请到酒馆原生界面手动删除；可改用 toggle 停用');
+    if (!['create', 'update', 'replace', 'patch', 'toggle'].includes(action)) errors.push('不支持的预设资产动作：' + action);
+    if (action === 'patch' && (!Array.isArray(op.patches) || op.patches.length === 0)) errors.push('action=patch 缺少 patches 数组');
+    out.push({ ...op, _isPresetAssetOp: true, _idx: i, _errors: errors, _warnings: [], _checked: errors.length === 0 });
+  }
+  const entryList = Array.isArray(presetEntryOps) ? presetEntryOps : [];
+  for (let i = 0; i < entryList.length; i++) {
+    const op = entryList[i] || {};
+    const errors = [];
+    const action = String(op.action || '').toLowerCase();
+    if (action === 'delete') errors.push('安全红线：禁止删除预设条目，请到酒馆原生界面手动删除；可改用 toggle 停用');
+    if (!['add', 'create', 'update', 'patch', 'toggle', 'move'].includes(action)) errors.push('不支持的预设条目动作：' + action);
+    out.push({ ...op, action: action === 'create' ? 'add' : action, _isPresetEntryOp: true, _idx: i, _errors: errors, _warnings: [], _checked: errors.length === 0 });
+  }
+  return out;
+}
+
+async function executeJointApply(modal, msgIdx, wbOps, cardOps, summary, globalOps = [], plannerAssetOps = {}) {
   const std = getActiveStandard(cfg);
   const info = inspectCurrentCharacterCard();
   const hasWb = Array.isArray(wbOps) && wbOps.length > 0;
   const hasCard = Array.isArray(cardOps) && cardOps.length > 0;
   const hasGlobal = Array.isArray(globalOps) && globalOps.length > 0;
-  if (!hasWb && !hasCard && !hasGlobal) return;
+  const presetAssetOps = Array.isArray(plannerAssetOps.presetAssetOps) ? plannerAssetOps.presetAssetOps : [];
+  const presetEntryOps = Array.isArray(plannerAssetOps.presetEntryOps) ? plannerAssetOps.presetEntryOps : [];
+  const hasPresetAsset = presetAssetOps.length > 0;
+  const hasPresetEntry = presetEntryOps.length > 0;
+  if (!hasWb && !hasCard && !hasGlobal && !hasPresetAsset && !hasPresetEntry) return;
 
   let jointSnapshot = null;
   let wbStats = { createdBooks: [], created: 0, updated: 0, patched: 0, deleted: 0, patchMisses: [] };
@@ -333,7 +330,7 @@ async function executeJointApply(modal, msgIdx, wbOps, cardOps, summary, globalO
 
     let globalStats = { applied: 0, blocked: [], snapshotId: '' };
     if (hasGlobal) {
-      globalStats = await applyGlobalOperations(globalOps, {}, async (globalSnapshotId) => {
+      globalStats = await applyGlobalOperations(globalOps, { confirmed: true }, async (globalSnapshotId) => {
         jointSnapshot.globalSnapshotId = globalSnapshotId;
         await saveRollbackSnapshot(jointSnapshot);
         tx.snapshotId = jointSnapshot.id;
@@ -345,11 +342,34 @@ async function executeJointApply(modal, msgIdx, wbOps, cardOps, summary, globalO
       }
     }
 
+    let presetStats = { applied: 0, blocked: [] };
+    if (hasPresetAsset) {
+      const targetPresetName = String(plannerAssetOps.targetPresetName || (typeof MKW_PresetManager !== 'undefined' && MKW_PresetManager.getActivePresetName ? MKW_PresetManager.getActivePresetName() : '') || '').trim();
+      const pr = await MKW_AssetEngine.applyPresetAssetOps(presetAssetOps, { presetName: targetPresetName });
+      presetStats.applied += Number(pr?.applied) || 0;
+      if (Array.isArray(pr?.blocked)) presetStats.blocked.push(...pr.blocked);
+      if (presetStats.applied > 0) jointSnapshot.presetApplied = true;
+      if (presetStats.blocked.length > 0) showToast(`⚠️ 预设资产拦截：${presetStats.blocked[0]}`, true);
+    }
+    if (hasPresetEntry) {
+      const targetPresetName = String(plannerAssetOps.targetPresetName || (typeof MKW_PresetManager !== 'undefined' && MKW_PresetManager.getActivePresetName ? MKW_PresetManager.getActivePresetName() : '') || '').trim();
+      const er = await MKW_PresetManager.applyPresetOperationsToTarget(targetPresetName, presetEntryOps);
+      if (er?.ok) {
+        presetStats.applied += Number(er.appliedCount) || 0;
+        jointSnapshot.presetApplied = true;
+        if (jointSnapshot.presetName !== targetPresetName) jointSnapshot.presetName = targetPresetName;
+      } else if (er?.reason) {
+        presetStats.blocked.push(er.reason);
+      }
+      if (presetStats.blocked.length > 0) showToast(`⚠️ 预设条目拦截：${presetStats.blocked[0]}`, true);
+    }
+
     clearPendingTx();
 
     const totalWritten = (wbStats.created + wbStats.updated + wbStats.patched + wbStats.deleted)
       + (cardStats.fields + cardStats.regex + cardStats.scripts)
-      + (globalStats.applied || 0);
+      + (globalStats.applied || 0)
+      + (presetStats.applied || 0);
 
     if (totalWritten > 0 && Number.isInteger(msgIdx) && chatHistory[msgIdx]) {
       chatHistory[msgIdx].appliedSnapshot = jointSnapshot;
@@ -399,9 +419,25 @@ async function executeJointApply(modal, msgIdx, wbOps, cardOps, summary, globalO
       parts.push(`角色卡 字段${cardStats.fields}/正则${cardStats.regex}/脚本${cardStats.scripts}`);
     }
     if (hasGlobal && globalStats.applied > 0) parts.push(`全局正则/脚本 ${globalStats.applied}项`);
+    if (presetStats.applied > 0) parts.push(`预设 ${presetStats.applied}项`);
     const totalMiss = (wbStats.patchMisses?.length || 0) + (cardStats.misses?.length || 0);
     const missNote = totalMiss > 0 ? `（${totalMiss} 处补丁未命中）` : '';
     if (totalWritten > 0) {
+      try {
+        if (typeof MKW_StudioWorkspace !== 'undefined') {
+          const actor = (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildSpeakerMeta === 'function')
+            ? (MKW_Personas.buildSpeakerMeta('chat', activeChatCardKey || getChatSessionCardKey())?.name || '策划')
+            : '策划';
+          MKW_StudioWorkspace.addLog({
+            dept: 'chat', actor, kind: 'apply',
+            summary: '策划应用：' + parts.join('，') + (missNote || ''),
+            detail: String(summary || '').slice(0, 600),
+            snapshotId: jointSnapshot?.id || '',
+            messageRef: Number.isInteger(msgIdx) ? ('chat:' + msgIdx) : '',
+            status: 'done',
+          });
+        }
+      } catch {}
       showToast(`✅ 已写入：${parts.join('，')}${missNote}`);
       try {
         if (typeof MKW_BackstageLedger !== 'undefined') {
@@ -458,9 +494,12 @@ async function applyMessageDirectly(modal, msgIdx, triggerBtn) {
   const activePaneNow = modal?.querySelector?.('.tr-pane.active')?.getAttribute('data-pane') || '';
   const isCardModMode = activePaneNow === 'chat' || (activePaneNow === '' && cfg?.workMode === 'card_mod');
   const rawWb = Array.isArray(item?.parsedOps?.operations) ? item.parsedOps.operations : [];
-  const rawCard = (Array.isArray(item?.parsedOps?.cardOperations) ? item.parsedOps.cardOperations : []).filter((op) => !isCardModMode || String(op?.target || '').toLowerCase() === 'field');
-  const rawGlobal = isCardModMode ? [] : (Array.isArray(item?.parsedOps?.globalOperations) ? item.parsedOps.globalOperations : []);
-  if (rawWb.length === 0 && rawCard.length === 0 && rawGlobal.length === 0) return;
+  const assetBundle = buildPlannerAssetApplyOps(item?.parsedOps || {});
+  const rawCard = assetBundle.cardOps;
+  const rawGlobal = assetBundle.globalOps;
+  const presetAssetOps = assetBundle.presetAssetOps;
+  const presetEntryOps = assetBundle.presetEntryOps;
+  if (rawWb.length === 0 && rawCard.length === 0 && rawGlobal.length === 0 && presetAssetOps.length === 0 && presetEntryOps.length === 0) return;
 
   const targetBook = item.targetBook || getDefaultTargetBookName(cfg.ui.targetBookOverride);
   const std = getActiveStandard(cfg);
@@ -471,13 +510,17 @@ async function applyMessageDirectly(modal, msgIdx, triggerBtn) {
     const validatedWb = rawWb.length > 0 ? await validateOperations(rawWb, targetBook, chatRules) : [];
     const validatedCard = rawCard.length > 0 ? validateCardOperations(rawCard) : [];
     const validatedGlobal = rawGlobal.length > 0 ? validateGlobalOperations(rawGlobal, {}) : [];
-    const hardErrors = [...validatedWb, ...validatedCard, ...validatedGlobal].filter((o) => o._errors.length > 0);
+    const validatedPreset = validatePresetPlannerOps(presetAssetOps, presetEntryOps);
+    const allValidated = [...validatedWb, ...validatedCard, ...validatedGlobal, ...validatedPreset];
+    const hardErrors = allValidated.filter((o) => o._errors.length > 0);
+    const targetPresetName = String(item?.parsedOps?.targetPresetName || (typeof MKW_PresetManager !== 'undefined' && MKW_PresetManager.getActivePresetName ? MKW_PresetManager.getActivePresetName() : '') || '').trim();
     if (hardErrors.length > 0) {
       pendingReview = {
         msgIdx,
         summary: item.parsedOps.summary || `发现 ${hardErrors.length} 条语法/权限拦截或冲突，请核对后应用`,
-        ops: [...validatedWb, ...validatedCard, ...validatedGlobal],
+        ops: allValidated,
         targetBook,
+        targetPresetName,
       };
       openReviewModal(modal);
       showToast(`⚠️ 检测到 ${hardErrors.length} 条冲突或安全铁闸拦截，请在详情核对`, true);
@@ -485,12 +528,17 @@ async function applyMessageDirectly(modal, msgIdx, triggerBtn) {
     }
 
     const extraBooks = validatedWb.map((o) => o.book).filter(Boolean);
-    if (validatedWb.length > 0 || validatedCard.length > 0) {
+    const hasPresetOps = validatedPreset.length > 0;
+    if (validatedWb.length > 0 || validatedCard.length > 0 || hasPresetOps) {
       await ensureOriginBackupBeforeExpertApply(modal, extraBooks, async () => {
-        await executeJointApply(modal, msgIdx, validatedWb, validatedCard, item.parsedOps.summary, validatedGlobal);
+        await executeJointApply(modal, msgIdx, validatedWb, validatedCard, item.parsedOps.summary, validatedGlobal, {
+          presetAssetOps: validatedPreset.filter((o) => o._isPresetAssetOp).map((o) => ({ ...o })),
+          presetEntryOps: validatedPreset.filter((o) => o._isPresetEntryOp).map((o) => ({ ...o })),
+          targetPresetName,
+        });
       });
     } else {
-      await executeJointApply(modal, msgIdx, [], [], item.parsedOps.summary, validatedGlobal);
+      await executeJointApply(modal, msgIdx, [], [], item.parsedOps.summary, validatedGlobal, { targetPresetName });
     }
   } catch (err) {
     showToast(`应用失败：${err.message || err}`, true);
@@ -521,7 +569,7 @@ async function revertMessageDirectly(modal, msgIdx, triggerBtn) {
       (snap.deltas && Object.keys(snap.deltas).length > 0)
       || (snap.books && Object.keys(snap.books).length > 0)
     );
-    if (!hasWorldbookSnap && !snap.cardSnapshot && !snap.globalSnapshotId) {
+    if (!hasWorldbookSnap && !snap.cardSnapshot && !snap.globalSnapshotId && !snap.presetApplied) {
       showToast('⚠️ 该条改动的回滚快照已过期或已被清理，无法撤回（可在「运维 → 原始元文件」还原）', true);
       return;
     }
@@ -539,6 +587,10 @@ async function revertMessageDirectly(modal, msgIdx, triggerBtn) {
     if (snap.globalSnapshotId) {
       await restoreGlobalSnapshot(snap.globalSnapshotId);
       restoredParts.push('全局正则/脚本');
+    }
+    if (snap.presetApplied && typeof MKW_PresetManager !== 'undefined' && typeof MKW_PresetManager.rollbackLast === 'function') {
+      const rr = await MKW_PresetManager.rollbackLast();
+      if (rr && rr.ok !== false) restoredParts.push('预设(' + (rr.presetName || snap.presetName || '当前预设') + ')');
     }
     if (restoredParts.length === 0) {
       showToast('⚠️ 未命中可恢复的世界书或角色卡快照，撤回未生效', true);

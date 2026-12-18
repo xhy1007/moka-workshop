@@ -280,6 +280,7 @@ function disposeWorkshop() {
   try { if (typeof unbindConfigStorageListener === 'function') unbindConfigStorageListener(); } catch {}
   try { if (typeof cancelIdlePersonaHydration === 'function') cancelIdlePersonaHydration(); } catch {}
   try { if (typeof cancelIdleUnloadLocalKb === 'function') cancelIdleUnloadLocalKb(); } catch {}
+  try { if (typeof MKW_StudioWorkspace !== 'undefined') MKW_StudioWorkspace.dispose?.(); } catch {}
   try { if (typeof MKW_Updater !== 'undefined') MKW_Updater.dispose?.(); } catch {}
   try { if (typeof MKW_Personas !== 'undefined') MKW_Personas.dispose?.(); } catch {}
   try { if (typeof disposeWorkbenchListeners === 'function') disposeWorkbenchListeners(); } catch {}

@@ -14,7 +14,6 @@ async function prepareChatTurnStart(modal, userText, opts = {}) {
   const reqStreamId = 'wbreq_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
 
   const sendBtn = modal.querySelector('#tr_send_btn');
-  const diagBtn = modal.querySelector('#tr_act_diagnose');
   const stopBtn = modal.querySelector('#tr_stop_btn');
   const statusEl = modal.querySelector('#tr_send_status');
 
@@ -70,7 +69,6 @@ async function prepareChatTurnStart(modal, userText, opts = {}) {
   }
 
   sendBtn.disabled = true;
-  if (diagBtn) diagBtn.disabled = true;
   stopBtn.style.display = 'inline-flex';
   if (statusEl) { statusEl.style.display = 'inline'; statusEl.textContent = '请求中...'; }
 
@@ -79,7 +77,7 @@ async function prepareChatTurnStart(modal, userText, opts = {}) {
   renderChatLog(modal);
   return {
     reqOriginCardKey, reqOriginCardName, reqClearSeq, reqStreamId,
-    sendBtn, diagBtn, stopBtn, statusEl,
+    sendBtn, stopBtn, statusEl,
     turnAttachments, userMsgIdx, chatHandoffCommitBlock, reqAbortCtrl,
   };
   } catch (err) {
@@ -144,12 +142,11 @@ async function handleChatTurnFailure({ err, modal, userText, reqAbortCtrl, reqCl
     }
 }
 
-function finishChatTurnUi({ reqAbortCtrl, sendBtn, diagBtn, stopBtn, statusEl }) {
+function finishChatTurnUi({ reqAbortCtrl, sendBtn, stopBtn, statusEl }) {
     if (currentAbortCtrl === reqAbortCtrl) currentAbortCtrl = null;
     if (!currentAbortCtrl) {
       chatTurnSending = false;
       sendBtn.disabled = false;
-      if (diagBtn) diagBtn.disabled = false;
       stopBtn.style.display = 'none';
       if (statusEl) { statusEl.textContent = ''; statusEl.style.display = 'none'; }
     }

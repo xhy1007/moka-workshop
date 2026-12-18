@@ -22,7 +22,7 @@ async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCo
           hasCheckedItems: false,
           hasPendingHandoff: Boolean(chatHandoffCommitBlock),
           lastAssistantMsg: lastWbAi,
-          hardWorkRegex: /世界书|条目|角色卡|套皮|同人|匹配|资料库|通用库|图鉴|选角|脸型|换脸|重新匹配|补做|返工|新建|修改|删除|重写|补丁|json|开场白|人设|导出|剧情|灵感|大纲|主线|支线|桥段|设定|构思|后续走向|人物关系|修罗场|帮我想|出主意|怎么写|文风|词条|分支|结局/i,
+          recentMessages: activePool.slice(-6).map((m) => ({ role: m?.role || '', content: String(m?.content || '') })),
           signal,
         })
       : { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false };

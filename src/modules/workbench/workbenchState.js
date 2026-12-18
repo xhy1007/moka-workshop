@@ -37,3 +37,6 @@ const autoSealedAvatars = new Set();
 const autoSealingAvatars = new Set();
 
 let autoCompressingMem = false;
+let wbToolsDrawerOpen = false;
+let wbToolConfirmStep = 0;
+const wbToolsDrawerFoldState = { tools_rec: true, tools_opt: false };

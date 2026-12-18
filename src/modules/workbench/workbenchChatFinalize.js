@@ -5,7 +5,17 @@ async function finalizeChatTurnSuccess({
   modal, userText, reply, escalatedToWork, streamMsgIdx, curChatSpeaker,
   wbUseCasualRoute, wbRouteDec, looksLikeChatWork, curChatCardKey, curChatCardName,
   targetBook, reqStreamId, reqOriginCardKey, reqOriginCardName, reqClearSeq, userMsgIdx, reqAbortCtrl,
+  toolTrace, apiRequestCount, toolFallbackNote, promptContext,
 }) {
+    const safeToolTrace = (Array.isArray(toolTrace) ? toolTrace : []).map((t) => ({
+      round: Number(t?.round) || 0,
+      name: String(t?.name || ''),
+      label: String(t?.label || ''),
+      ok: Boolean(t?.ok),
+      summary: String(t?.summary || ''),
+    }));
+    const safeApiRequestCount = Math.max(0, Number(apiRequestCount) || 0);
+    const safeToolFallbackNote = String(toolFallbackNote || '');
     let textParsedOps = parseOperationsFromReply(reply);
     if (!textParsedOps && typeof getLastLlmReasoning === 'function') {
       const rTxt = getLastLlmReasoning();
@@ -24,7 +34,7 @@ async function finalizeChatTurnSuccess({
     if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.stripInternalMetaInstructions === 'function') {
       reply = MKW_Personas.stripInternalMetaInstructions(reply);
     }
-    const totalOpsCheck = (parsedOps?.operations?.length || 0) + (parsedOps?.cardOperations?.length || 0) + (parsedOps?.globalOperations?.length || 0) + (parsedOps?.exportFiles?.length || 0);
+    const totalOpsCheck = typeof countChatReplyOps === 'function' ? countChatReplyOps(parsedOps) : ((parsedOps?.operations?.length || 0) + (parsedOps?.cardOperations?.length || 0) + (parsedOps?.globalOperations?.length || 0) + (parsedOps?.regexOperations?.length || 0) + (parsedOps?.scriptOperations?.length || 0) + (parsedOps?.presetOperations?.length || 0) + (parsedOps?.exportFiles?.length || 0));
     const hasOwnWorkChat = totalOpsCheck > 0;
     const explicitCrossChat = typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.isExplicitCrossDeptRequest === 'function'
       ? MKW_Personas.isExplicitCrossDeptRequest('chat', userText)
@@ -48,6 +58,9 @@ async function finalizeChatTurnSuccess({
       speaker: curChatSpeaker,
       routeKind: effectiveWbCasual ? 'casual' : 'work',
       _isPureChat: isPureChatWb,
+      toolTrace: safeToolTrace,
+      apiRequestCount: safeApiRequestCount,
+      toolFallbackNote: safeToolFallbackNote,
       ts: Date.now(),
     };
     const switchedCardDuringGen = activeChatCardKey !== reqOriginCardKey;
@@ -89,12 +102,23 @@ async function finalizeChatTurnSuccess({
         chatHistory[streamMsgIdx].parsedOps = parsedOps;
         chatHistory[streamMsgIdx].speaker = curChatSpeaker;
         chatHistory[streamMsgIdx]._isPureChat = isPureChatWb;
+        chatHistory[streamMsgIdx].toolTrace = safeToolTrace;
+        chatHistory[streamMsgIdx].apiRequestCount = safeApiRequestCount;
+        chatHistory[streamMsgIdx].toolFallbackNote = safeToolFallbackNote;
         delete chatHistory[streamMsgIdx]._streamReqId;
         chatHistory[streamMsgIdx].ts = Date.now();
       } else {
         chatHistory.push(finalAssistantMsg);
       }
     }
+    // 工作完成后自动消费本次注入的交接简报与工作记录，避免后续重复注入
+    try {
+      if (!effectiveWbCasual && !isPureChatWb && promptContext
+        && typeof MKW_StudioWorkspace !== 'undefined'
+        && typeof MKW_StudioWorkspace.consumePromptContext === 'function') {
+        MKW_StudioWorkspace.consumePromptContext(promptContext);
+      }
+    } catch {}
     try {
       if (typeof MKW_Personas !== 'undefined' && MKW_Personas.isEnabled() && curChatSpeaker?.id && curChatSpeaker.id !== 'tool') {
         MKW_Personas.recordPersonaInteraction(curChatSpeaker.id, { isWork: !isPureChatWb, userText: String(userText || '') });
@@ -163,7 +187,7 @@ async function finalizeChatTurnSuccess({
 
     const bdEl = getTopWin().document.getElementById(BACKDROP_ID);
     const isModalOpen = Boolean(bdEl && bdEl.classList.contains('open'));
-    const totalOps = (parsedOps?.operations?.length || 0) + (parsedOps?.cardOperations?.length || 0) + (parsedOps?.globalOperations?.length || 0) + (parsedOps?.exportFiles?.length || 0);
+    const totalOps = typeof countChatReplyOps === 'function' ? countChatReplyOps(parsedOps) : ((parsedOps?.operations?.length || 0) + (parsedOps?.cardOperations?.length || 0) + (parsedOps?.globalOperations?.length || 0) + (parsedOps?.regexOperations?.length || 0) + (parsedOps?.scriptOperations?.length || 0) + (parsedOps?.presetOperations?.length || 0) + (parsedOps?.exportFiles?.length || 0));
     if (switchedCardDuringGen) {
       showToast(`✅ 原角色卡「${reqOriginCardName}」的策划回复已在后台完成并保存`, false, { duration: 5000 });
     } else if (!isModalOpen) {

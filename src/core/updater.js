@@ -1,4 +1,4 @@
-  // ===== src/core/updater.js =====
+// ===== src/core/updater.js =====
 /**
  * 幕后工坊 在线检测与原子更新模块（开源仓库 xhy1007/moka-workshop）
  * 原则：

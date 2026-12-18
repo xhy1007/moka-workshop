@@ -217,8 +217,23 @@ function ensureModalMounted() {
           </div>
         </div>
 
-        <!-- 极简紧凑三合一折叠栏（把屏幕空间留给对话框与输入框） -->
-        <div class="tr-mini-bar">
+        <!-- 策划页轻量可折叠面板（手机端默认收起省屏，桌面宽窗左栏常驻；100% 保留原有功能与 ID） -->
+        <div class="mkw-wb-shell" id="tr_wb_shell">
+          <div class="mkw-wb-slimbar" id="tr_wb_slimbar">
+            <span id="tr_wb_slim_summary" class="mkw-wb-slim-stats">📊 世界书 · 技术资产</span>
+            <button type="button" id="tr_wb_panel_toggle" class="mkw-wb-panel-btn" aria-expanded="false">
+              <span class="mkw-wb-dot"></span>
+              <span id="tr_wb_panel_lbl">▾ 面板</span>
+            </button>
+          </div>
+          <div class="mkw-wb-panel" id="tr_wb_panel">
+            <div class="mkw-wb-nav-row" role="tablist" aria-label="策划上下文配置">
+              <button type="button" class="mkw-wb-nav-btn" data-wb-tab="lore">📚 世界书 <span id="tr_wb_tab_lore_cnt" class="mkw-wb-cnt"></span></button>
+              <button type="button" class="mkw-wb-nav-btn" data-wb-tab="chat">💬 聊天 <span id="tr_wb_tab_chat_cnt" class="mkw-wb-cnt"></span></button>
+              <button type="button" class="mkw-wb-nav-btn" data-wb-tab="tech">⚙️ 技术 <span id="tr_wb_tab_tech_cnt" class="mkw-wb-cnt"></span></button>
+              <button id="tr_wb_refs_btn" class="mkw-wb-nav-btn" type="button" title="文件篮：与统筹共用共享文件库，策划本卡独立勾选/休眠，互不打扰">📎 文件篮 <span id="tr_wb_tab_refs_cnt" class="mkw-wb-cnt"></span></button>
+            </div>
+            <div class="tr-mini-bar">
           <details id="tr_wb_card" class="tr-mini-fold">
             <summary id="tr_wb_summary">📚 世界书勾选与新建</summary>
             <div class="tr-mini-fold-body">
@@ -268,32 +283,31 @@ function ensureModalMounted() {
                 <input id="tr_custom_strip_tags" class="tr-input" type="text" placeholder="已内置清洗 think/details/table/status..." />
               </label>
               <div id="tr_floor_preview" class="tr-muted"></div>
-              <div id="tr_expert_card_picker" style="display:none;flex-direction:column;gap:6px;padding-top:6px;border-top:1px dashed var(--tr-bd);">
-                <strong id="tr_expert_card_summary" style="font-size:12px;">🧩 当前角色卡可读取模块</strong>
-                <div class="tr-row">
-                  <label class="tr-chk"><input id="tr_exp_mod_basic" type="checkbox" /> 基础设定</label>
-                  <label class="tr-chk"><input id="tr_exp_mod_greet" type="checkbox" /> 开场白</label>
-                  <label class="tr-chk"><input id="tr_exp_mod_regex" type="checkbox" /> <span id="tr_exp_regex_lbl">局部正则</span></label>
-                  <label class="tr-chk"><input id="tr_exp_mod_scripts" type="checkbox" /> <span id="tr_exp_script_lbl">角色脚本/状态栏</span></label>
-                  <label class="tr-chk"><input id="tr_exp_mod_vars" type="checkbox" /> 聊天变量</label>
-                </div>
-                <div id="tr_expert_card_meta" class="tr-muted"></div>
-              </div>
+
+            </div>
+          </details>
+
+          <details id="tr_wb_tech_assets" class="tr-mini-fold mkw-tech-fold">
+            <summary>⚙️ 技术资产 <span id="tr_wb_tech_summary" class="mkw-tech-summary">分类索引</span></summary>
+            <div class="tr-mini-fold-body mkw-tech-body">
+              <div id="tr_wb_tech_assets_body" class="mkw-tech-body-inner">加载中…</div>
             </div>
           </details>
 
         </div>
-
-        <div class="tr-card">
-          <div style="display:flex;flex-direction:column;gap:4px;">
-            <div class="ws-chat-tools">
-              <strong style="white-space:nowrap;flex-shrink:0;">💬 策划工作台</strong>
+            <div id="tr_wb_refs_drawer_host" style="display:none;"></div>
+            <div id="tr_wb_tools_drawer_host" style="display:none;"></div>
+            <div class="ws-chat-tools mkw-wb-foot-row">
+              <button id="tr_wb_tools_btn" class="tr-btn xs sec" type="button" style="flex-shrink:0;" title="策划专属只读/校验/预演工具（与统筹独立，默认关闭）">🔧 工具</button>
               <span id="tr_chat_persona_slot"></span>
-              <button id="tr_wb_budget_badge" type="button" title="点击查看当前上下文 Token 估算明细" style="margin-left:auto;flex-shrink:0;border:1px solid var(--tr-bd);background:transparent;border-radius:999px;padding:1px 7px;font-size:10.5px;line-height:1.5;cursor:pointer;color:var(--tr-muted);white-space:nowrap;font-variant-numeric:tabular-nums;">约 0 tok</button>
+              <button id="tr_wb_budget_badge" type="button" title="点击查看当前上下文 Token 估算明细" style="margin-left:auto;flex-shrink:0;border:1px solid var(--tr-bd);background:transparent;border-radius:999px;padding:0 7px;font-size:10.5px;line-height:22px;height:24px;cursor:pointer;color:var(--tr-muted);white-space:nowrap;font-variant-numeric:tabular-nums;">约 0 tok</button>
               <button id="tr_clear_chat_btn" class="tr-btn xs sec" type="button" style="flex-shrink:0;">清空</button>
             </div>
-            <span id="tr_ctx_mem_stat" class="tr-muted" style="font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></span>
+            <span id="tr_ctx_mem_stat" class="tr-muted mkw-wb-mem-line"></span>
           </div>
+        </div>
+
+        <div class="tr-card">
           <div id="tr_wb_route_banner_host"></div>
           <div id="tr_chat_log" class="tr-chat-log"></div>
           <div id="tr_chat_resizer" class="tr-v-resizer" title="上下拖动调节 AI 回复框高度"></div>
@@ -302,7 +316,6 @@ function ensureModalMounted() {
           <textarea id="tr_user_input" class="tr-textarea" placeholder="说出你想怎么改这张角色卡或世界书（例如：润色某角色性格、扩写背景故事、把勾选的两本世界书缝合整理、微调套皮外貌）..."></textarea>
           <div id="tr_input_resizer" class="tr-v-resizer" title="上下拖动调节输入框高度"></div>
           <div class="tr-row">
-            <button id="tr_act_diagnose" class="tr-btn xs warn" type="button" style="display:none;" title="只读扫描全局正则、卡内局部正则/脚本/变量及最近2楼原始输出，定位掉状态栏或爆代码原因">🩺 一键排雷</button>
             <div style="display:flex;gap:5px;align-items:center;margin-left:auto;">
               <label class="tr-btn sec ws-attach ws-chat-attach" title="从相册选择参考图片发给策划" aria-label="添加参考图片"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9" r="1.5"/><path d="m4 17 5-4 3.5 3 4.5-5 4 4"/></svg><input id="tr_chat_attach" type="file" accept="image/*" multiple style="display:none;" />
               </label>

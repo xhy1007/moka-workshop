@@ -13,11 +13,7 @@ function bindReviewAndExpertEvents(modal) {
       renderExpertCardPicker(modal);
     });
   };
-  bindExpMod('#tr_exp_mod_basic', 'basic');
-  bindExpMod('#tr_exp_mod_greet', 'greetings');
-  bindExpMod('#tr_exp_mod_regex', 'regex');
-  bindExpMod('#tr_exp_mod_scripts', 'scripts');
-  bindExpMod('#tr_exp_mod_vars', 'variables');
+  // 角色卡模块已收口至「⚙️ 技术」，不再重复绑定
 
   // 首次元文件备份确认弹窗事件
   const closeOriginConfirm = () => {
@@ -63,13 +59,13 @@ function bindReviewAndExpertEvents(modal) {
     if (!pendingReview) return;
     const chosen = pendingReview.ops.filter((o) => o._checked);
     if (chosen.length === 0) return showToast('请至少勾选一条改动', true);
-    const activePaneNow = modal?.querySelector?.('.tr-pane.active')?.getAttribute('data-pane') || '';
-    const isCardModMode = activePaneNow === 'chat' || (activePaneNow === '' && cfg?.workMode === 'card_mod');
-    const wbOps = chosen.filter((o) => !o._isCardOp && !o._isGlobalOp);
-    const cardOps = chosen.filter((o) => o._isCardOp && (!isCardModMode || String(o?.target || '').toLowerCase() === 'field'));
-    const globalOps = isCardModMode ? [] : chosen.filter((o) => o._isGlobalOp);
-    if (wbOps.length === 0 && cardOps.length === 0 && globalOps.length === 0) {
-      return showToast('当前模式下不允许写入局部/全局正则或脚本，无有效可应用改动', true);
+    const wbOps = chosen.filter((o) => !o._isCardOp && !o._isGlobalOp && !o._isPresetAssetOp && !o._isPresetEntryOp);
+    const cardOps = chosen.filter((o) => o._isCardOp);
+    const globalOps = chosen.filter((o) => o._isGlobalOp);
+    const presetAssetOps = chosen.filter((o) => o._isPresetAssetOp).map((o) => ({ ...o }));
+    const presetEntryOps = chosen.filter((o) => o._isPresetEntryOp).map((o) => ({ ...o }));
+    if (wbOps.length === 0 && cardOps.length === 0 && globalOps.length === 0 && presetAssetOps.length === 0 && presetEntryOps.length === 0) {
+      return showToast('没有有效可应用改动', true);
     }
     const btn = modal.querySelector('#tr_review_apply');
     btn.disabled = true;
@@ -77,13 +73,14 @@ function bindReviewAndExpertEvents(modal) {
       const msgIdx = pendingReview.msgIdx;
       const summary = pendingReview.summary;
       const extraBooks = wbOps.map((o) => o.book).filter(Boolean);
+      const plannerAssetOps = { presetAssetOps, presetEntryOps, targetPresetName: pendingReview.targetPresetName || '' };
       modal.querySelector('#tr_review_mask').classList.remove('open');
-      if (wbOps.length > 0 || cardOps.length > 0) {
+      if (wbOps.length > 0 || cardOps.length > 0 || presetAssetOps.length > 0 || presetEntryOps.length > 0) {
         await ensureOriginBackupBeforeExpertApply(modal, extraBooks, async () => {
-          await executeJointApply(modal, msgIdx, wbOps, cardOps, summary, globalOps);
+          await executeJointApply(modal, msgIdx, wbOps, cardOps, summary, globalOps, plannerAssetOps);
         });
       } else {
-        await executeJointApply(modal, msgIdx, [], [], summary, globalOps);
+        await executeJointApply(modal, msgIdx, [], [], summary, globalOps, plannerAssetOps);
       }
     } catch (err) {
       showToast(`写入失败：${err.message || err}`, true);
