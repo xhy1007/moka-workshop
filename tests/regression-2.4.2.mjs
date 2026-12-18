@@ -10,9 +10,9 @@ const llmSrc = fs.readFileSync(path.join(ROOT, 'src/llmClient.js'), 'utf8');
 
 // ---------- 静态检查 ----------
 const constantsSrc = fs.readFileSync(path.join(ROOT, 'src/constants.js'), 'utf8');
-assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.4\.1'/);
-const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.4.1.js'), 'utf8');
-assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.4.1'), '构建产物头部版本必须为 2.4.1');
+assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.4\.2'/);
+const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.4.2.js'), 'utf8');
+assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.4.2'), '构建产物头部版本必须为 2.4.2');
 assert.ok(!builtJs.includes('tr_act_diagnose'), '策划页隐藏诊断按钮应已移除');
 assert.ok(!builtJs.includes('syncWorkModeUi'), '隐藏诊断按钮的同步逻辑应已移除');
 assert.ok(!llmSrc.includes('tr_act_diagnose'));
@@ -234,6 +234,9 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
 // 2.4.1 集成静态检查：策划工具明细持久化、选角校验拦截、后台上下文一次性消费
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const indexSrc = read('index.js');
+  assert.match(indexSrc, /import\s+['"]\.\/dist\/moka-workshop\.js['"]\s*;/, '原生第三方扩展入口必须导入 dist/moka-workshop.js');
+  assert.equal(JSON.parse(read('manifest.json')).js, 'index.js', 'manifest.js 必须指向 index.js');
   const reqSrc = read('src/modules/workbench/workbenchChatRequest.js');
   const uiSrc = read('src/modules/workbench/workbenchChatUi.js');
   const codecSrc = read('src/core/chatSessionCodec.js');
@@ -249,4 +252,4 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.ok(taopiSrc.includes('校验未通过') && taopiSrc.includes('disabled'), '选角校验错误应阻断应用');
 }
 
-console.log('PASS 2.4.1 regression: 2.4.0 fixes + QA grading/suggestions + routing + tool trace + taopi/blackboard checks');
+console.log('PASS 2.4.2 regression: 2.4.0 fixes + 2.4.1 features + native extension entry');

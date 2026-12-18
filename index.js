@@ -1,1 +1,3 @@
-// 扩展入口占位（脚本主体由 dist/moka-workshop.js 与安装 JSON 提供）
+// SillyTavern 原生第三方扩展入口（与酒馆助手 JSON 单文件包双兼容）
+// 粘贴 https://github.com/xhy1007/moka-workshop 至酒馆「安装扩展」后，由扩展管理器直接加载并支持原生一键更新
+import './dist/moka-workshop.js';

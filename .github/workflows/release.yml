@@ -23,9 +23,9 @@ jobs:
       - name: Build and run tests
         run: |
           node scripts/build.mjs
-          node tests/regression-2.4.1.mjs
-          node tests/boot-smoke-2.4.1.mjs
-          node tests/studio-context-2.4.1.mjs
+          node tests/regression-2.4.2.mjs
+          node tests/boot-smoke-2.4.2.mjs
+          node tests/studio-context-2.4.2.mjs
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
