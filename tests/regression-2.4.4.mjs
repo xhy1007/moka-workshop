@@ -10,9 +10,9 @@ const llmSrc = fs.readFileSync(path.join(ROOT, 'src/llmClient.js'), 'utf8');
 
 // ---------- 静态检查 ----------
 const constantsSrc = fs.readFileSync(path.join(ROOT, 'src/constants.js'), 'utf8');
-assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.4\.2'/);
-const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.4.2.js'), 'utf8');
-assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.4.2'), '构建产物头部版本必须为 2.4.2');
+assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.4\.4'/);
+const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.4.4.js'), 'utf8');
+assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.4.4'), '构建产物头部版本必须为 2.4.4');
 assert.ok(!builtJs.includes('tr_act_diagnose'), '策划页隐藏诊断按钮应已移除');
 assert.ok(!builtJs.includes('syncWorkModeUi'), '隐藏诊断按钮的同步逻辑应已移除');
 assert.ok(!llmSrc.includes('tr_act_diagnose'));
@@ -252,4 +252,150 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.ok(taopiSrc.includes('校验未通过') && taopiSrc.includes('disabled'), '选角校验错误应阻断应用');
 }
 
-console.log('PASS 2.4.2 regression: 2.4.0 fixes + 2.4.1 features + native extension entry');
+// 2.4.4 图库性能静态检查：相册按需读取、入库不扫全库、收集后不全量回读
+{
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const albumSvc = read('src/albumService.js');
+  const albumUi = read('src/albumUi.js');
+  const prewarm = read('src/modules/workbench/workbenchPrewarm.js');
+  assert.ok(albumSvc.includes("store.index('by_albumId')") && albumSvc.includes('IDBKeyRangeRef.only(albumId)'), '单相册读取应使用 by_albumId 索引');
+  assert.ok(albumSvc.includes('await albumListPhotosByAlbum(albumId)'), '入库去重应只查目标相册');
+  assert.ok(albumSvc.includes('await albumListPhotosByAlbum(targetAlb.id)'), '聊天图收集去重应只查目标相册');
+  assert.ok(albumUi.includes('albumListPhotosByAlbum(activeId)'), '打开相册应只读取当前相册');
+  assert.ok(albumUi.includes('albState.albumPhotos = collectedAlbumPhotos'), '收集完成后应只回填目标相册');
+  assert.ok(!albumUi.includes('albState.allPhotos = await albumListAllPhotos();'), '收集完成后不得全量读取所有照片');
+  assert.ok(!albumUi.includes('primeAlbumPhotosForShelf'), '不得在打开书架时后台全量扫描照片');
+  assert.ok(!prewarm.includes('albumListAllPhotos'), '图库预热不得全量读取全部照片');
+  assert.ok(albumSvc.includes('_albumMemCache.albums = [];\n  _albumMemCache.photos = [];'), '写入后应释放整库缓存');
+  // 2.4.4：data URL 清理与容量/缩略图修复
+  const thumbCache = read('src/modules/album/albumThumbCache.js');
+  assert.ok(albumSvc.includes('albumEnsureLegacyPhotoMetaCleanup'), '应提供旧元数据清理入口');
+  assert.ok(albumSvc.includes('openKeyCursor'), '清理应只按 key 遍历，不一次读出整表');
+  assert.ok(albumSvc.includes('albumSanitizePersistedImageUrl'), '应清理 data:/blob: 历史 URL');
+  assert.ok(albumSvc.includes('sourceHash') && albumSvc.includes('sourceHash,'), '聊天收集应保存小体积源哈希');
+  assert.ok(!albumSvc.includes("url: String(c.src || '')"), '聊天图不得再保存原始 data URL');
+  assert.ok(!albumSvc.includes("url: String(opts.sourceUrl || '')"), '本地入库不得保存原始 URL');
+  assert.ok(albumSvc.includes('albumRec.totalBytes = Math.max(0'), '写入时应维护相册容量');
+  assert.ok(albumSvc.includes('alb.totalBytes = Math.max(0'), '移动/删除时应维护相册容量');
+  assert.ok(albumSvc.includes('albumEnsurePhotoThumb'), '应提供缺失缩略图的按需重建');
+  assert.ok(albumUi.includes('albumEnsureLegacyPhotoMetaCleanup'), '打开图库应先完成一次旧元数据整理');
+  assert.ok(!albumUi.includes('data-fallback-src="${albEsc(p.url)}"'), '网格不得把 data URL 原图塞进 fallback 属性');
+  assert.ok(thumbCache.includes('albumEnsurePhotoThumb'), '缩略图缺失时应按需重建');
+  assert.ok(thumbCache.includes('data:|blob:'), '缩略图回退必须排除 data:/blob: 原图');
+}
+
+
+// 2.4.4 功能自检：旧照片 data URL 清理、容量重算、完成标记与幂等（fake IndexedDB）
+{
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const albumSvcForTest = read('src/albumService.js');
+  const dataUrl = 'data:image/png;base64,' + 'A'.repeat(20000);
+  const photos = new Map([
+    ['p1', { id: 'p1', albumId: 'a1', url: dataUrl, sourceUrl: dataUrl, sizeBytes: 100, thumbBlob: { legacy: true } }],
+    ['p2', { id: 'p2', albumId: 'a1', url: 'https://example.invalid/y.png', sourceUrl: 'https://example.invalid/y.png', sizeBytes: 200 }],
+    ['p3', { id: 'p3', albumId: 'a2', url: 'blob:legacy', sourceUrl: 'blob:legacy', sizeBytes: 300 }],
+    ['p4', { id: 'p4', albumId: 'a2', url: '/user/images/x.png', sourceUrl: '/user/images/x.png', sizeBytes: 400 }],
+  ]);
+  const albums = new Map([
+    ['a1', { id: 'a1', name: 'a1' }],
+    ['a2', { id: 'a2', name: 'a2' }],
+    ['a3', { id: 'a3', name: 'a3', totalBytes: 9 }],
+  ]);
+  const photoBlobs = new Map([...photos.keys()].map((id) => [id, { id, blob: { size: 1 } }]));
+  const stores = new Map([['photos', photos], ['albums', albums], ['photo_blobs', photoBlobs], ['photo_thumbs', new Map()]]);
+  const fakeDb = () => ({
+    objectStoreNames: { contains: (n) => stores.has(n) },
+    transaction(names, mode) {
+      let pending = 0;
+      let closed = false;
+      const tx = { oncomplete: null, onerror: null, onabort: null };
+      tx._end = () => {
+        pending -= 1;
+        setTimeout(() => {
+          if (pending === 0 && !closed) { closed = true; tx.oncomplete?.(); }
+        }, 0);
+      };
+      tx.objectStore = (name) => {
+        const map = stores.get(name);
+        return {
+          get(key) {
+            pending += 1;
+            const req = { result: undefined, onsuccess: null, onerror: null };
+            queueMicrotask(() => { req.result = map.get(key); req.onsuccess?.({ target: req }); tx._end(); });
+            return req;
+          },
+          put(value, key) {
+            pending += 1;
+            const k = key ?? value?.id;
+            map.set(k, value);
+            const req = { result: value, onsuccess: null, onerror: null };
+            queueMicrotask(() => { req.onsuccess?.({ target: req }); tx._end(); });
+            return req;
+          },
+          openKeyCursor() {
+            const keys = Array.from(map.keys());
+            let i = 0;
+            pending += 1;
+            const req = { result: null, onsuccess: null, onerror: null };
+            const step = () => {
+              if (i >= keys.length) { req.result = null; req.onsuccess?.({ target: req }); tx._end(); return; }
+              const key = keys[i++];
+              req.result = { primaryKey: key, key, continue: () => queueMicrotask(step) };
+              req.onsuccess?.({ target: req });
+            };
+            queueMicrotask(step);
+            return req;
+          },
+          openCursor() {
+            const keys = Array.from(map.keys());
+            let i = 0;
+            pending += 1;
+            const req = { result: null, onsuccess: null, onerror: null };
+            const step = () => {
+              if (i >= keys.length) { req.result = null; req.onsuccess?.({ target: req }); tx._end(); return; }
+              const key = keys[i++];
+              req.result = {
+                primaryKey: key, key, value: map.get(key),
+                update: (v) => { map.set(key, v); return { result: v, onsuccess: null, onerror: null }; },
+                continue: () => queueMicrotask(step),
+              };
+              req.onsuccess?.({ target: req });
+            };
+            queueMicrotask(step);
+            return req;
+          },
+        };
+      };
+      return tx;
+    },
+  });
+  const ls = new Map();
+  const sandbox = {
+    console, setTimeout, clearTimeout, disposed: false, window: {},
+    storageWarning() {},
+    getTopWin() {
+      return { localStorage: { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, String(v)) } };
+    },
+  };
+  vm.runInNewContext(albumSvcForTest + '\nglobalThis.__AS__ = { albumEnsureLegacyPhotoMetaCleanup, albumSanitizePersistedImageUrl };', sandbox, { filename: 'albumService-2.4.4.test.js' });
+  sandbox.openAlbumDB = async () => fakeDb();
+  const AS = sandbox.__AS__;
+  assert.equal(AS.albumSanitizePersistedImageUrl(dataUrl), '', 'data URL 不得进入持久化元数据');
+  assert.equal(AS.albumSanitizePersistedImageUrl('blob:abc'), '', 'blob URL 不得进入持久化元数据');
+  assert.equal(AS.albumSanitizePersistedImageUrl('https://example.invalid/a.png'), 'https://example.invalid/a.png', '外链应保留');
+  assert.equal(await AS.albumEnsureLegacyPhotoMetaCleanup(), true, '旧元数据清理应成功');
+  assert.equal(photos.get('p1').url, '', 'data URL url 应被清空');
+  assert.equal(photos.get('p1').sourceUrl, '', 'data URL sourceUrl 应被清空');
+  assert.equal(photos.get('p2').url, 'https://example.invalid/y.png', '外链 url 应保留');
+  assert.equal(photos.get('p3').url, '', 'blob url 应被清空');
+  assert.equal(photos.get('p4').url, '/user/images/x.png', '相对路径应保留');
+  assert.equal(albums.get('a1').totalBytes, 300, 'a1 容量应由照片重算');
+  assert.equal(albums.get('a2').totalBytes, 700, 'a2 容量应由照片重算');
+  assert.equal(albums.get('a3').totalBytes, 0, '空相册容量应为 0');
+  assert.equal(ls.get('st_moka_album_meta_cleanup_v2'), '2', '完成后应写干净化标记');
+  assert.equal(await AS.albumEnsureLegacyPhotoMetaCleanup(), true, '已完成时再次调用应直接返回');
+  assert.equal(photoBlobs.size, 4, '原图 blob 不得被清理删除');
+  assert.equal(photoBlobs.get('p1').blob.size, 1, '原图 blob 内容应保留');
+}
+
+console.log('PASS 2.4.4 regression: 2.4.0 fixes + 2.4.1 features + native extension entry + album perf');

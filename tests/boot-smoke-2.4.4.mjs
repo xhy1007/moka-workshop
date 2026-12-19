@@ -1,4 +1,4 @@
-// 2.4.2 构建产物启动冒烟测试（DOM/酒馆上下文模拟）
+// 2.4.4 构建产物启动冒烟测试（DOM/酒馆上下文模拟）
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const _verM = fs.readFileSync(path.join(ROOT, 'src/constants.js'), 'utf8').match(/EXT_VERSION\s*=\s*'([^']+)'/);
-const _curVer = _verM ? _verM[1] : '2.4.2';
+const _curVer = _verM ? _verM[1] : '2.4.4';
 const jsonPath = path.join(ROOT, 'dist', `幕后工坊${_curVer}.json`);
 const jsPath = path.join(ROOT, 'dist', `backstage-workshop-${_curVer}.js`);
 assert.equal(fs.existsSync(jsonPath), true, 'dist JSON 必须存在');
@@ -400,7 +400,7 @@ const probe = `
 const lastIdx = rawCode.lastIndexOf('})();');
 assert.ok(lastIdx > 0, 'IIFE 结尾存在');
 const code = rawCode.slice(0, lastIdx) + probe + rawCode.slice(lastIdx);
-vm.runInNewContext(code, sandbox, { filename: 'moka-workshop-2.4.2.js' });
+vm.runInNewContext(code, sandbox, { filename: 'moka-workshop-2.4.4.js' });
 
 const probeApi = sandbox.__MKW_PROBE__;
 assert.ok(probeApi, '探针挂载成功');
@@ -420,4 +420,4 @@ for (const tabId of ['preset', 'chat', 'diag', 'taopi', 'album', 'settings']) {
   assert.ok(btn, `Tab ${tabId} 按钮存在`);
   btn.click();
 }
-console.log('PASS 2.4.2 bundle boot smoke');
+console.log('PASS 2.4.4 bundle boot smoke');

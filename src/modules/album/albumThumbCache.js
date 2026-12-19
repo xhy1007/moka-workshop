@@ -70,7 +70,7 @@ function hydrateVisibleAlbumThumbs(container, photoIds) {
   if (!container || !Array.isArray(photoIds) || photoIds.length === 0) return;
   if (typeof albumGetThumbBlobsBatch !== 'function') return;
   const mySeq = ++_albLazyThumbSeq;
-  albumGetThumbBlobsBatch(photoIds).then((blobMap) => {
+  albumGetThumbBlobsBatch(photoIds).then(async (blobMap) => {
     if (mySeq !== _albLazyThumbSeq) return;
     const imgMap = new Map();
     const lazyImgs = container.querySelectorAll('img[data-lazy-thumb-id]');
@@ -79,6 +79,7 @@ function hydrateVisibleAlbumThumbs(container, photoIds) {
       const key = node.getAttribute('data-lazy-thumb-id');
       if (key && !imgMap.has(key)) imgMap.set(key, node);
     }
+    const missingLocalIds = [];
     for (const pid of photoIds) {
       const img = imgMap.get(String(pid));
       if (!img || img.getAttribute('src')) continue;
@@ -87,9 +88,26 @@ function hydrateVisibleAlbumThumbs(container, photoIds) {
         const url = albSetCachedThumbUrl(pid, blob);
         if (url) img.src = url;
       } else {
-        const fb = img.getAttribute('data-fallback-src');
-        if (fb) img.src = fb;
+        // data:/blob: 只可能是旧聊天图的整图 URL，绝不回退到它；
+        // 只对可持久化的外链用原图兜底，本地图缺失时按需重建小缩略图。
+        const fb = img.getAttribute('data-fallback-src') || '';
+        if (fb && !/^(?:data:|blob:)/i.test(fb)) {
+          img.src = fb;
+        } else if (typeof albumEnsurePhotoThumb === 'function') {
+          missingLocalIds.push(pid);
+        }
       }
+    }
+    for (const pid of missingLocalIds) {
+      if (mySeq !== _albLazyThumbSeq || !container.isConnected) return;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (mySeq !== _albLazyThumbSeq || !container.isConnected) return;
+      const blob = await albumEnsurePhotoThumb(pid).catch(() => null);
+      if (mySeq !== _albLazyThumbSeq || !container.isConnected) return;
+      const img = imgMap.get(String(pid));
+      if (!blob || !img || img.getAttribute('src')) continue;
+      const url = albSetCachedThumbUrl(pid, blob);
+      if (url) img.src = url;
     }
   }).catch((err) => storageWarning('hydrateVisibleAlbumThumbs', err));
 }

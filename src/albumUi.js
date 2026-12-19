@@ -12,6 +12,14 @@
 const ALBUM_PAGE_SIZE = 24;
 const SHELF_PAGE_SIZE = 8;
 let albThumbUrls = [];
+
+function albumSafeFallbackUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (/^(?:data:|blob:|javascript:|vbscript:|file:|chrome-extension:)/i.test(s)) return '';
+  if (/["'<>\x60]/.test(s)) return '';
+  return s;
+}
 let albFullUrl = '';
 
 const albState = {
@@ -23,6 +31,8 @@ const albState = {
   albumSummaries: new Map(),
   ratings: [],
   allPhotos: [],
+  albumPhotos: [],
+  albumPhotosId: '',
   filteredPhotos: [],
   activeAlbumId: '', // '' = 全部图库（封面列表视图）；非空 = 已打开单本图库（图片网格视图）
   activeRatingId: '',
@@ -76,7 +86,7 @@ function collectAllKnownTags(cfg) {
     const clean = String(ct || '').replace(/^[#\s]+/, '').trim();
     if (clean) tagSet.add(clean);
   }
-  for (const p of albState.allPhotos) {
+  for (const p of getAllKnownPhotos()) {
     for (const rawT of (p.tags || [])) {
       const clean = String(rawT || '').replace(/^[#\s]+/, '').trim();
       if (clean) tagSet.add(clean);
@@ -90,7 +100,7 @@ function collectAllKnownChars(extraChar = '') {
   for (const c of albState.charSuggestions) {
     if (c) set.add(c);
   }
-  for (const p of albState.allPhotos) {
+  for (const p of getAllKnownPhotos()) {
     if (p.characterName) set.add(p.characterName);
   }
   if (extraChar) set.add(extraChar);
@@ -348,7 +358,7 @@ function openTouchPicker(modal, title, bodyHtml, footHtml) {
 }
 
 function confirmDeleteAlbum(modal, cfg, albumObj, showToast, copyFn) {
-  const cnt = albState.allPhotos.filter((p) => p.albumId === albumObj.id).length;
+  const cnt = getAlbumPhotoCount(albumObj.id);
   const pk = openTouchPicker(
     modal,
     '⚠️ 确认删除图库',
@@ -379,7 +389,7 @@ function openAddTagDialog(modal, cfg, showToast, copyFn) {
       const c = cleanTag(ct);
       if (c) map.set(c, 0);
     }
-    for (const p of (albState.allPhotos || [])) {
+    for (const p of getAllKnownPhotos()) {
       for (const rawT of (p.tags || [])) {
         const c = cleanTag(rawT);
         if (c) map.set(c, (map.get(c) || 0) + 1);
@@ -437,7 +447,7 @@ function openAddTagDialog(modal, cfg, showToast, copyFn) {
           }
         }
         albState.activeTags.delete(target);
-        const affectedIds = (albState.allPhotos || [])
+        const affectedIds = getAllKnownPhotos()
           .filter((p) => Array.isArray(p.tags) && p.tags.some((t) => cleanTag(t) === target))
           .map((p) => p.id);
         try {
@@ -445,7 +455,7 @@ function openAddTagDialog(modal, cfg, showToast, copyFn) {
             await albumUpdatePhotos(affectedIds, (p) => {
               p.tags = (p.tags || []).filter((t) => cleanTag(t) !== target);
             });
-            for (const p of (albState.allPhotos || [])) {
+            for (const p of getAllKnownPhotos()) {
               if (Array.isArray(p.tags)) p.tags = p.tags.filter((t) => cleanTag(t) !== target);
             }
           }
@@ -595,9 +605,41 @@ function getRatingMap() {
   return m;
 }
 
+function getAllKnownPhotos() {
+  const seen = new Set();
+  const out = [];
+  const add = (p) => {
+    if (!p || !p.id || seen.has(p.id)) return;
+    seen.add(p.id);
+    out.push(p);
+  };
+  for (const p of (albState.allPhotos || [])) add(p);
+  for (const p of (albState.albumPhotos || [])) add(p);
+  return out;
+}
+
+function getAlbumPhotoCount(albumId) {
+  if (!albumId) return 0;
+  const sum = albState.albumSummaries instanceof Map ? albState.albumSummaries.get(albumId) : null;
+  if (sum && Number.isFinite(Number(sum.count))) return Number(sum.count);
+  return getAllKnownPhotos().filter((p) => p.albumId === albumId).length;
+}
+
+function getAlbumPhotoById(photoId) {
+  if (!photoId) return null;
+  if (albState.albumPhotosId === albState.activeAlbumId) {
+    const cur = (albState.albumPhotos || []).find((p) => p.id === photoId);
+    if (cur) return cur;
+  }
+  return (albState.allPhotos || []).find((p) => p.id === photoId)
+    || (albState.filteredPhotos || []).find((p) => p.id === photoId)
+    || null;
+}
+
 function getCurrentAlbumPhotos() {
   if (!albState.activeAlbumId) return [];
-  return albState.allPhotos.filter((p) => p.albumId === albState.activeAlbumId);
+  if (albState.albumPhotosId === albState.activeAlbumId) return albState.albumPhotos || [];
+  return (albState.allPhotos || []).filter((p) => p.albumId === albState.activeAlbumId);
 }
 
 function applyAlbumFilters() {
@@ -722,6 +764,8 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
 
   if (cardChanged) {
     albState.activeAlbumId = '';
+    albState.albumPhotos = [];
+    albState.albumPhotosId = '';
     albState.activeRatingId = '';
     albState.activeCharName = '';
     albState.activeTags.clear();
@@ -751,6 +795,28 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
     }
   }
 
+  // 2.4.4：只清理 st-chatu8 聊天图写入的整图 data URL（原图/缩略图不动）；
+  // 这里等一次旧数据整理完成，避免打开 384 张旧相册时一次读入 GB 级元数据。
+  if (typeof albumEnsureLegacyPhotoMetaCleanup === 'function'
+    && typeof albumLegacyMetaCleanupNeeded === 'function'
+    && albumLegacyMetaCleanupNeeded()) {
+    let hintHost = null;
+    if (albState.activeAlbumId) {
+      hintHost = modal.querySelector('#tr_alb_grid');
+    } else {
+      const shelfGridForHint = modal.querySelector('#tr_alb_shelf_grid');
+      if (shelfGridForHint && !shelfGridForHint.querySelector('.tr-alb-cover-card')) hintHost = shelfGridForHint;
+    }
+    if (hintHost) {
+      hintHost.innerHTML = '<div class="tr-muted tr-alb-cleanup-hint" style="grid-column:1/-1;text-align:center;padding:28px 10px;">⏳ 正在整理旧图库数据（仅首次，请稍候）...</div>';
+    }
+    const cleanupHint = hintHost ? hintHost.querySelector('.tr-alb-cleanup-hint') : null;
+    await albumEnsureLegacyPhotoMetaCleanup((p) => {
+      if (cleanupHint) cleanupHint.textContent = `⏳ 正在整理旧图库数据（仅首次） ${p.processed || 0}/${p.total || 0}...`;
+    });
+    if (myTabSeq !== _albRenderTabSeq || albState.cardKey !== cardKey) return;
+  }
+
   // 性能优化：图库书架只读 albums 与按相册 count 的轻量摘要，首屏不再等待整表照片元数据扫描。
   // 照片元数据在后台分片读取并迁移旧缩略图，完成后自动补全书架封面/容量提示。
   const errorPanel = modal.querySelector('#tr_alb_storage_error');
@@ -776,9 +842,20 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
   const openingInside = Boolean(albState.activeAlbumId && albums.some((a) => a.id === albState.activeAlbumId));
   let allPhotos = [];
   let summaries = new Map();
+  let albumPhotosForActive = [];
   if (openingInside) {
+    const activeId = albState.activeAlbumId;
     try {
-      allPhotos = await albumListAllPhotos();
+      // 关键优化：只查当前相册的轻量元数据，不再为了打开一本相册扫描整个照片库。
+      const [sums, photos] = await Promise.all([
+        albumGetAlbumSummaries().catch(() => new Map()),
+        _albumMemCache.photosLoaded
+          ? Promise.resolve((_albumMemCache.photos || []).filter((p) => p && p.albumId === activeId))
+          : albumListPhotosByAlbum(activeId),
+      ]);
+      summaries = sums || new Map();
+      albumPhotosForActive = Array.isArray(photos) ? photos : [];
+      if (_albumMemCache.photosLoaded) allPhotos = (_albumMemCache.photos || []).slice();
     } catch (err) {
       storageWarning('读取图库照片', err);
       showToast('图库照片读取失败，请稍后重试', true);
@@ -801,34 +878,15 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
   albState.albums = albums;
   albState.albumSummaries = summaries;
   albState.allPhotos = allPhotos;
+  albState.albumPhotos = albumPhotosForActive;
+  albState.albumPhotosId = openingInside ? albState.activeAlbumId : '';
   if (albState.activeAlbumId && !albState.albums.some((a) => a.id === albState.activeAlbumId)) {
     albState.activeAlbumId = '';
+    albState.albumPhotos = [];
+    albState.albumPhotosId = '';
   }
 
   renderAlbumUI(modal, liveCfg, showToast, copyFn);
-  if (!albState.activeAlbumId && !_albumMemCache.photosLoaded) {
-    primeAlbumPhotosForShelf(modal, liveCfg, showToast, copyFn, cardKey);
-  }
-}
-
-let _albPrimePromise = null;
-function primeAlbumPhotosForShelf(modal, cfg, showToast, copyFn, cardKey) {
-  if (_albPrimePromise) return _albPrimePromise;
-  _albPrimePromise = (async () => {
-    try {
-      const allPhotos = await albumListAllPhotos();
-      if (albState.cardKey !== cardKey) return;
-      albState.allPhotos = allPhotos;
-      if (albState.activeAlbumId) return;
-      const stillOpen = modal && modal.isConnected !== false;
-      if (stillOpen) renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
-    } catch (err) {
-      storageWarning('后台加载图库照片', err);
-    } finally {
-      _albPrimePromise = null;
-    }
-  })();
-  return _albPrimePromise;
 }
 
 /**
@@ -957,7 +1015,7 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
         needLazyCover = true;
       }
       mediaHtml = `
-        <img class="tr-alb-thumb ${shouldBlur ? 'blurred' : ''}" ${needLazyCover ? `data-lazy-cover-id="${albEsc(coverPhoto.id)}"` : ''} ${needLazyCover && coverPhoto.url ? `data-fallback-src="${albEsc(coverPhoto.url)}"` : ''} src="${albEsc(src)}" loading="lazy" decoding="async" alt="${albEsc(alb.name)}" />
+        <img class="tr-alb-thumb ${shouldBlur ? 'blurred' : ''}" ${needLazyCover ? `data-lazy-cover-id="${albEsc(coverPhoto.id)}"` : ''} ${needLazyCover && !isLocalBacked && albumSafeFallbackUrl(coverPhoto.url) ? `data-fallback-src="${albEsc(albumSafeFallbackUrl(coverPhoto.url))}"` : ''} src="${albEsc(src)}" loading="lazy" decoding="async" alt="${albEsc(alb.name)}" />
         ${shouldBlur ? '<div class="tr-alb-nsfw-veil">🔞</div>' : ''}
         ${(isCur || isNsfw) ? `<div class="tr-alb-tile-top">${leftBadge}${rightBadge}</div>` : ''}`;
     }
@@ -1262,7 +1320,7 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
     const isCover = curAlbum.coverPhotoId === p.id;
     return `
       <div class="tr-alb-tile ${isSel ? 'selected' : ''}" data-photo-id="${albEsc(p.id)}" data-abs-idx="${absIdx}">
-        <img class="tr-alb-thumb ${shouldBlur ? 'blurred' : ''}" ${needLazyThumb ? `data-lazy-thumb-id="${albEsc(p.id)}"` : ''} ${needLazyThumb && p.url ? `data-fallback-src="${albEsc(p.url)}"` : ''} src="${albEsc(src)}" loading="lazy" decoding="async" alt="${albEsc(p.fileName)}" />
+        <img class="tr-alb-thumb ${shouldBlur ? 'blurred' : ''}" ${needLazyThumb ? `data-lazy-thumb-id="${albEsc(p.id)}"` : ''} ${needLazyThumb && !isLocalBacked && albumSafeFallbackUrl(p.url) ? `data-fallback-src="${albEsc(albumSafeFallbackUrl(p.url))}"` : ''} src="${albEsc(src)}" loading="lazy" decoding="async" alt="${albEsc(p.fileName)}" />
         ${shouldBlur ? '<div class="tr-alb-nsfw-veil">🔞</div>' : ''}
         ${(rate.isNsfw || p.favorite) ? `<div class="tr-alb-tile-top">
           <span></span>
@@ -1364,7 +1422,7 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
 }
 
 function openPhotoActionSheet(modal, photoId) {
-  const photo = albState.allPhotos.find((p) => p.id === photoId);
+  const photo = getAlbumPhotoById(photoId);
   if (!photo) return;
   albState.sheetPhotoId = photoId;
   const isNsfw = photo.ratingId === 'nsfw';
@@ -1491,7 +1549,7 @@ async function renderLightboxFrame(modal) {
 function openTouchAlbumSelector(modal, title, currentAlbumId, onSelect) {
   if (albState.albums.length === 0) return;
   const itemsHtml = albState.albums.map((a) => {
-    const cnt = albState.allPhotos.filter((p) => p.albumId === a.id).length;
+    const cnt = getAlbumPhotoCount(a.id);
     const isCur = a.id === currentAlbumId;
     return `<button type="button" class="tr-alb-pick-btn ${isCur ? 'active' : ''}" data-pk-alb="${albEsc(a.id)}"><span>📁 ${albEsc(a.name)}${isCur ? '（当前）' : ''}</span><span class="tr-muted">${cnt} 张</span></button>`;
   }).join('');
@@ -1652,6 +1710,8 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
   // 退出单本图库 → 返回全部图库封面视图
   modal.querySelector('#tr_alb_back_btn').addEventListener('click', () => {
     albState.activeAlbumId = '';
+    albState.albumPhotos = [];
+    albState.albumPhotosId = '';
     albState.multiSelect = false;
     albState.selectedIds.clear();
     albState.activeRatingId = '';
@@ -1660,7 +1720,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     albState.onlyFav = false;
     albState.searchQuery = '';
     albState.page = 1;
-    renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
+    renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
   });
 
   // 图库内页头删除当前图库
@@ -1969,9 +2029,14 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
         onProgress: (m) => { if (st) st.textContent = m; },
       });
       closeCollect();
+      // 收集完成后的关键优化：只刷新摘要与目标相册，不再全量扫描整个图库照片表。
       albState.albums = await albumListAll();
-      albState.allPhotos = await albumListAllPhotos();
+      albState.albumSummaries = await albumGetAlbumSummaries().catch(() => new Map());
+      const collectedAlbumPhotos = await albumListPhotosByAlbum(res.albumId).catch(() => []);
       albState.activeAlbumId = res.albumId;
+      albState.allPhotos = [];
+      albState.albumPhotos = collectedAlbumPhotos;
+      albState.albumPhotosId = res.albumId;
       albState.page = 1;
       renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
       const dupTxt = res.skippedDupCount > 0 ? `，跳过重复 ${res.skippedDupCount} 张` : '';
@@ -2022,7 +2087,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     const ids = Array.from(albState.selectedIds);
     const out = [];
     for (let i = 0; i < ids.length; i++) {
-      const p = albState.allPhotos.find((x) => x.id === ids[i]);
+      const p = getAlbumPhotoById(ids[i]);
       if (!p) continue;
       const blob = await albumGetPhotoFullBlob(p.id).catch(() => null);
       if (!blob) continue;
@@ -2165,14 +2230,14 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
   });
 
   modal.querySelector('#tr_alb_act_save').addEventListener('click', singleClick(async () => {
-    const photo = albState.allPhotos.find((p) => p.id === albState.sheetPhotoId);
+    const photo = getAlbumPhotoById(albState.sheetPhotoId);
     closeSheet();
     if (photo) await savePhotoToDevice(photo, showToast);
   }));
 
   modal.querySelector('#tr_alb_act_rate').addEventListener('click', singleClick(async () => {
     const pid = albState.sheetPhotoId;
-    const photo = albState.allPhotos.find((p) => p.id === pid);
+    const photo = getAlbumPhotoById(pid);
     closeSheet();
     if (!photo) return;
     const nextRating = photo.ratingId === 'nsfw' ? 'sfw' : 'nsfw';
@@ -2199,7 +2264,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
 
   modal.querySelector('#tr_alb_act_move').addEventListener('click', () => {
     const pid = albState.sheetPhotoId;
-    const photo = albState.allPhotos.find((p) => p.id === pid);
+    const photo = getAlbumPhotoById(pid);
     closeSheet();
     if (!photo) return;
     openTouchAlbumSelector(modal, '📁 选择目标图库', photo.albumId, async (target) => {
@@ -2226,7 +2291,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
   });
 
   modal.querySelector('#tr_alb_act_tags').addEventListener('click', () => {
-    const photo = albState.allPhotos.find((p) => p.id === albState.sheetPhotoId);
+    const photo = getAlbumPhotoById(albState.sheetPhotoId);
     closeSheet();
     if (!photo) return;
     openTouchTagAndCharEditor(modal, getLiveCfg(cfg), {
@@ -2258,7 +2323,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
   });
 
   modal.querySelector('#tr_alb_act_cover').addEventListener('click', singleClick(async () => {
-    const photo = albState.allPhotos.find((p) => p.id === albState.sheetPhotoId);
+    const photo = getAlbumPhotoById(albState.sheetPhotoId);
     closeSheet();
     if (!photo) return;
     try {
@@ -2271,7 +2336,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
   }));
 
   modal.querySelector('#tr_alb_act_fav').addEventListener('click', singleClick(async () => {
-    const photo = albState.allPhotos.find((p) => p.id === albState.sheetPhotoId);
+    const photo = getAlbumPhotoById(albState.sheetPhotoId);
     closeSheet();
     if (!photo) return;
     try {

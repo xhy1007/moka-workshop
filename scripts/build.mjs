@@ -9,10 +9,12 @@ import { assembleBundle, JS_MODULE_ORDER } from '../src/assembler.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
-const VERSION = '2.4.2';
+const VERSION = '2.4.4';
 const REPO_OWNER = 'xhy1007';
 const REPO_NAME = 'moka-workshop';
 const CHANGELOG = [
+  '2.4.4：修复聊天图库把 st-chatu8 整图 data URL 重复写进照片元数据，导致打开大相册卡死/崩溃的问题：收集聊天图时不再保存 data:/blob: 原始 src，原图 blob、缩略图、标签与内容指纹全部保留，并用小体积源哈希去重；旧图库首次打开时分小批逐条清理旧元数据并重算每册 totalBytes（可中断，完成标记写入 st_moka_ 本地键）；修复书架本地占用恒为 0.0 MB；缩略图缺失时不再回退原图 data URL，改为按需生成小缩略图；按相册缓存已清理的元数据，退出重进不重复读取。',
+  '2.4.3：优化图库批量入库与打开相册性能：收集/入库不再扫描全库照片，改为按目标相册查询；收集完成后只刷新摘要与当前相册；打开相册改为按 albumId 读取，不再等待整库照片元数据；释放整库缓存并取消后台全量照片预热，降低移动端内存峰值与入库后卡死风险。',
   '2.4.2：修复本体扩展入口 index.js 被写成占位注释导致安装/更新后无入口的问题（恢复为导入 dist/moka-workshop.js）；发布仓库补回 .github 工作流与 .gitignore，保持酒馆助手 JSON 全局脚本兼容。',
   '2.4.1：策划工具调用进度补齐轮次显示并在回复后保留可查看的工具调用明细；质检双轨诊断改为硬错误/待确认建议/复核通过三级，增加证据门槛、已确认清单与更保守的自动应用；纯脚本分流接入当前角色卡上下文与近期对话，三部门统一判定；后台小黑板保持玩家不可见，交接简报与工作记录在工作完成后自动消费，不再重复注入；修复选角撞脸校验拦截、参考预设过滤、交接芯片重复部字、预设接口回退与统筹移动端工具栏挤压。',
   '2.4.0：修复质检变量修复 stat_data 补丁双层嵌套（stat_data.* / {stat_data:{...}} 解包后写入并统一写回）；修复双轨联合撤回时 rollbackVariableFix 用整段旧正文覆盖已撤回正文（改为按精确正文增量撤销变量写回副作用）；清理策划页永久隐藏的 #tr_act_diagnose 与死代码；收紧工具轮后的工作承接路由（弱应答不再强制进入工作流）；质检会话读取失败不再缓存空结果；脚本头部注释版本随构建自动同步。',

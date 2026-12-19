@@ -147,9 +147,10 @@ const MKW_WorkbenchPrewarm = (function () {
     {
       name: '图库相册与照片元数据',
       run: async () => {
+        // 图库书架只预热相册与摘要，不再全量扫描照片元数据；打开相册时再按 albumId 按需读取。
         if (typeof albumListAll === 'function') await albumListAll();
         if (!canRun()) return;
-        if (typeof albumListAllPhotos === 'function') await albumListAllPhotos();
+        if (typeof albumGetAlbumSummaries === 'function') await albumGetAlbumSummaries();
       },
     },
   ];

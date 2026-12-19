@@ -1,5 +1,5 @@
 /**
- * 幕后工坊 2.4.2（完全兼容旧版数据与备份）
+ * 幕后工坊 2.4.4（完全兼容旧版数据与备份）
  * 兼容：TT酒馆（安卓/iOS/桌面）与 SillyTavern 1.19+
  */
 (() => {
@@ -69,7 +69,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.4.2';
+const EXT_VERSION = '2.4.4';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -22887,6 +22887,9 @@ const DEFAULT_ALBUM_RATINGS = [
 
 const IMG_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif|jfif)$/i;
 const ALBUM_COVER_THUMB_PREFIX = 'cover:';
+const ALBUM_META_CLEANUP_KEY = 'st_moka_album_meta_cleanup_v2';
+const ALBUM_META_CLEANUP_VERSION = '2';
+const ALBUM_PERSISTABLE_URL_MAX = 4096;
 
 const NON_CHAR_ENTRY_RE = /(系统|规则|设定|变量|状态|世界观|背景|目录|说明|元信息|模板|提示|序幕|事件|地点|势力|组织|物品|技能|日志|面板|样式|正则|脚本|指令|前言|摘要|总结|回忆|大纲|剧情|开场|格式|写作|文风|视角|禁忌|注意|世界书|索引|总览|概览|介绍|更新|版权|作者|声明|初始化|触发|指南|教程|备注|附注|杂项|通用|全局|主线|支线|地图|时间线|年表|阵营|种族|职业|装备|道具|货币|商店|任务|成就|好感|属性|数值|HUD|CSS|HTML|JS|JSON|UI|GUI|ACU|MVU|Prompt|System|Rule|Setting|World|Lore|Status|Var|Macro)/i;
 
@@ -22908,14 +22911,21 @@ const _albumMemCache = {
   albums: [],
   photosLoaded: false,
   photos: [],
+  photosByAlbum: new Map(),
   charSugCardKey: '',
   charSugList: [],
   charSugTs: 0,
 };
+let _albumMetaCleanupPromise = null;
+let _albumMetaCleanupDone = false;
 
 function invalidateAlbumCache() {
   _albumMemCache.albumsLoaded = false;
   _albumMemCache.photosLoaded = false;
+  // 写入后释放旧的整库/按册元数据缓存，避免大图库在批量入库后继续占用大量内存。
+  _albumMemCache.albums = [];
+  _albumMemCache.photos = [];
+  _albumMemCache.photosByAlbum.clear();
   if (typeof _albumListSeq === 'number') _albumListSeq += 1;
   if (typeof _albumPhotosSeq === 'number') _albumPhotosSeq += 1;
 }
@@ -23101,12 +23111,7 @@ async function albumListAllPhotos(force = false) {
           if (p && p.id) {
             const hasLegacyBlob = Boolean(p.thumbBlob);
             if (hasLegacyBlob) legacyThumbIds.push(p.id);
-            list.push({
-              ...p,
-              ratingId: p.ratingId === 'nsfw' ? 'nsfw' : 'sfw',
-              thumbBlob: null,
-              hasSplitThumb: Boolean(p.hasSplitThumb || hasLegacyBlob),
-            });
+            list.push(albumSanitizePhotoMeta(p));
           }
           lastKey = cur.key;
           processed += 1;
@@ -23182,13 +23187,7 @@ async function albumGetAlbumSummaries(force = false) {
     let coverPhoto = null;
     const rawCover = covers[idx];
     if (rawCover && rawCover.id) {
-      const legacyBlob = Boolean(rawCover.thumbBlob);
-      coverPhoto = {
-        ...rawCover,
-        ratingId: rawCover.ratingId === 'nsfw' ? 'nsfw' : 'sfw',
-        thumbBlob: null,
-        hasSplitThumb: Boolean(rawCover.hasSplitThumb || legacyBlob),
-      };
+      coverPhoto = albumSanitizePhotoMeta(rawCover);
     }
     if (!coverPhoto && cached.length > 0) {
       coverPhoto = cached[0];
@@ -23196,11 +23195,14 @@ async function albumGetAlbumSummaries(force = false) {
         if ((cached[i].createdAt || 0) > (coverPhoto.createdAt || 0)) coverPhoto = cached[i];
       }
     }
-    let totalBytes = Number(alb.totalBytes) || 0;
+    const persistedTotal = Number(alb.totalBytes);
+    let totalBytes = Number.isFinite(persistedTotal) ? persistedTotal : 0;
     let latestTime = Number(alb.updatedAt || alb.createdAt || 0);
-    if (cached.length > 0) {
-      totalBytes = cached.reduce((acc, p) => acc + (Number(p.sizeBytes) || 0), 0);
-      for (const p of cached) {
+    const byAlbumCache = !Number.isFinite(persistedTotal) ? _albumMemCache.photosByAlbum.get(alb.id) : null;
+    const known = cached.length > 0 ? cached : (Array.isArray(byAlbumCache) && byAlbumCache.length > 0 ? byAlbumCache : null);
+    if (known) {
+      if (!Number.isFinite(persistedTotal)) totalBytes = known.reduce((acc, p) => acc + (Number(p.sizeBytes) || 0), 0);
+      for (const p of known) {
         const t = Number(p.updatedAt || p.createdAt || 0);
         if (t > latestTime) latestTime = t;
       }
@@ -23258,26 +23260,203 @@ function scheduleLegacyThumbMigration(photoIds = []) {
   })();
 }
 
+function albumSanitizePersistedImageUrl(rawUrl) {
+  const raw = String(rawUrl || '');
+  if (!raw || raw.length > ALBUM_PERSISTABLE_URL_MAX + 128) return '';
+  const s = raw.trim();
+  if (!s || s.length > ALBUM_PERSISTABLE_URL_MAX) return '';
+  if (/^(?:data|blob):/i.test(s)) return '';
+  if (/^(?:javascript|vbscript|file|chrome-extension):/i.test(s)) return '';
+  if (/["'<>\x60]/.test(s)) return '';
+  if (/^\/\//.test(s)) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return '';
+  return s;
+}
+
+/** 聊天图源的稳定小指纹：用于替换 data/blob 原始 src 做快速去重。 */
+function albumHashSourceKey(raw) {
+  const s = String(raw || '');
+  if (!s) return '';
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ c, 0x85ebca6b);
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+}
+
+function albumSanitizePhotoMeta(p) {
+  const legacyBlob = Boolean(p.thumbBlob);
+  return {
+    ...p,
+    ratingId: p.ratingId === 'nsfw' ? 'nsfw' : 'sfw',
+    url: albumSanitizePersistedImageUrl(p.url),
+    sourceUrl: albumSanitizePersistedImageUrl(p.sourceUrl),
+    thumbBlob: null,
+    hasSplitThumb: Boolean(p.hasSplitThumb || legacyBlob),
+  };
+}
+
+function albumLegacyMetaCleanupNeeded() {
+  if (_albumMetaCleanupDone) return false;
+  if (_albumMetaCleanupPromise) return true;
+  try {
+    const ls = getTopWin()?.localStorage;
+    if (ls && ls.getItem(ALBUM_META_CLEANUP_KEY) === ALBUM_META_CLEANUP_VERSION) {
+      _albumMetaCleanupDone = true;
+      return false;
+    }
+  } catch {}
+  return true;
+}
+
+function albumLegacyMetaCleanupYield() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * 2.4.3 以前的聊天图库把 st-chatu8 的整图 data URL 原样写进了 url/sourceUrl。
+ * 这里按“少量记录一个事务 + 让出主线程”的顺序清理旧记录，避免一次读出 GB 级字符串。
+ * 原图在 photo_blobs、缩略图在 photo_thumbs，清理 url/sourceUrl 不会丢图。
+ */
+async function albumEnsureLegacyPhotoMetaCleanup(onProgress = null) {
+  if (!albumLegacyMetaCleanupNeeded()) return true;
+  if (_albumMetaCleanupPromise) return _albumMetaCleanupPromise;
+  const run = (async () => {
+    const db = await openAlbumDB();
+    const ids = [];
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('photos', 'readonly');
+      const req = tx.objectStore('photos').openKeyCursor();
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) { resolve(); return; }
+        if (cur.primaryKey !== undefined && cur.primaryKey !== null) ids.push(cur.primaryKey);
+        cur.continue();
+      };
+      req.onerror = () => reject(req.error || new Error('读取图库照片索引失败'));
+    });
+    const total = ids.length;
+    const CHUNK = 4;
+    let processed = 0;
+    let changed = 0;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      if (disposed) return false;
+      const batch = ids.slice(i, i + CHUNK);
+      const tx = db.transaction('photos', 'readwrite');
+      const store = tx.objectStore('photos');
+      for (const id of batch) {
+        const rec = await idbReq(store.get(id)).catch(() => null);
+        if (!rec) continue;
+        const nextUrl = albumSanitizePersistedImageUrl(rec.url);
+        const nextSource = albumSanitizePersistedImageUrl(rec.sourceUrl);
+        if (nextUrl !== rec.url || nextSource !== rec.sourceUrl) {
+          rec.url = nextUrl;
+          rec.sourceUrl = nextSource;
+          store.put(rec);
+          changed += 1;
+        }
+      }
+      await waitAlbumTx(tx, false);
+      processed += batch.length;
+      if (typeof onProgress === 'function') {
+        try { onProgress({ processed, total, changed }); } catch {}
+      }
+      await albumLegacyMetaCleanupYield();
+    }
+    if (disposed) return false;
+
+    // 记录清理后重新汇总每册容量，同时兼容清理期间发生的新增/删除。
+    const sums = new Map();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('photos', 'readonly');
+      const req = tx.objectStore('photos').openCursor();
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) { resolve(); return; }
+        const p = cur.value;
+        if (p && p.albumId) {
+          const bytes = Number(p.sizeBytes) || 0;
+          sums.set(p.albumId, (sums.get(p.albumId) || 0) + bytes);
+        }
+        cur.continue();
+      };
+      req.onerror = () => reject(req.error || new Error('统计图库容量失败'));
+    });
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('albums', 'readwrite');
+      const store = tx.objectStore('albums');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('写入图库容量失败'));
+      tx.onabort = () => reject(tx.error || new Error('写入图库容量失败'));
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) return;
+        const alb = cur.value;
+        if (alb && alb.id) {
+          const next = sums.get(alb.id) || 0;
+          if (Number(alb.totalBytes) !== next) {
+            alb.totalBytes = next;
+            cur.update(alb);
+          }
+        }
+        cur.continue();
+      };
+      req.onerror = () => reject(req.error || new Error('读取图库相册失败'));
+    });
+    invalidateAlbumCache();
+    _albumMetaCleanupDone = true;
+    try { getTopWin()?.localStorage?.setItem(ALBUM_META_CLEANUP_KEY, ALBUM_META_CLEANUP_VERSION); } catch {}
+    if (typeof onProgress === 'function') {
+      try { onProgress({ processed: total, total, changed, done: true }); } catch {}
+    }
+    return true;
+  })();
+  _albumMetaCleanupPromise = run.catch((err) => {
+    storageWarning('整理旧图库元数据', err);
+    return false;
+  }).finally(() => {
+    if (_albumMetaCleanupPromise) _albumMetaCleanupPromise = null;
+  });
+  return _albumMetaCleanupPromise;
+}
+
 async function albumListPhotosByAlbum(albumId) {
   if (!albumId) return [];
-  if (_albumMemCache.photosLoaded) {
-    return _albumMemCache.photos.filter((p) => p && p.albumId === albumId);
-  }
+  const cached = _albumMemCache.photosByAlbum.get(albumId);
+  if (cached) return cached.slice();
   const db = await openAlbumDB();
+  const topWin = getTopWin();
+  const IDBKeyRangeRef = topWin?.IDBKeyRange || (typeof IDBKeyRange !== 'undefined' ? IDBKeyRange : null);
   const tx = db.transaction('photos', 'readonly');
   const store = tx.objectStore('photos');
   const hasIdx = Boolean(store.indexNames && typeof store.indexNames.contains === 'function' && store.indexNames.contains('by_albumId') && typeof store.index === 'function');
-  const rows = hasIdx
-    ? ((await idbReq(store.index('by_albumId').getAll(albumId))) || [])
-    : (((await idbReq(store.getAll())) || []).filter((p) => p && p.albumId === albumId));
-  return rows
-    .filter((p) => p && p.id)
-    .map((p) => ({
-      ...p,
-      ratingId: p.ratingId === 'nsfw' ? 'nsfw' : 'sfw',
-      thumbBlob: null,
-      hasSplitThumb: Boolean(p.hasSplitThumb || p.thumbBlob),
-    }));
+  const source = hasIdx ? store.index('by_albumId') : store;
+  const range = hasIdx && IDBKeyRangeRef ? IDBKeyRangeRef.only(albumId) : null;
+  const rows = [];
+  const legacyThumbIds = [];
+  await new Promise((resolve, reject) => {
+    const req = range ? source.openCursor(range) : source.openCursor();
+    req.onsuccess = () => {
+      const cur = req.result;
+      if (!cur) { resolve(); return; }
+      const p = cur.value;
+      if (p && p.id && p.albumId === albumId) {
+        const hasLegacyBlob = Boolean(p.thumbBlob);
+        if (hasLegacyBlob) legacyThumbIds.push(p.id);
+        rows.push(albumSanitizePhotoMeta(p));
+      }
+      cur.continue();
+    };
+    req.onerror = () => reject(req.error || new Error('读取图库照片失败'));
+  });
+  if (legacyThumbIds.length > 0) scheduleLegacyThumbMigration(legacyThumbIds);
+  _albumMemCache.photosByAlbum.set(albumId, rows);
+  return rows.slice();
 }
 
 async function albumListByCard(cardKey) {
@@ -23301,6 +23480,7 @@ async function albumCreate(cardKey, cardName, albumName) {
     cardName: cardName || cardKey,
     name: clean,
     coverPhotoId: '',
+    totalBytes: 0,
     createdAt: Date.now(),
   };
   const db = await openAlbumDB();
@@ -23437,18 +23617,62 @@ async function albumEnsureHdCoverThumb(photoId) {
   }
 }
 
+async function albumEnsurePhotoThumb(photoId) {
+  if (!photoId) return null;
+  try {
+    const db = await openAlbumDB();
+    const hasThumbs = db.objectStoreNames.contains('photo_thumbs');
+    if (hasThumbs) {
+      const rtx = db.transaction('photo_thumbs', 'readonly');
+      const existing = await idbReq(rtx.objectStore('photo_thumbs').get(photoId)).catch(() => null);
+      if (existing?.blob) return existing.blob;
+    }
+    const fullBlob = await albumGetPhotoFullBlob(photoId);
+    if (!fullBlob) return null;
+    const thumbBlob = await albumMakeThumbBlob(fullBlob, 512, 0.85);
+    if (!thumbBlob) return null;
+    if (hasThumbs) {
+      const wtx = db.transaction('photo_thumbs', 'readwrite');
+      wtx.objectStore('photo_thumbs').put({ id: photoId, blob: thumbBlob });
+      await waitAlbumTx(wtx, false);
+    }
+    return thumbBlob;
+  } catch {
+    return null;
+  }
+}
+
 async function albumUpdatePhotos(photoIds, mutatorFn) {
   const idSet = new Set(Array.isArray(photoIds) ? photoIds : [photoIds]);
   if (idSet.size === 0) return;
   const db = await openAlbumDB();
   try {
-    const tx = db.transaction('photos', 'readwrite');
+    const tx = db.transaction(['photos', 'albums'], 'readwrite');
     const store = tx.objectStore('photos');
+    const aStore = tx.objectStore('albums');
+    const deltas = new Map();
     for (const id of idSet) {
       const rec = await idbReq(store.get(id));
-      if (rec) {
-        mutatorFn(rec);
-        store.put(rec);
+      if (!rec) continue;
+      const oldAlbumId = rec.albumId;
+      const oldBytes = Number(rec.sizeBytes) || 0;
+      mutatorFn(rec);
+      store.put(rec);
+      const newAlbumId = rec.albumId;
+      const newBytes = Number(rec.sizeBytes) || 0;
+      if (oldAlbumId !== newAlbumId) {
+        if (oldAlbumId && oldBytes > 0) deltas.set(oldAlbumId, (deltas.get(oldAlbumId) || 0) - oldBytes);
+        if (newAlbumId && newBytes > 0) deltas.set(newAlbumId, (deltas.get(newAlbumId) || 0) + newBytes);
+      } else if (oldAlbumId && newBytes !== oldBytes) {
+        deltas.set(oldAlbumId, (deltas.get(oldAlbumId) || 0) + (newBytes - oldBytes));
+      }
+    }
+    for (const [albumId, delta] of deltas) {
+      if (!delta) continue;
+      const alb = await idbReq(aStore.get(albumId)).catch(() => null);
+      if (alb) {
+        alb.totalBytes = Math.max(0, (Number(alb.totalBytes) || 0) + delta);
+        aStore.put(alb);
       }
     }
     await waitAlbumTx(tx);
@@ -23462,14 +23686,30 @@ async function albumDeletePhotos(photoIds) {
   const db = await openAlbumDB();
   try {
     const hasThumbs = db.objectStoreNames.contains('photo_thumbs');
-    const stores = hasThumbs ? ['photos', 'photo_blobs', 'photo_thumbs'] : ['photos', 'photo_blobs'];
+    const stores = hasThumbs ? ['photos', 'photo_blobs', 'photo_thumbs', 'albums'] : ['photos', 'photo_blobs', 'albums'];
     const tx = db.transaction(stores, 'readwrite');
+    const pStore = tx.objectStore('photos');
+    const aStore = tx.objectStore('albums');
+    const deltas = new Map();
     for (const id of idSet) {
-      tx.objectStore('photos').delete(id);
+      const rec = await idbReq(pStore.get(id)).catch(() => null);
+      if (rec && rec.albumId) {
+        const bytes = Number(rec.sizeBytes) || 0;
+        if (bytes > 0) deltas.set(rec.albumId, (deltas.get(rec.albumId) || 0) - bytes);
+      }
+      pStore.delete(id);
       tx.objectStore('photo_blobs').delete(id);
       if (hasThumbs) {
         tx.objectStore('photo_thumbs').delete(id);
         tx.objectStore('photo_thumbs').delete(`${ALBUM_COVER_THUMB_PREFIX}${id}`);
+      }
+    }
+    for (const [albumId, delta] of deltas) {
+      if (!delta) continue;
+      const alb = await idbReq(aStore.get(albumId)).catch(() => null);
+      if (alb) {
+        alb.totalBytes = Math.max(0, (Number(alb.totalBytes) || 0) + delta);
+        aStore.put(alb);
       }
     }
     await waitAlbumTx(tx);
@@ -23691,7 +23931,7 @@ async function albumAddLocalFiles(files, opts = {}, onProgress = null) {
   if (list.length === 0) return 0;
 
   const existingPhotos = albumId
-    ? (await albumListAllPhotos().catch(() => [])).filter((p) => p.albumId === albumId)
+    ? (await albumListPhotosByAlbum(albumId).catch(() => []))
     : [];
   const existingHashSet = new Set(existingPhotos.map((p) => String(p.contentHash || '')).filter(Boolean));
   const existingBySize = new Map();
@@ -23735,6 +23975,7 @@ async function albumAddLocalFiles(files, opts = {}, onProgress = null) {
 
     const thumbBlob = await albumMakeThumbBlob(file, 512, 0.85);
     const id = `ph_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}_${i}`;
+    const persistedSourceUrl = albumSanitizePersistedImageUrl(opts.sourceUrl || '');
 
     const photoMeta = {
       id,
@@ -23745,8 +23986,9 @@ async function albumAddLocalFiles(files, opts = {}, onProgress = null) {
       tags: [...cleanTags],
       favorite: false,
       sourceType: String(opts.sourceType || 'local'),
-      url: String(opts.sourceUrl || ''),
-      sourceUrl: String(opts.sourceUrl || ''),
+      url: persistedSourceUrl,
+      sourceUrl: persistedSourceUrl,
+      sourceHash: albumHashSourceKey(opts.sourceUrl || ''),
       origName: String(opts.origName || ''),
       contentHash: String(contentHash || ''),
       floorIndex: Number.isFinite(opts.floorIndex) ? opts.floorIndex : null,
@@ -23762,12 +24004,19 @@ async function albumAddLocalFiles(files, opts = {}, onProgress = null) {
     const db = await openAlbumDB();
     try {
       const hasThumbs = db.objectStoreNames.contains('photo_thumbs');
-      const stores = hasThumbs ? ['photos', 'photo_blobs', 'photo_thumbs'] : ['photos', 'photo_blobs'];
+      const stores = hasThumbs ? ['photos', 'photo_blobs', 'photo_thumbs', 'albums'] : ['photos', 'photo_blobs', 'albums'];
       const tx = db.transaction(stores, 'readwrite');
       if (!hasThumbs) photoMeta.thumbBlob = thumbBlob || null;
       tx.objectStore('photos').put(photoMeta);
       tx.objectStore('photo_blobs').put({ id, blob: file });
       if (hasThumbs && thumbBlob) tx.objectStore('photo_thumbs').put({ id, blob: thumbBlob });
+      if (albumId && fileSize > 0) {
+        const albumRec = await idbReq(tx.objectStore('albums').get(albumId)).catch(() => null);
+        if (albumRec) {
+          albumRec.totalBytes = Math.max(0, (Number(albumRec.totalBytes) || 0) + fileSize);
+          tx.objectStore('albums').put(albumRec);
+        }
+      }
       await waitAlbumTx(tx);
       if (contentHash) existingHashSet.add(contentHash);
       added++;
@@ -23793,7 +24042,7 @@ async function albumAddUrls(rawLinesText, opts = {}) {
   if (urls.length === 0) return 0;
 
   const existingPhotos = albumId
-    ? (await albumListAllPhotos(true).catch(() => [])).filter((p) => p.albumId === albumId)
+    ? (await albumListPhotosByAlbum(albumId).catch(() => []))
     : [];
   const existingUrlSet = new Set(
     existingPhotos
@@ -24328,8 +24577,22 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
     targetAlb = await albumCreate(cardKey, rawCardName, rawCardName);
   }
 
-  const existingPhotos = (await albumListAllPhotos()).filter((p) => p.albumId === targetAlb.id);
-  const existingSrcSet = new Set(existingPhotos.map((p) => String(p.sourceUrl || p.url || '')).filter(Boolean));
+  const existingPhotos = await albumListPhotosByAlbum(targetAlb.id).catch(() => []);
+  const existingSrcSet = new Set(
+    existingPhotos
+      .map((p) => albumSanitizePersistedImageUrl(p.sourceUrl || p.url || ''))
+      .filter(Boolean),
+  );
+  const existingSourceHashSet = new Set(
+    existingPhotos
+      .map((p) => String(p.sourceHash || ''))
+      .filter(Boolean),
+  );
+  for (const p of existingPhotos) {
+    if (p.sourceHash) continue;
+    const shortKey = albumSanitizePersistedImageUrl(p.sourceUrl || p.url || '');
+    if (shortKey) existingSourceHashSet.add(albumHashSourceKey(shortKey));
+  }
   const existingSigSet = new Set(
     existingPhotos
       .filter((p) => p.origName)
@@ -24337,6 +24600,7 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
   );
   const existingHashSet = new Set(existingPhotos.map((p) => String(p.contentHash || '')).filter(Boolean));
   const seenSrc = new Set();
+  const seenSourceHashes = new Set();
 
   let totalFound = 0;
   let savedCount = 0;
@@ -24347,11 +24611,15 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
 
   const processCandidate = async (c) => {
     if (!c || !c.src) return;
-    if (existingSrcSet.has(c.src) || seenSrc.has(c.src)) {
+    const sourceKey = albumSanitizePersistedImageUrl(c.src);
+    const sourceHash = albumHashSourceKey(c.src);
+    if ((sourceHash && (existingSourceHashSet.has(sourceHash) || seenSourceHashes.has(sourceHash)))
+      || (sourceKey && (existingSrcSet.has(sourceKey) || seenSrc.has(sourceKey)))) {
       skippedDupCount++;
       return;
     }
-    seenSrc.add(c.src);
+    if (sourceHash) seenSourceHashes.add(sourceHash);
+    if (sourceKey) seenSrc.add(sourceKey);
     const blob = await fetchImageElementToBlob(c.imgEl, c.src);
     if (!blob || !blob.size) return;
     try {
@@ -24386,8 +24654,9 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
       tags: [],
       favorite: false,
       sourceType: 'chat',
-      url: String(c.src || ''),
-      sourceUrl: String(c.src || ''),
+      url: sourceKey,
+      sourceUrl: sourceKey,
+      sourceHash,
       origName: String(origKey || ''),
       contentHash: String(contentHash || ''),
       floorIndex: Number.isFinite(c.floorIndex) ? c.floorIndex : null,
@@ -24401,16 +24670,25 @@ async function albumCollectChatImages({ scope = 'latest', includeHidden = false,
     };
     const db = await openAlbumDB();
     const hasThumbs = db.objectStoreNames.contains('photo_thumbs');
-    const stores = hasThumbs ? ['photos', 'photo_blobs', 'photo_thumbs'] : ['photos', 'photo_blobs'];
+    const stores = hasThumbs ? ['photos', 'photo_blobs', 'photo_thumbs', 'albums'] : ['photos', 'photo_blobs', 'albums'];
     const tx = db.transaction(stores, 'readwrite');
     tx.objectStore('photos').put(photoMeta);
     tx.objectStore('photo_blobs').put({ id, blob });
     if (hasThumbs && thumbBlob) tx.objectStore('photo_thumbs').put({ id, blob: thumbBlob });
+    const blobBytes = Number(blob.size) || 0;
+    if (blobBytes > 0) {
+      const albumRec = await idbReq(tx.objectStore('albums').get(targetAlb.id)).catch(() => null);
+      if (albumRec) {
+        albumRec.totalBytes = Math.max(0, (Number(albumRec.totalBytes) || 0) + blobBytes);
+        tx.objectStore('albums').put(albumRec);
+      }
+    }
     await waitAlbumTx(tx);
     savedCount++;
     if (isNsfw) nsfwCount++;
     else sfwCount++;
-    existingSrcSet.add(c.src);
+    if (sourceKey) existingSrcSet.add(sourceKey);
+    if (sourceHash) existingSourceHashSet.add(sourceHash);
     if (sig) existingSigSet.add(sig);
     if (contentHash) existingHashSet.add(contentHash);
   };
@@ -24565,7 +24843,7 @@ function hydrateVisibleAlbumThumbs(container, photoIds) {
   if (!container || !Array.isArray(photoIds) || photoIds.length === 0) return;
   if (typeof albumGetThumbBlobsBatch !== 'function') return;
   const mySeq = ++_albLazyThumbSeq;
-  albumGetThumbBlobsBatch(photoIds).then((blobMap) => {
+  albumGetThumbBlobsBatch(photoIds).then(async (blobMap) => {
     if (mySeq !== _albLazyThumbSeq) return;
     const imgMap = new Map();
     const lazyImgs = container.querySelectorAll('img[data-lazy-thumb-id]');
@@ -24574,6 +24852,7 @@ function hydrateVisibleAlbumThumbs(container, photoIds) {
       const key = node.getAttribute('data-lazy-thumb-id');
       if (key && !imgMap.has(key)) imgMap.set(key, node);
     }
+    const missingLocalIds = [];
     for (const pid of photoIds) {
       const img = imgMap.get(String(pid));
       if (!img || img.getAttribute('src')) continue;
@@ -24582,9 +24861,26 @@ function hydrateVisibleAlbumThumbs(container, photoIds) {
         const url = albSetCachedThumbUrl(pid, blob);
         if (url) img.src = url;
       } else {
-        const fb = img.getAttribute('data-fallback-src');
-        if (fb) img.src = fb;
+        // data:/blob: 只可能是旧聊天图的整图 URL，绝不回退到它；
+        // 只对可持久化的外链用原图兜底，本地图缺失时按需重建小缩略图。
+        const fb = img.getAttribute('data-fallback-src') || '';
+        if (fb && !/^(?:data:|blob:)/i.test(fb)) {
+          img.src = fb;
+        } else if (typeof albumEnsurePhotoThumb === 'function') {
+          missingLocalIds.push(pid);
+        }
       }
+    }
+    for (const pid of missingLocalIds) {
+      if (mySeq !== _albLazyThumbSeq || !container.isConnected) return;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (mySeq !== _albLazyThumbSeq || !container.isConnected) return;
+      const blob = await albumEnsurePhotoThumb(pid).catch(() => null);
+      if (mySeq !== _albLazyThumbSeq || !container.isConnected) return;
+      const img = imgMap.get(String(pid));
+      if (!blob || !img || img.getAttribute('src')) continue;
+      const url = albSetCachedThumbUrl(pid, blob);
+      if (url) img.src = url;
     }
   }).catch((err) => storageWarning('hydrateVisibleAlbumThumbs', err));
 }
@@ -24741,6 +25037,14 @@ function albRevokeFull() {
 const ALBUM_PAGE_SIZE = 24;
 const SHELF_PAGE_SIZE = 8;
 let albThumbUrls = [];
+
+function albumSafeFallbackUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (/^(?:data:|blob:|javascript:|vbscript:|file:|chrome-extension:)/i.test(s)) return '';
+  if (/["'<>\x60]/.test(s)) return '';
+  return s;
+}
 let albFullUrl = '';
 
 const albState = {
@@ -24752,6 +25056,8 @@ const albState = {
   albumSummaries: new Map(),
   ratings: [],
   allPhotos: [],
+  albumPhotos: [],
+  albumPhotosId: '',
   filteredPhotos: [],
   activeAlbumId: '', // '' = 全部图库（封面列表视图）；非空 = 已打开单本图库（图片网格视图）
   activeRatingId: '',
@@ -24805,7 +25111,7 @@ function collectAllKnownTags(cfg) {
     const clean = String(ct || '').replace(/^[#\s]+/, '').trim();
     if (clean) tagSet.add(clean);
   }
-  for (const p of albState.allPhotos) {
+  for (const p of getAllKnownPhotos()) {
     for (const rawT of (p.tags || [])) {
       const clean = String(rawT || '').replace(/^[#\s]+/, '').trim();
       if (clean) tagSet.add(clean);
@@ -24819,7 +25125,7 @@ function collectAllKnownChars(extraChar = '') {
   for (const c of albState.charSuggestions) {
     if (c) set.add(c);
   }
-  for (const p of albState.allPhotos) {
+  for (const p of getAllKnownPhotos()) {
     if (p.characterName) set.add(p.characterName);
   }
   if (extraChar) set.add(extraChar);
@@ -25077,7 +25383,7 @@ function openTouchPicker(modal, title, bodyHtml, footHtml) {
 }
 
 function confirmDeleteAlbum(modal, cfg, albumObj, showToast, copyFn) {
-  const cnt = albState.allPhotos.filter((p) => p.albumId === albumObj.id).length;
+  const cnt = getAlbumPhotoCount(albumObj.id);
   const pk = openTouchPicker(
     modal,
     '⚠️ 确认删除图库',
@@ -25108,7 +25414,7 @@ function openAddTagDialog(modal, cfg, showToast, copyFn) {
       const c = cleanTag(ct);
       if (c) map.set(c, 0);
     }
-    for (const p of (albState.allPhotos || [])) {
+    for (const p of getAllKnownPhotos()) {
       for (const rawT of (p.tags || [])) {
         const c = cleanTag(rawT);
         if (c) map.set(c, (map.get(c) || 0) + 1);
@@ -25166,7 +25472,7 @@ function openAddTagDialog(modal, cfg, showToast, copyFn) {
           }
         }
         albState.activeTags.delete(target);
-        const affectedIds = (albState.allPhotos || [])
+        const affectedIds = getAllKnownPhotos()
           .filter((p) => Array.isArray(p.tags) && p.tags.some((t) => cleanTag(t) === target))
           .map((p) => p.id);
         try {
@@ -25174,7 +25480,7 @@ function openAddTagDialog(modal, cfg, showToast, copyFn) {
             await albumUpdatePhotos(affectedIds, (p) => {
               p.tags = (p.tags || []).filter((t) => cleanTag(t) !== target);
             });
-            for (const p of (albState.allPhotos || [])) {
+            for (const p of getAllKnownPhotos()) {
               if (Array.isArray(p.tags)) p.tags = p.tags.filter((t) => cleanTag(t) !== target);
             }
           }
@@ -25324,9 +25630,41 @@ function getRatingMap() {
   return m;
 }
 
+function getAllKnownPhotos() {
+  const seen = new Set();
+  const out = [];
+  const add = (p) => {
+    if (!p || !p.id || seen.has(p.id)) return;
+    seen.add(p.id);
+    out.push(p);
+  };
+  for (const p of (albState.allPhotos || [])) add(p);
+  for (const p of (albState.albumPhotos || [])) add(p);
+  return out;
+}
+
+function getAlbumPhotoCount(albumId) {
+  if (!albumId) return 0;
+  const sum = albState.albumSummaries instanceof Map ? albState.albumSummaries.get(albumId) : null;
+  if (sum && Number.isFinite(Number(sum.count))) return Number(sum.count);
+  return getAllKnownPhotos().filter((p) => p.albumId === albumId).length;
+}
+
+function getAlbumPhotoById(photoId) {
+  if (!photoId) return null;
+  if (albState.albumPhotosId === albState.activeAlbumId) {
+    const cur = (albState.albumPhotos || []).find((p) => p.id === photoId);
+    if (cur) return cur;
+  }
+  return (albState.allPhotos || []).find((p) => p.id === photoId)
+    || (albState.filteredPhotos || []).find((p) => p.id === photoId)
+    || null;
+}
+
 function getCurrentAlbumPhotos() {
   if (!albState.activeAlbumId) return [];
-  return albState.allPhotos.filter((p) => p.albumId === albState.activeAlbumId);
+  if (albState.albumPhotosId === albState.activeAlbumId) return albState.albumPhotos || [];
+  return (albState.allPhotos || []).filter((p) => p.albumId === albState.activeAlbumId);
 }
 
 function applyAlbumFilters() {
@@ -25451,6 +25789,8 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
 
   if (cardChanged) {
     albState.activeAlbumId = '';
+    albState.albumPhotos = [];
+    albState.albumPhotosId = '';
     albState.activeRatingId = '';
     albState.activeCharName = '';
     albState.activeTags.clear();
@@ -25480,6 +25820,28 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
     }
   }
 
+  // 2.4.4：只清理 st-chatu8 聊天图写入的整图 data URL（原图/缩略图不动）；
+  // 这里等一次旧数据整理完成，避免打开 384 张旧相册时一次读入 GB 级元数据。
+  if (typeof albumEnsureLegacyPhotoMetaCleanup === 'function'
+    && typeof albumLegacyMetaCleanupNeeded === 'function'
+    && albumLegacyMetaCleanupNeeded()) {
+    let hintHost = null;
+    if (albState.activeAlbumId) {
+      hintHost = modal.querySelector('#tr_alb_grid');
+    } else {
+      const shelfGridForHint = modal.querySelector('#tr_alb_shelf_grid');
+      if (shelfGridForHint && !shelfGridForHint.querySelector('.tr-alb-cover-card')) hintHost = shelfGridForHint;
+    }
+    if (hintHost) {
+      hintHost.innerHTML = '<div class="tr-muted tr-alb-cleanup-hint" style="grid-column:1/-1;text-align:center;padding:28px 10px;">⏳ 正在整理旧图库数据（仅首次，请稍候）...</div>';
+    }
+    const cleanupHint = hintHost ? hintHost.querySelector('.tr-alb-cleanup-hint') : null;
+    await albumEnsureLegacyPhotoMetaCleanup((p) => {
+      if (cleanupHint) cleanupHint.textContent = `⏳ 正在整理旧图库数据（仅首次） ${p.processed || 0}/${p.total || 0}...`;
+    });
+    if (myTabSeq !== _albRenderTabSeq || albState.cardKey !== cardKey) return;
+  }
+
   // 性能优化：图库书架只读 albums 与按相册 count 的轻量摘要，首屏不再等待整表照片元数据扫描。
   // 照片元数据在后台分片读取并迁移旧缩略图，完成后自动补全书架封面/容量提示。
   const errorPanel = modal.querySelector('#tr_alb_storage_error');
@@ -25505,9 +25867,20 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
   const openingInside = Boolean(albState.activeAlbumId && albums.some((a) => a.id === albState.activeAlbumId));
   let allPhotos = [];
   let summaries = new Map();
+  let albumPhotosForActive = [];
   if (openingInside) {
+    const activeId = albState.activeAlbumId;
     try {
-      allPhotos = await albumListAllPhotos();
+      // 关键优化：只查当前相册的轻量元数据，不再为了打开一本相册扫描整个照片库。
+      const [sums, photos] = await Promise.all([
+        albumGetAlbumSummaries().catch(() => new Map()),
+        _albumMemCache.photosLoaded
+          ? Promise.resolve((_albumMemCache.photos || []).filter((p) => p && p.albumId === activeId))
+          : albumListPhotosByAlbum(activeId),
+      ]);
+      summaries = sums || new Map();
+      albumPhotosForActive = Array.isArray(photos) ? photos : [];
+      if (_albumMemCache.photosLoaded) allPhotos = (_albumMemCache.photos || []).slice();
     } catch (err) {
       storageWarning('读取图库照片', err);
       showToast('图库照片读取失败，请稍后重试', true);
@@ -25530,34 +25903,15 @@ async function renderAlbumTab(modal, cfg, showToast, copyFn) {
   albState.albums = albums;
   albState.albumSummaries = summaries;
   albState.allPhotos = allPhotos;
+  albState.albumPhotos = albumPhotosForActive;
+  albState.albumPhotosId = openingInside ? albState.activeAlbumId : '';
   if (albState.activeAlbumId && !albState.albums.some((a) => a.id === albState.activeAlbumId)) {
     albState.activeAlbumId = '';
+    albState.albumPhotos = [];
+    albState.albumPhotosId = '';
   }
 
   renderAlbumUI(modal, liveCfg, showToast, copyFn);
-  if (!albState.activeAlbumId && !_albumMemCache.photosLoaded) {
-    primeAlbumPhotosForShelf(modal, liveCfg, showToast, copyFn, cardKey);
-  }
-}
-
-let _albPrimePromise = null;
-function primeAlbumPhotosForShelf(modal, cfg, showToast, copyFn, cardKey) {
-  if (_albPrimePromise) return _albPrimePromise;
-  _albPrimePromise = (async () => {
-    try {
-      const allPhotos = await albumListAllPhotos();
-      if (albState.cardKey !== cardKey) return;
-      albState.allPhotos = allPhotos;
-      if (albState.activeAlbumId) return;
-      const stillOpen = modal && modal.isConnected !== false;
-      if (stillOpen) renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
-    } catch (err) {
-      storageWarning('后台加载图库照片', err);
-    } finally {
-      _albPrimePromise = null;
-    }
-  })();
-  return _albPrimePromise;
 }
 
 /**
@@ -25686,7 +26040,7 @@ function renderAlbumShelf(modal, cfg, showToast, copyFn) {
         needLazyCover = true;
       }
       mediaHtml = `
-        <img class="tr-alb-thumb ${shouldBlur ? 'blurred' : ''}" ${needLazyCover ? `data-lazy-cover-id="${albEsc(coverPhoto.id)}"` : ''} ${needLazyCover && coverPhoto.url ? `data-fallback-src="${albEsc(coverPhoto.url)}"` : ''} src="${albEsc(src)}" loading="lazy" decoding="async" alt="${albEsc(alb.name)}" />
+        <img class="tr-alb-thumb ${shouldBlur ? 'blurred' : ''}" ${needLazyCover ? `data-lazy-cover-id="${albEsc(coverPhoto.id)}"` : ''} ${needLazyCover && !isLocalBacked && albumSafeFallbackUrl(coverPhoto.url) ? `data-fallback-src="${albEsc(albumSafeFallbackUrl(coverPhoto.url))}"` : ''} src="${albEsc(src)}" loading="lazy" decoding="async" alt="${albEsc(alb.name)}" />
         ${shouldBlur ? '<div class="tr-alb-nsfw-veil">🔞</div>' : ''}
         ${(isCur || isNsfw) ? `<div class="tr-alb-tile-top">${leftBadge}${rightBadge}</div>` : ''}`;
     }
@@ -25991,7 +26345,7 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
     const isCover = curAlbum.coverPhotoId === p.id;
     return `
       <div class="tr-alb-tile ${isSel ? 'selected' : ''}" data-photo-id="${albEsc(p.id)}" data-abs-idx="${absIdx}">
-        <img class="tr-alb-thumb ${shouldBlur ? 'blurred' : ''}" ${needLazyThumb ? `data-lazy-thumb-id="${albEsc(p.id)}"` : ''} ${needLazyThumb && p.url ? `data-fallback-src="${albEsc(p.url)}"` : ''} src="${albEsc(src)}" loading="lazy" decoding="async" alt="${albEsc(p.fileName)}" />
+        <img class="tr-alb-thumb ${shouldBlur ? 'blurred' : ''}" ${needLazyThumb ? `data-lazy-thumb-id="${albEsc(p.id)}"` : ''} ${needLazyThumb && !isLocalBacked && albumSafeFallbackUrl(p.url) ? `data-fallback-src="${albEsc(albumSafeFallbackUrl(p.url))}"` : ''} src="${albEsc(src)}" loading="lazy" decoding="async" alt="${albEsc(p.fileName)}" />
         ${shouldBlur ? '<div class="tr-alb-nsfw-veil">🔞</div>' : ''}
         ${(rate.isNsfw || p.favorite) ? `<div class="tr-alb-tile-top">
           <span></span>
@@ -26093,7 +26447,7 @@ function renderAlbumUI(modal, cfg, showToast, copyFn) {
 }
 
 function openPhotoActionSheet(modal, photoId) {
-  const photo = albState.allPhotos.find((p) => p.id === photoId);
+  const photo = getAlbumPhotoById(photoId);
   if (!photo) return;
   albState.sheetPhotoId = photoId;
   const isNsfw = photo.ratingId === 'nsfw';
@@ -26220,7 +26574,7 @@ async function renderLightboxFrame(modal) {
 function openTouchAlbumSelector(modal, title, currentAlbumId, onSelect) {
   if (albState.albums.length === 0) return;
   const itemsHtml = albState.albums.map((a) => {
-    const cnt = albState.allPhotos.filter((p) => p.albumId === a.id).length;
+    const cnt = getAlbumPhotoCount(a.id);
     const isCur = a.id === currentAlbumId;
     return `<button type="button" class="tr-alb-pick-btn ${isCur ? 'active' : ''}" data-pk-alb="${albEsc(a.id)}"><span>📁 ${albEsc(a.name)}${isCur ? '（当前）' : ''}</span><span class="tr-muted">${cnt} 张</span></button>`;
   }).join('');
@@ -26381,6 +26735,8 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
   // 退出单本图库 → 返回全部图库封面视图
   modal.querySelector('#tr_alb_back_btn').addEventListener('click', () => {
     albState.activeAlbumId = '';
+    albState.albumPhotos = [];
+    albState.albumPhotosId = '';
     albState.multiSelect = false;
     albState.selectedIds.clear();
     albState.activeRatingId = '';
@@ -26389,7 +26745,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     albState.onlyFav = false;
     albState.searchQuery = '';
     albState.page = 1;
-    renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
+    renderAlbumTab(modal, getLiveCfg(cfg), showToast, copyFn);
   });
 
   // 图库内页头删除当前图库
@@ -26698,9 +27054,14 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
         onProgress: (m) => { if (st) st.textContent = m; },
       });
       closeCollect();
+      // 收集完成后的关键优化：只刷新摘要与目标相册，不再全量扫描整个图库照片表。
       albState.albums = await albumListAll();
-      albState.allPhotos = await albumListAllPhotos();
+      albState.albumSummaries = await albumGetAlbumSummaries().catch(() => new Map());
+      const collectedAlbumPhotos = await albumListPhotosByAlbum(res.albumId).catch(() => []);
       albState.activeAlbumId = res.albumId;
+      albState.allPhotos = [];
+      albState.albumPhotos = collectedAlbumPhotos;
+      albState.albumPhotosId = res.albumId;
       albState.page = 1;
       renderAlbumUI(modal, getLiveCfg(cfg), showToast, copyFn);
       const dupTxt = res.skippedDupCount > 0 ? `，跳过重复 ${res.skippedDupCount} 张` : '';
@@ -26751,7 +27112,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
     const ids = Array.from(albState.selectedIds);
     const out = [];
     for (let i = 0; i < ids.length; i++) {
-      const p = albState.allPhotos.find((x) => x.id === ids[i]);
+      const p = getAlbumPhotoById(ids[i]);
       if (!p) continue;
       const blob = await albumGetPhotoFullBlob(p.id).catch(() => null);
       if (!blob) continue;
@@ -26894,14 +27255,14 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
   });
 
   modal.querySelector('#tr_alb_act_save').addEventListener('click', singleClick(async () => {
-    const photo = albState.allPhotos.find((p) => p.id === albState.sheetPhotoId);
+    const photo = getAlbumPhotoById(albState.sheetPhotoId);
     closeSheet();
     if (photo) await savePhotoToDevice(photo, showToast);
   }));
 
   modal.querySelector('#tr_alb_act_rate').addEventListener('click', singleClick(async () => {
     const pid = albState.sheetPhotoId;
-    const photo = albState.allPhotos.find((p) => p.id === pid);
+    const photo = getAlbumPhotoById(pid);
     closeSheet();
     if (!photo) return;
     const nextRating = photo.ratingId === 'nsfw' ? 'sfw' : 'nsfw';
@@ -26928,7 +27289,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
 
   modal.querySelector('#tr_alb_act_move').addEventListener('click', () => {
     const pid = albState.sheetPhotoId;
-    const photo = albState.allPhotos.find((p) => p.id === pid);
+    const photo = getAlbumPhotoById(pid);
     closeSheet();
     if (!photo) return;
     openTouchAlbumSelector(modal, '📁 选择目标图库', photo.albumId, async (target) => {
@@ -26955,7 +27316,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
   });
 
   modal.querySelector('#tr_alb_act_tags').addEventListener('click', () => {
-    const photo = albState.allPhotos.find((p) => p.id === albState.sheetPhotoId);
+    const photo = getAlbumPhotoById(albState.sheetPhotoId);
     closeSheet();
     if (!photo) return;
     openTouchTagAndCharEditor(modal, getLiveCfg(cfg), {
@@ -26987,7 +27348,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
   });
 
   modal.querySelector('#tr_alb_act_cover').addEventListener('click', singleClick(async () => {
-    const photo = albState.allPhotos.find((p) => p.id === albState.sheetPhotoId);
+    const photo = getAlbumPhotoById(albState.sheetPhotoId);
     closeSheet();
     if (!photo) return;
     try {
@@ -27000,7 +27361,7 @@ function bindAlbumEvents(modal, cfg, showToast, copyFn) {
   }));
 
   modal.querySelector('#tr_alb_act_fav').addEventListener('click', singleClick(async () => {
-    const photo = albState.allPhotos.find((p) => p.id === albState.sheetPhotoId);
+    const photo = getAlbumPhotoById(albState.sheetPhotoId);
     closeSheet();
     if (!photo) return;
     try {
@@ -56397,9 +56758,10 @@ const MKW_WorkbenchPrewarm = (function () {
     {
       name: '图库相册与照片元数据',
       run: async () => {
+        // 图库书架只预热相册与摘要，不再全量扫描照片元数据；打开相册时再按 albumId 按需读取。
         if (typeof albumListAll === 'function') await albumListAll();
         if (!canRun()) return;
-        if (typeof albumListAllPhotos === 'function') await albumListAllPhotos();
+        if (typeof albumGetAlbumSummaries === 'function') await albumGetAlbumSummaries();
       },
     },
   ];
