@@ -162,10 +162,9 @@ async function buildChatTurnSystemPrompt({ userText, std, fullCtx, curChatCardKe
           await MKW_FileLibrary.loadLibrary(false);
           const refs = MKW_FileLibrary.resolveRefs(MKW_FileLibrary.getCardKey());
           if (refs.length > 0) {
-            const parts = refs.slice(0, 12).map((f, i) => {
+            const parts = refs.map((f, i) => {
               const body = String(f.content || '');
-              const shown = body.length > 16000 ? body.slice(0, 16000) + '\n…（内容较长已截断，请开启工具用 read_file_basket 按文件名/行号继续读取）' : body;
-              return '[' + (i + 1) + '] 《' + f.name + '》 ' + body.length + ' 字符\n' + shown;
+              return '[' + (i + 1) + '] 《' + f.name + '》 fileId=' + String(f.id || '') + ' · ' + body.length + ' 字符\n' + body;
             });
             plannerFileBlock = '【策划文件篮（本卡已启用 ' + refs.length + ' 份；与统筹状态独立，仅作参考，不会自动写入角色卡）】\n' + parts.join('\n---\n') + '\n【/策划文件篮】';
           }
@@ -266,6 +265,7 @@ async function buildChatTurnSystemPrompt({ userText, std, fullCtx, curChatCardKe
         '【只输出最终答复】不要输出“按某某的口吻直接回答”“不用等下一轮”“下一轮再……”等内部指令、流程规划或提示词复述；不要把同一段答复重复写两遍。',
         '【EJS/MVU 权限边界】改世界书规则/初始值/更新规则时，沿用原卡现有变量名、字段、标签与更新结构，优先局部 patch，不新造一套变量体系；只有当前存档确实缺字段时才做受控初始化/迁移并说明原因。当前角色卡局部脚本/正则、预设/全局资产可走统一操作协议读写，但必须走预览确认/快照撤回/全程禁删；当前存档实时数值/当前楼层报错仍引导质检，不直接改当前变量。',
         '【持久化资产操作协议】regexOperations/scriptOperations 可带 scope=card|preset|global，action=create|update|patch|toggle（禁止 delete，需停用用 toggle）；presetOperations 修改当前预设条目，targetPresetName 可指定目标；globalOperations 修改全局正则/脚本；worldbookOperations 使用 create/update/patch/toggle（禁止 delete）。同一回应可同时包含 worldbookOperations/cardOperations/regexOperations/scriptOperations/presetOperations/globalOperations，所有改动都会先预览确认再写入。',
+        '【文件引用写入协议】当要把文件篮中世界书条目的大段正文写入当前世界书时，优先使用 sourceFromFile 引用，不要逐字抄写原文。格式：{ action:"create|update", book, comment, keys..., sourceFromFile:{ fileId, mode:"json_entry", entryId 或 entryName } }（世界书 JSON）；纯文本用 mode:"text"，可加 startLine/endLine（1-based 闭区间，省略则全文）。fileId 必须使用文件头给出的 fileId；json_entry 的 entryId/entryName 必须唯一，entryName 只做 comment 精确匹配，找不到或重名时改 id 或说明原因，禁止猜条目。只写需要调整的 patches 数组（严格 find/replace，可 replaceAll:true，未命中会拦截）。content 与 sourceFromFile 不能同时写；引用结果为空禁止写入。',
         (typeof MKW_StudioWorkspace !== 'undefined' && typeof MKW_StudioWorkspace.formatBriefsForPrompt === 'function' ? MKW_StudioWorkspace.formatBriefsForPrompt('chat') : ''),
         (typeof MKW_StudioWorkspace !== 'undefined' && typeof MKW_StudioWorkspace.formatLogsForPrompt === 'function' ? MKW_StudioWorkspace.formatLogsForPrompt('chat', 6) : ''),
         cardToolGuideBlock,

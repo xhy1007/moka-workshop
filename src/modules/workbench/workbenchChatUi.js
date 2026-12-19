@@ -575,11 +575,17 @@ function bindWbChatMsgHandlers(rootEl, modal) {
       const activePaneNow = modal?.querySelector?.('.tr-pane.active')?.getAttribute('data-pane') || '';
       const isCardModMode = activePaneNow === 'chat' || (activePaneNow === '' && cfg?.workMode === 'card_mod');
       const rawWb = Array.isArray(item.parsedOps.operations) ? item.parsedOps.operations : [];
+      try { if (typeof MKW_FileLibrary !== 'undefined' && typeof MKW_FileLibrary.loadLibrary === 'function') await MKW_FileLibrary.loadLibrary(false); } catch {}
+      const wbCardKey = typeof getPlannerRefCardKey === 'function' ? getPlannerRefCardKey() : (activeChatCardKey || getChatSessionCardKey());
+      const preparedWb = rawWb.length > 0 && typeof MKW_FileSourceResolver !== 'undefined'
+        ? MKW_FileSourceResolver.resolveOperations(rawWb, { cardKey: wbCardKey })
+        : rawWb;
       const assetBundle = buildPlannerAssetApplyOps(item.parsedOps || {});
       const rawCard = assetBundle.cardOps;
       const rawGlobal = assetBundle.globalOps;
       const chatRules = { ...(std.rules || {}), warnNonHumanTags: false, enforceTraitMatch: false };
-      const validatedWb = rawWb.length > 0 ? await validateOperations(rawWb, targetBook, chatRules) : [];
+      const validatedWb = rawWb.length > 0 ? await validateOperations(preparedWb, targetBook, chatRules) : [];
+      if (rawWb.length > 0 && typeof MKW_FileSourceResolver !== 'undefined') MKW_FileSourceResolver.applyResolveErrors(validatedWb);
       const validatedCard = rawCard.length > 0 ? validateCardOperations(rawCard) : [];
       const validatedGlobal = rawGlobal.length > 0 ? validateGlobalOperations(rawGlobal, {}) : [];
       const validatedPreset = validatePresetPlannerOps(assetBundle.presetAssetOps, assetBundle.presetEntryOps);

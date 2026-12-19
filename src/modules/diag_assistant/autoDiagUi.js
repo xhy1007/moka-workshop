@@ -9,11 +9,11 @@ const MKW_AutoDiagUi = (function () {
   const HELP_TIPS = {
     masterEnabled: '总开关：开启后由本脚本接管后台自动诊断与变量更新。请记得关闭酒馆内置 MVU 变量处理及其他处理变量的脚本，以免重复运行；关闭此开关后仍可随时手动点「诊本楼」。',
     enableMsgFix: '检查本楼 AI 回复是否有未闭合 <think>、爆思维链或损坏的状态栏/美化标签；无异常时绝不强行改写正常剧情。',
-    enableVarFix: '对照变量规则核查本轮剧情中数值/物品/好感变动；纯文字卡会自动跳过此轨，不浪费请求。',
+    enableVarFix: '读取角色卡完整变量规则，逐项结算本轮剧情中的日期、数值、物品、好感、计数、跨期结算等；规则驱动的派生内容也会更新。纯文字卡自动跳过此轨。',
     autoTrigger: '酒馆跑完正文 1 秒后弹出非阻塞灵动胶囊，再缓冲 2 秒（共 3 秒）才真正发请求；期间点 ✕ 可直接取消不发请求，长按文字可自由拖动并记住位置。',
     skipAutoOnTextCard: '默认开启（优先级高于正文诊断）：切到纯文字卡时后台静默跳过自动诊断、不弹胶囊不发请求；需要时仍可手动点「诊本楼」。',
-    autoApply: '仅对「后台自动诊断」生效：自动诊断返回后直接应用（可在下方卡片点撤回）；手动点「诊本楼」、输入框发消息或点「重跑」永远不会自动应用，需手动确认。',
-    writeBackToMsg: '应用变量更新时，同步将 <UpdateVariable> 块写入或更新到本楼正文末尾（撤回变量时会一并还原正文）。',
+    autoApply: '仅对「后台自动诊断」生效：规则驱动的变量更新验证通过后直接应用（可在下方卡片点撤回）；手动点「诊本楼」、输入框发消息或点「重跑」永远不会自动应用，需手动确认。',
+    writeBackToMsg: '应用变量更新时同步写回本楼正文；规则操作用 <UpdateVariable><JSONPatch> 表达删除/覆盖/重置，撤回变量时会一并还原正文。',
     contextFloors: '发给诊断 AI 参考的最近聊天楼层数。默认 3 层（含上轮前情与排版参考 + 本轮待诊楼层），且已锁定不重复结算前情变量。',
     retryOnFail: '默认关闭（严格只发 1 次请求）。开启后仅在空回复、超时或 JSON 解析失败时自动重跑 1 次。',
     pinNote: '按当前角色卡独立保存在本地（0 API 请求），每次诊断都会自动附带，适合写「不要改某某角色」「好感上限100」等长期规则。'
@@ -1188,7 +1188,13 @@ const MKW_AutoDiagUi = (function () {
                 const mf = dr.messageFix || { needed: false, reason: '无异常', patches: [] };
                 const vf = dr.variableFix || { needed: false, reason: '无异常', patch: {} };
                 const pendingSugs = getPendingDiagnosticSuggestions(dr);
-                const varKeys = Object.keys(vf.patch || {}).slice(0, 4).join('、');
+                const vfOps = Array.isArray(vf.ops) ? vf.ops : (Array.isArray(dr.variableOps) ? dr.variableOps : []);
+                const ruleAudit = Array.isArray(vf.ruleAudit) ? vf.ruleAudit : (Array.isArray(dr.ruleAudit) ? dr.ruleAudit : []);
+                const auditApplied = ruleAudit.filter((x) => x && x.status === 'applied').length;
+                const auditSkipped = ruleAudit.filter((x) => x && x.status === 'not_triggered').length;
+                const auditBlocked = ruleAudit.filter((x) => x && x.status === 'blocked').length;
+                const ruleCoverageMissing = Array.isArray(dr.ruleCoverageMissing) ? dr.ruleCoverageMissing : [];
+                const varKeys = (vfOps.length ? vfOps.map((o) => o.path || '（整树）') : Object.keys(vf.patch || {})).slice(0, 4).join('、');
                 const rawProseTxt = String(m.content || dr.summary || '').trim();
                 const proseHandoff = parseDiagHandoffDirective(rawProseTxt);
                 const rawReplyHandoff = (!proseHandoff.handoff && m.rawReply) ? parseDiagHandoffDirective(String(m.rawReply)) : { cleanText: '', handoff: null };
@@ -1197,11 +1203,14 @@ const MKW_AutoDiagUi = (function () {
                 const hasDetailBlocks = Boolean(
                   (mf.needed && Array.isArray(mf.patches) && mf.patches.length > 0)
                   || (vf.needed && vf.patch && Object.keys(vf.patch).length > 0)
+                  || vfOps.length > 0
+                  || ruleAudit.length > 0
+                  || ruleCoverageMissing.length > 0
                   || pendingSugs.length > 0
                   || m.rawReply
                 );
                 const spTag2 = (m.speaker?.badge || m.speaker?.name) ? `<div style="font-size:10.5px;font-weight:700;color:var(--tr-gold,var(--tr-accent,#8D6A38));margin-bottom:3px;">${m.speaker.badge ? esc(m.speaker.badge) : `${m.speaker.mode === 'tool' ? '🛠️ ' : '✨ '}${esc(m.speaker.name)}`}</div>` : '';
-                const isPureCasualCard = Boolean((dr._isPureChat || m.routeKind === 'casual') && !mf.needed && !vf.needed && !dr._missingPatchWarn && pendingSugs.length === 0);
+                const isPureCasualCard = Boolean((dr._isPureChat || m.routeKind === 'casual') && !mf.needed && !vf.needed && !dr._missingPatchWarn && pendingSugs.length === 0 && ruleAudit.length === 0);
                 if (isPureCasualCard && proseTxt) {
                   const casualParts = typeof splitCasualVisualBubbles === 'function' ? splitCasualVisualBubbles(proseTxt, 3) : [proseTxt];
                   const segCls = ' mkw-casual-seg';
@@ -1252,12 +1261,14 @@ const MKW_AutoDiagUi = (function () {
                       </div>` : `
                       <div class="mkw-ad-track ${!vf.needed ? 'is-ok' : ''}">
                         <div class="mkw-ad-track-row">
-                          <span class="mkw-ad-track-txt"><strong>🎲 变量更新：</strong>${vf.needed ? esc(vf.reason) + (varKeys ? ` (${esc(varKeys)})` : '') : '无异常'}</span>
+                          <span class="mkw-ad-track-txt"><strong>🎲 变量更新：</strong>${vf.needed ? esc(vf.reason) + (varKeys ? ` (${esc(varKeys)})` : '') : (ruleAudit.length ? '无变量操作（规则已审计）' : '无异常')}</span>
                           ${vf.needed ? `<div class="mkw-ad-track-act">${m.varApplied
                             ? `<button type="button" class="mkw-btn mkw-ad-act-btn mkw-ad-var-rb" data-mid="${esc(m.id)}">↩️ 撤回变量</button>`
                             : `<button type="button" class="mkw-btn mkw-btn-primary mkw-ad-act-btn mkw-ad-var-apply" data-mid="${esc(m.id)}">应用变量</button>`}</div>` : ''}
                         </div>
                       </div>`}`}
+                      ${ruleAudit.length > 0 ? `<div class="tr-muted" style="font-size:11px;padding:2px 4px;">🧾 规则审计：共 ${esc(String(ruleAudit.length))} 条 · 执行 ${esc(String(auditApplied))} · 未触发 ${esc(String(auditSkipped))} · 阻塞 ${esc(String(auditBlocked))}</div>` : ''}
+                      ${ruleCoverageMissing.length > 0 ? `<div class="mkw-ad-track" style="border-color:rgba(217,119,6,0.45);background:rgba(217,119,6,0.10);"><div class="mkw-ad-track-row"><span class="mkw-ad-track-txt" style="color:var(--tr-gold,#b45309);"><strong>⚠️ 规则审计未覆盖：</strong>${esc(ruleCoverageMissing.join('、'))}。自动应用变量已暂停，请核对后手动应用。</span></div></div>` : ''}
                       ${renderPendingSuggestionsHtml(pendingSugs, esc)}
                       ${hasDetailBlocks ? `
                       <details class="mkw-ad-details" data-mid="${esc(m.id)}">
@@ -1291,6 +1302,29 @@ const MKW_AutoDiagUi = (function () {
               const blocks = [];
               if (mfItem.needed && Array.isArray(mfItem.patches) && mfItem.patches.length > 0) {
                 blocks.push(`【正文补丁 (${mfItem.patches.length}处)】\n` + mfItem.patches.map((p, i) => `#${i + 1} 替换:\n- 原文: ${p.find}\n+ 改为: ${p.replace}`).join('\n'));
+              }
+              const auditItem = Array.isArray(drItem.ruleAudit) ? drItem.ruleAudit : (Array.isArray(vfItem.ruleAudit) ? vfItem.ruleAudit : []);
+              const opsItem = Array.isArray(vfItem.ops) ? vfItem.ops : (Array.isArray(drItem.variableOps) ? drItem.variableOps : []);
+              if (auditItem.length > 0) {
+                const statusLbl = { applied: '已执行', not_triggered: '未触发', blocked: '阻塞' };
+                blocks.push(`【规则审计 (${auditItem.length} 项)】\n` + auditItem.map((x, i) => {
+                  const parts = [`#${i + 1} ${x.rule || '未命名规则'} [` + (statusLbl[x.status] || x.status || '未知') + ']'];
+                  if (x.trigger) parts.push(`触发: ${x.trigger}`);
+                  if (x.reason) parts.push(`说明: ${x.reason}`);
+                  return parts.join(' · ');
+                }).join('\n'));
+              }
+              if (Array.isArray(drItem.ruleCoverageMissing) && drItem.ruleCoverageMissing.length > 0) {
+                blocks.push(`【规则审计未覆盖 (${drItem.ruleCoverageMissing.length} 条)】\n${drItem.ruleCoverageMissing.join('\n')}\n自动应用变量已暂停，请核对后手动应用。`);
+              }
+              if (opsItem.length > 0) {
+                blocks.push(`【变量操作 (${opsItem.length} 项)】\n` + opsItem.map((o, i) => {
+                  const parts = [`#${i + 1} ${o.op || ''} ${o.path || '（整树）'}`];
+                  if (o.value !== undefined) parts.push(`value: ${typeof o.value === 'string' ? o.value : JSON.stringify(o.value)}`);
+                  if (o.rule) parts.push(`规则: ${o.rule}`);
+                  if (o.reason) parts.push(`依据: ${o.reason}`);
+                  return parts.join(' · ');
+                }).join('\n'));
               }
               if (vfItem.needed && vfItem.patch && Object.keys(vfItem.patch).length > 0) {
                 blocks.push(`【变量改动 Patch】\n${JSON.stringify(vfItem.patch, null, 2)}`);
@@ -1486,7 +1520,7 @@ const MKW_AutoDiagUi = (function () {
               const item = MKW_AutoDiag.getHistory().find((x) => x.id === b.dataset.mid);
               if (!item) return;
               const baseReq = String(item.userPrompt || '').trim();
-              const prompt = (baseReq ? `${baseReq}\n` : '') + '请直接把你刚才口头说明的全部变量/正文改动完整写入末尾 ```json 的 variableFix.patch / messageFix.patches 中，严禁留空，并将对应 needed 设为 true。';
+              const prompt = (baseReq ? `${baseReq}\n` : '') + '请把刚才口头说明的全部规则结算结果和正文改动完整写入末尾 ```json：variableOps 写规则驱动操作，ruleAudit 覆盖所有规则，messageFix.patches 写正文技术修复；严禁留空或把规则更新藏进建议区。';
               const r = await MKW_AutoDiag.runDiagnosis({ targetFloor: item.targetFloor >= 0 ? item.targetFloor : -1, userPrompt: prompt, isAuto: false });
               if (disposed || myEpoch !== renderEpoch) return;
               if (r?.ok) notify('已补出诊断补丁');

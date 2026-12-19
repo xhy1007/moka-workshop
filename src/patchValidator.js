@@ -164,7 +164,7 @@ function parseOperationsFromReply(replyText) {
       const rawScriptOps = Array.isArray(obj.scriptOperations) ? obj.scriptOperations : (Array.isArray(obj.script_operations) ? obj.script_operations : null);
       const rawPresetOps = Array.isArray(obj.presetOperations) ? obj.presetOperations : (Array.isArray(obj.preset_operations) ? obj.preset_operations : null);
       const rawExportFiles = Array.isArray(obj.exportFiles) ? obj.exportFiles : (Array.isArray(obj.export_files) ? obj.export_files : (Array.isArray(obj.fileOperations) ? obj.fileOperations : null));
-      const singleOpWrap = (!rawOps && !rawCardOps && !rawGlobalOps && !rawRegexOps && !rawScriptOps && !rawPresetOps && !rawExportFiles && obj.action && (obj.comment || obj.content || obj.patches || obj.field));
+      const singleOpWrap = (!rawOps && !rawCardOps && !rawGlobalOps && !rawRegexOps && !rawScriptOps && !rawPresetOps && !rawExportFiles && obj.action && (obj.comment || obj.content || obj.patches || obj.field || obj.sourceFromFile));
       if (rawOps || rawCardOps || rawGlobalOps || rawRegexOps || rawScriptOps || rawPresetOps || rawExportFiles || singleOpWrap) {
         const ops = rawOps ? rawOps.filter((op) => op && typeof op === 'object') : (singleOpWrap && !obj.field ? [obj] : []);
         const cardOps = rawCardOps ? rawCardOps.filter((op) => op && typeof op === 'object') : (singleOpWrap && obj.field ? [obj] : []);
@@ -261,7 +261,7 @@ function rescueJsonArrayByKey(s, keyName, validatorFn) {
 
 function rescueTruncatedOperations(txt) {
   const s = String(txt || '');
-  const operations = rescueJsonArrayByKey(s, 'operations', (o) => Boolean(o.comment || o.content || o.action || o.key || o.patches));
+  const operations = rescueJsonArrayByKey(s, 'operations', (o) => Boolean(o.comment || o.content || o.action || o.key || o.patches || o.sourceFromFile));
   const cardOperations = rescueJsonArrayByKey(s, 'cardOperations', (o) => Boolean(o.target || o.field || o.scriptName || o.name || o.action));
   const globalOperations = rescueJsonArrayByKey(s, 'globalOperations', (o) => Boolean(o.target || o.scriptName || o.name || o.action));
   const regexOperations = rescueJsonArrayByKey(s, 'regexOperations', (o) => Boolean(o.scriptName || o.name || o.action || o.findRegex || o.id));

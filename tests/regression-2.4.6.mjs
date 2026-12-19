@@ -10,9 +10,9 @@ const llmSrc = fs.readFileSync(path.join(ROOT, 'src/llmClient.js'), 'utf8');
 
 // ---------- 静态检查 ----------
 const constantsSrc = fs.readFileSync(path.join(ROOT, 'src/constants.js'), 'utf8');
-assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.4\.4'/);
-const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.4.4.js'), 'utf8');
-assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.4.4'), '构建产物头部版本必须为 2.4.4');
+assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.4\.6'/);
+const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.4.6.js'), 'utf8');
+assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.4.6'), '构建产物头部版本必须为 2.4.6');
 assert.ok(!builtJs.includes('tr_act_diagnose'), '策划页隐藏诊断按钮应已移除');
 assert.ok(!builtJs.includes('syncWorkModeUi'), '隐藏诊断按钮的同步逻辑应已移除');
 assert.ok(!llmSrc.includes('tr_act_diagnose'));
@@ -24,7 +24,10 @@ const ctx = {
   saveChat() {},
 };
 let rawVars = { messageVars: { stat_data: { 好感度: 10, 金币: 20 } } };
+const floorMsgVars = new Map();
 let lastPatchArg = null;
+let lastPatchOpts = null;
+let initialStatValue = null;
 let snapshotSeq = 0;
 let loadedKeys = [];
 let loadShouldFail = true;
@@ -45,6 +48,10 @@ const instrumented = autoDiagSrc.replace(
     getDiagSessionKey,
     parseDiagJson,
     isAutoApplicableDiagFix,
+    assessRuleAuditCoverage,
+    canAutoApplyVariableFix,
+    getDiagMaxTries,
+    ensureStatusBarForFloor,
   };\n  return {\n    getSettings,`
 );
 const sandbox = {
@@ -63,16 +70,19 @@ const sandbox = {
         setItem: (k, v) => storageMap.set(k, String(v)),
         removeItem: (k) => storageMap.delete(k),
       },
+      TavernHelper: { setChatMessages: async () => [] },
     };
   },
   getSTContext: () => ctx,
   getSnapshotCardKey: () => 'card-a',
   MKW_VariableBridge: {
     peekVariables: () => rawVars,
-    patchVariables: (patchArg) => { lastPatchArg = patchArg; return { ok: true, snapshotId: 'snap-' + (++snapshotSeq) }; },
+    readMessageVarsAtFloor: (floor) => floorMsgVars.get(floor) || {},
+    patchVariables: (patchArg, opts) => { lastPatchArg = patchArg; lastPatchOpts = opts; return { ok: true, snapshotId: 'snap-' + (++snapshotSeq) }; },
     rollback: () => true,
-    detectCardVariableProfile: () => ({ isVariableCard: true, kind: 'variable' }),
-    resolveInitialStatData: () => null,
+    detectCardVariableProfile: () => ({ isVariableCard: true, kind: 'mvu' }),
+    resolveInitialStatData: () => initialStatValue,
+    ensureFloorStatData: () => false,
   },
   loadDiagChatSession: async (key) => {
     loadedKeys.push(key);
@@ -398,4 +408,219 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.equal(photoBlobs.get('p1').blob.size, 1, '原图 blob 内容应保留');
 }
 
-console.log('PASS 2.4.4 regression: 2.4.0 fixes + 2.4.1 features + native extension entry + album perf');
+// v2.4.5：策划 sourceFromFile 解析 / QA 规则驱动变量 / 状态栏 / 预算
+{
+  const resolverSrc = fs.readFileSync(path.join(ROOT, 'src/core/fileSourceResolver.js'), 'utf8');
+  const entries = [];
+  for (let i = 1; i <= 13; i++) {
+    entries.push({ id: i, comment: i === 2 ? '蒂法·洛克哈特' : ('补丁条目' + i), content: '第' + i + '条正文' + '甲'.repeat(7000) });
+  }
+  const patchFile = { id: 'fl_patch', name: '裂隙穿越者补丁.json', content: JSON.stringify({ patch_meta: { total_entries: 13 }, entries }) };
+  const objFile = { id: 'fl_obj', name: 'objects.json', content: JSON.stringify({ entries: Object.fromEntries(entries.map((e, i) => [String(i), e])) }) };
+  const txtFile = { id: 'fl_txt', name: 'long.txt', content: 'line1\r\nline2\nline3\nline4' };
+  const csvFile = { id: 'fl_csv', name: 'table.csv', content: 'a,b\n1,2' };
+  const resolverSandbox = {
+    console, structuredClone,
+    getPlannerRefCardKey: () => 'card-a',
+    MKW_FileLibrary: { getPlannerBasket: () => [patchFile, objFile, txtFile, csvFile], getCardKey: () => 'card-a' },
+  };
+  vm.runInNewContext(resolverSrc + '\nglobalThis.__FSR = MKW_FileSourceResolver;', resolverSandbox, { filename: 'fileSourceResolver.test.js' });
+  const FSR = resolverSandbox.__FSR;
+  let rr = FSR.resolveOperation({ action: 'create', comment: 'x', sourceFromFile: { fileId: 'fl_patch', mode: 'json_entry', entryId: 2 }, patches: [{ find: '甲', replace: '乙', replaceAll: true }] });
+  assert.equal(rr.ok, true, 'json_entry 应解析成功');
+  assert.ok(rr.content.length > 6000 && rr.content.includes('乙'), 'sourceFromFile 应完整保留正文并应用严格 patch');
+  assert.equal(rr.meta.fileName, '裂隙穿越者补丁.json');
+  assert.equal(FSR.resolveOperation({ action: 'create', sourceFromFile: { fileId: 'fl_patch', mode: 'json_entry', entryName: '蒂法·洛克哈特' } }).ok, true, '完整 comment 精确匹配应成功');
+  assert.equal(FSR.resolveOperation({ action: 'create', sourceFromFile: { fileId: 'fl_patch', mode: 'json_entry', entryName: '蒂法' } }).error.code, 'ENTRY_NOT_FOUND', '条目名只做精确匹配');
+  assert.equal(FSR.resolveOperation({ action: 'create', sourceFromFile: { fileId: 'fl_obj', mode: 'json_entry', entryId: 2 } }).ok, true, 'entries 对象型世界书应解析成功');
+  assert.equal(FSR.resolveOperation({ action: 'create', sourceFromFile: { fileId: 'fl_txt', mode: 'text', startLine: 2, endLine: 3 } }).content, 'line2\nline3', '文本行区间应正确');
+  assert.equal(FSR.resolveOperation({ action: 'create', sourceFromFile: { fileId: 'fl_txt', mode: 'text', startLine: 5, endLine: 6 } }).error.code, 'TEXT_RANGE_INVALID', '越界行号应拦截');
+  assert.equal(FSR.resolveOperation({ action: 'create', sourceFromFile: { fileId: 'fl_csv', mode: 'text' } }).error.code, 'SOURCE_TYPE_UNSUPPORTED', '不支持格式不能作为引用源');
+  assert.equal(FSR.resolveOperation({ action: 'create', sourceFromFile: { fileId: 'fl_patch', mode: 'json_entry', entryId: 2 }, patches: [{ find: '不存在的片段', replace: '' }] }).error.code, 'PATCH_MISS', 'patch 未命中应拦截');
+  assert.equal(FSR.resolveOperation({ action: 'create', content: '手写正文', sourceFromFile: { fileId: 'fl_patch', mode: 'json_entry', entryId: 2 } }).error.code, 'SOURCE_CONTENT_CONFLICT', 'content 与 sourceFromFile 不能同时写');
+  const resolvedList = FSR.resolveOperations([{ action: 'create', sourceFromFile: { fileId: 'fl_patch', mode: 'json_entry', entryId: 999 } }], { cardKey: 'card-a' });
+  assert.ok(resolvedList[0]._sourceError, '缺失来源应标记到临时操作');
+  const fakeValidated = [{ _errors: [] }].map((o, i) => ({ ...o, _sourceError: resolvedList[0]._sourceError }));
+  FSR.applyResolveErrors(fakeValidated);
+  assert.equal(fakeValidated[0]._checked, false, '来源错误应阻止应用');
+  assert.ok(fakeValidated[0]._errors.length > 0, '来源错误应显示在操作卡');
+}
+
+{
+  // QA：ruleAudit / variableOps / 严格删除覆盖重置 / JSONPatch 写回 / 状态栏幂等
+  history.length = 0;
+  rawVars = { messageVars: { stat_data: { 好感度: 10, 金币: 20, 背包: { 药: 1, 旧物: 2 }, 新闻: ['a'] } } };
+  initialStatValue = { 好感度: 100, 金币: 0, 背包: { 药: 1 }, 新闻: [] };
+  ctx.chat[0].mes = '<p>QA规则测试</p>';
+  ADT.setSettings({ writeBackToMsg: true });
+  lastPatchArg = null;
+  lastPatchOpts = null;
+  const parsedOps = ADT.parseDiagJson(JSON.stringify({
+    summary: '规则结算测试',
+    ruleAudit: [
+      { rule: '每日新闻', trigger: '跨夜', status: 'applied', reason: '按规则生成' },
+      { rule: '备用规则', trigger: '未发生', status: 'not_triggered', reason: '无触发' },
+    ],
+    variableOps: [
+      { op: 'reset', rule: '阶段重置', reason: '规则要求重置' },
+      { op: 'delta', path: '好感度', value: 5, rule: '互动', reason: '+5' },
+      { op: 'remove', path: '背包.药', rule: '耗尽', reason: '已消耗' },
+      { op: 'replace', path: '新闻', value: ['x', 'y'], rule: '每日新闻', reason: '覆盖' },
+      { op: 'set', path: '阶段', value: '二期', rule: '阶段', reason: '进入二期' },
+    ],
+    messageFix: { needed: false, reason: '无异常', patches: [] },
+    variableSuggestions: [],
+    messageSuggestions: [],
+  }));
+  assert.equal(parsedOps.variableFix.needed, true);
+  assert.equal(parsedOps.variableFix.ruleDriven, true);
+  assert.equal(parsedOps.variableFix.ops.length, 5, 'variableOps 应全部解析');
+  assert.equal(Object.keys(parsedOps.variableFix.patch || {}).length, 0, '规则操作不应混入旧 patch');
+  assert.equal(parsedOps.ruleAudit.length, 2, 'ruleAudit 应保留');
+  assert.equal(ADT.isAutoApplicableDiagFix({ ...parsedOps.variableFix, confidence: 'low' }), true, 'ruleDriven 不受低置信降级');
+  const cov = ADT.assessRuleAuditCoverage({ ruleAudit: [{ rule: '变量更新规则.世界.当前时间' }] }, ['[mvu_update]变量更新规则', '[mvu_update]独立规则']);
+  assert.equal(cov.missing.length, 1, '规则审计缺项应被识别');
+  assert.ok(cov.missing[0].includes('独立规则'), '缺失项应是未覆盖的规则条目');
+  const autoParsed = { variableFix: parsedOps.variableFix, ruleCoverageMissing: [] };
+  assert.equal(ADT.canAutoApplyVariableFix({ isAuto: true, settings: { autoApply: true }, parsed: autoParsed }), true, '后台自动+自动应用+覆盖完整时应自动应用');
+  assert.equal(ADT.canAutoApplyVariableFix({ isAuto: false, settings: { autoApply: true }, parsed: autoParsed }), false, '手动诊断不得自动应用');
+  assert.equal(ADT.canAutoApplyVariableFix({ isAuto: true, settings: { autoApply: false }, parsed: autoParsed }), false, '自动应用开关关闭不得自动应用');
+  assert.equal(ADT.canAutoApplyVariableFix({ isAuto: true, settings: { autoApply: true }, parsed: { ...autoParsed, ruleCoverageMissing: ['漏规则'] } }), false, '规则审计缺项时不得自动应用变量');
+  assert.equal(ADT.getDiagMaxTries(true), 2, '失败重试最多两次');
+  assert.equal(ADT.getDiagMaxTries(false), 1, '重试关闭只发一次');
+  ADT.getHistory().push({ id: 'rule-1', targetFloor: 0, diagResult: { variableFix: parsedOps.variableFix } });
+  let r = ADT.applyVariableFix('rule-1');
+  assert.equal(r.ok, true, 'rule-driven 变量操作应应用成功');
+  assert.equal(lastPatchOpts.replaceStatData, true, '规则操作应整树替换 stat_data');
+  assert.deepEqual(JSON.parse(JSON.stringify(lastPatchArg.stat_data)), { 好感度: 105, 金币: 0, 背包: {}, 新闻: ['x', 'y'], 阶段: '二期' }, 'set/delta/replace/remove/reset 结果应正确');
+  assert.ok(ctx.chat[0].mes.includes('<JSONPatch>') && ctx.chat[0].mes.includes('"op": "remove"'), '写回应使用可表达删除的 JSONPatch');
+  r = ADT.rollbackVariableFix('rule-1');
+  assert.equal(r.ok, true, '规则变量操作应可撤回');
+  assert.equal(ctx.chat[0].mes, '<p>QA规则测试</p>', '撤回应恢复写回前正文');
+  initialStatValue = null;
+
+  // 规则结算应以上一楼有效 stat_data 为基准，不能把本楼已有临时值再次叠加
+  floorMsgVars.set(0, { stat_data: { 好感度: 50, 金币: 77 } });
+  rawVars = { messageVars: { stat_data: { 好感度: 999, 金币: 999 } } };
+  ctx.chat.push({ is_user: false, mes: '<p>第二楼</p>' });
+  const baseFloor = ctx.chat.length - 1;
+  const parsedBase = ADT.parseDiagJson(JSON.stringify({
+    summary: '基准态测试',
+    ruleAudit: [{ rule: '好感度', status: 'applied', reason: '互动' }],
+    variableOps: [{ op: 'delta', path: '好感度', value: 1, rule: '互动', reason: '+1' }],
+    messageFix: { needed: false, patches: [] },
+  }));
+  ADT.getHistory().push({ id: 'rule-2', targetFloor: baseFloor, diagResult: { variableFix: parsedBase.variableFix } });
+  let rb = ADT.applyVariableFix('rule-2');
+  assert.equal(rb.ok, true, '上一楼基准变量应可用于结算');
+  assert.deepEqual(JSON.parse(JSON.stringify(lastPatchArg.stat_data)), { 好感度: 51, 金币: 77 }, '基准应以上一楼有效状态计算，不叠加本楼临时值');
+
+  // 状态栏：无补丁路径也必须先补占位，且幂等
+  ctx.chat.push({ is_user: false, mes: '<p>新正文</p>' });
+  const floor = ctx.chat.length - 1;
+  const sb1 = ADT.ensureStatusBarForFloor(floor, { save: true, force: false });
+  assert.equal(sb1.ok, true, '状态栏保证应执行');
+  assert.ok(String(ctx.chat[floor].mes).includes('<StatusPlaceHolderImpl/>'), '缺少占位符时必须补齐');
+  const sb2 = ADT.ensureStatusBarForFloor(floor, { save: true, force: false });
+  const count = (String(ctx.chat[floor].mes).match(/<StatusPlaceHolderImpl\/>/g) || []).length;
+  assert.equal(sb2.ok, true);
+  assert.equal(count, 1, '状态栏占位符不能重复添加');
+}
+
+{
+  // 预算：keepRounds 应改变历史 Token；文件篮正文不得再 16k 截断
+  const budgetSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchChatFormat.js'), 'utf8');
+  const budgetMsgs = [];
+  for (let i = 0; i < 30; i++) {
+    budgetMsgs.push({ role: 'user', content: 'u' + i, attachments: [] });
+    budgetMsgs.push({ role: 'assistant', content: 'a'.repeat(300), attachments: [] });
+  }
+  let keepRounds = 15;
+  let refs = [];
+  const badge = { textContent: '', title: '', style: {} };
+  const modal = { querySelector(sel) { if (sel === '#tr_wb_budget_badge') return badge; if (sel === '#tr_user_input') return { value: '' }; return null; } };
+  const budgetSandbox = {
+    console, setTimeout, clearTimeout, structuredClone,
+    chatHistory: budgetMsgs, chatSummary: '', pendingAttachments: [],
+    activeChatCardKey: 'chat-key', getChatSessionCardKey: () => 'chat-key', getPlannerRefCardKey: () => 'planner-key',
+    cfg: { context: { includeCharCard: false, includeSourceBooks: false, floorMode: 'none' } },
+    window: {}, document: { querySelector: () => null, querySelectorAll: () => [] },
+    getCurrentCharInfo: () => null,
+    getTopWin: () => ({ localStorage: { getItem: () => null, setItem() {} }, document: { createElement: () => null } }),
+    resolveModuleRoute: () => ({ keepRounds, memMode: 'ai' }),
+    estimateAttachmentTokens: (s) => Math.ceil(String(s || '').length / 3),
+    MKW_Personas: {
+      computeVisibleMessageFlags: () => budgetMsgs.map(() => true),
+      selectHistoryWindowWithWorkReserve: (arr, limit) => arr.slice(-limit),
+      isOtherPersonaPureChatMsg: () => false,
+    },
+    slimHistoricalReply: (s) => String(s || '').slice(0, 100),
+    foldOldJsonPatchBlocksForApi: (s) => String(s || ''),
+    MKW_FileLibrary: { getPlannerBasket: (k) => (k === 'planner-key' ? refs : []), resolveRefs: (k) => (k === 'planner-key' ? refs : []) },
+    getPlannerTechSelection: () => ({ preset: [], regex: [], scripts: [] }),
+    extractChatFloors: () => ({ count: 0, text: '' }),
+  };
+  vm.runInNewContext(budgetSrc + '\nglobalThis.__BUD = updateWbBudgetBadge;', budgetSandbox, { filename: 'workbenchBudget.test.js' });
+  const B = budgetSandbox.__BUD;
+  const b15 = B(modal);
+  keepRounds = 25;
+  const b25 = B(modal);
+  assert.equal(b15.histKeepRounds, 15, '预算应读取 keepRounds=15');
+  assert.equal(b25.histKeepRounds, 25, '预算应读取 keepRounds=25');
+  assert.ok(b25.histTokens > b15.histTokens, '历史 Token 应随工作轮数窗口变化');
+  refs = [{ id: 'fl_big', name: 'big.txt', content: '甲'.repeat(200000) }];
+  const bBig = B(modal);
+  assert.ok(bBig.refsTokens > 50000, '200KB 文件篮正文不得再按 16k 截断');
+}
+
+{
+  // 文件篮抽屉 Token 摘要也必须全量统计，不能残留 12 份 / 16000 字旧口径
+  const uiSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchUiHelpers.js'), 'utf8');
+  const files = Array.from({ length: 13 }, (_, i) => ({ id: 'f' + i, name: 'file' + i + '.txt', content: 'x'.repeat(10000), enabled: true }));
+  const uiSandbox = {
+    console, setTimeout, clearTimeout, structuredClone,
+    esc: (s) => String(s ?? ''),
+    estimateAttachmentTokens: (s) => String(s || '').length,
+    estimateTokens: (s) => String(s || '').length,
+    MKW_FileLibrary: { getCached: () => files, getPlannerBasket: () => files, getCardKey: () => 'k' },
+    window: {}, document: {},
+  };
+  vm.runInNewContext(uiSrc + '\nglobalThis.__WBUI = { renderWorkbenchRefsDrawerHtml, _estWbBasketFileTok };', uiSandbox, { filename: 'workbenchRefsUi.test.js' });
+  const WBU = uiSandbox.__WBUI;
+  assert.equal(WBU._estWbBasketFileTok(files[0]), 10000, '文件篮单文件 Token 不得再截 16k');
+  const drawerHtml = WBU.renderWorkbenchRefsDrawerHtml();
+  assert.ok(drawerHtml.includes('已启用 13/13'), '文件篮抽屉应显示全部启用文件');
+  assert.ok(drawerHtml.includes('~13.0万'), '文件篮抽屉应合计全部 13 份文件 Token');
+}
+
+{
+  // 静态护栏
+  const promptSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchChatPrompt.js'), 'utf8');
+  const uiSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchChatUi.js'), 'utf8');
+  const applySrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchApplyFlow.js'), 'utf8');
+  const reviewSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchReviewEvents.js'), 'utf8');
+  const autoDiagUiSrc = fs.readFileSync(path.join(ROOT, 'src/modules/diag_assistant/autoDiagUi.js'), 'utf8');
+  const assemblerSrc = fs.readFileSync(path.join(ROOT, 'src/assembler.js'), 'utf8');
+  const uiHelpersSrc = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchUiHelpers.js'), 'utf8');
+  const lorebookSrc = fs.readFileSync(path.join(ROOT, 'src/lorebookService.js'), 'utf8');
+  assert.ok(promptSrc.includes("fileId=' + String(f.id"), '策划文件头应带 fileId');
+  assert.ok(!promptSrc.includes('refs.slice(0, 12)'), '策划文件篮不得再限制 12 份');
+  assert.ok(promptSrc.includes('sourceFromFile'), '策划提示词应含引用写入协议');
+  assert.ok(uiSrc.includes('MKW_FileSourceResolver.resolveOperations'), '详情预览应统一解析引用');
+  assert.ok(applySrc.includes('MKW_FileSourceResolver.resolveOperations'), '直接应用应统一解析引用');
+  assert.ok(reviewSrc.includes('MKW_FileSourceResolver.resolveOperations'), '复盘应用应重新解析引用');
+  assert.ok(assemblerSrc.includes('src/core/fileSourceResolver.js'), '解析模块应进入构建顺序');
+  assert.ok(autoDiagSrc.includes('ruleAudit') && autoDiagSrc.includes('variableOps'), '质检提示词与解析应支持 ruleAudit/variableOps');
+  assert.ok(autoDiagSrc.includes('function getDiagMaxTries'), '失败重试上限应有独立规则');
+  assert.ok(autoDiagSrc.includes('ensureStatusBarForFloor(floor'), '自动触发时应先保证状态栏');
+  assert.ok(autoDiagSrc.includes('if (isAuto && settings.autoApply)'), '自动应用必须同时满足后台自动和自动应用开关');
+  assert.ok(autoDiagSrc.includes('if (fix.ruleDriven === true) return true;'), '规则驱动更新不受旧阈值降级');
+  assert.ok(autoDiagSrc.includes('assessRuleAuditCoverage') && autoDiagSrc.includes('canAutoApplyVariableFix'), '规则审计覆盖与自动应用门控应存在');
+  assert.ok(autoDiagUiSrc.includes('ruleAudit') && autoDiagUiSrc.includes('规则审计未覆盖'), '质检卡片应展示规则审计和缺项警告');
+  assert.ok(!uiHelpersSrc.includes('body.length > 16000 ? body.slice(0, 16000)'), '文件篮抽屉不得再按 16k 截断');
+  assert.ok(!uiHelpersSrc.includes('activeFiles.slice(0, 12)'), '文件篮抽屉不得只统计前 12 份');
+  assert.ok(lorebookSrc.indexOf('../../../../scripts/world-info.js') >= 0
+    && lorebookSrc.indexOf('../../../../scripts/world-info.js') < lorebookSrc.indexOf('../../../world-info.js'), '世界书探测应优先 scripts/world-info.js');
+}
+
+console.log('PASS 2.4.6 regression: sourceFromFile + QA rules/coverage/status + budget key + existing regressions');

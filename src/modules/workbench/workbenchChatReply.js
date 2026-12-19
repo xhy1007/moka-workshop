@@ -35,7 +35,10 @@ function classifyChatTurnError(err) {
       };
     } else if (classifiedErr) {
       const errTitle = String(classifiedErr.title || '请求体超出上游上下文限制').trim();
-      const errAdvice = String(classifiedErr.advice || classifiedErr.detail || classifiedErr.message || '').trim();
+      let errAdvice = String(classifiedErr.advice || classifiedErr.detail || classifiedErr.message || '').trim();
+      if (/开启工具|按需目录/.test(errAdvice)) {
+        errAdvice = '当前勾选内容总体积超出接口限制，可取消勾选非必要文件或精简历史后重试。';
+      }
       const friendlyMsg = errAdvice ? `${errTitle}\n${errAdvice}` : errTitle;
       toastErrMsg = errAdvice ? `${errTitle}：${errAdvice}` : errTitle;
       errBubble = {

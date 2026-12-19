@@ -982,6 +982,231 @@ const MKW_AutoDiag = (function () {
     return sanitizePatchValue(out);
   }
 
+  // v2.4.5：规则驱动变量操作（set / delta / replace / remove / reset）与严格路径处理
+  function splitVariablePath(pathStr) {
+    const s = String(pathStr ?? '').trim();
+    if (!s || s === '/' || s === '$') return [];
+    const noLead = s.replace(/^\/+/, '');
+    return noLead.split(/[/.]/).map((x) => x.trim()).filter(Boolean);
+  }
+
+  function getVariablePathInfo(root, segs) {
+    let cur = root;
+    for (const seg of segs) {
+      if (Array.isArray(cur)) {
+        if (!/^\d+$/.test(seg)) return { exists: false, value: undefined };
+        const idx = Number(seg);
+        if (idx < 0 || idx >= cur.length || !(idx in cur)) return { exists: false, value: undefined };
+        cur = cur[idx];
+      } else if (cur && typeof cur === 'object') {
+        if (isUnsafePatchKey(seg) || !Object.prototype.hasOwnProperty.call(cur, seg)) return { exists: false, value: undefined };
+        cur = cur[seg];
+      } else {
+        return { exists: false, value: undefined };
+      }
+    }
+    return { exists: true, value: cur };
+  }
+
+  function setVariablePathExact(root, segs, value) {
+    if (!segs.length) return false;
+    let cur = root;
+    for (let i = 0; i < segs.length - 1; i++) {
+      const seg = segs[i];
+      const nextSeg = segs[i + 1];
+      if (Array.isArray(cur)) {
+        if (!/^\d+$/.test(seg)) return false;
+        const idx = Number(seg);
+        if (!cur[idx] || typeof cur[idx] !== 'object') {
+          cur[idx] = /^\d+$/.test(nextSeg) ? [] : {};
+        }
+        cur = cur[idx];
+      } else if (cur && typeof cur === 'object') {
+        if (isUnsafePatchKey(seg)) return false;
+        if (!Object.prototype.hasOwnProperty.call(cur, seg) || !cur[seg] || typeof cur[seg] !== 'object') {
+          cur[seg] = /^\d+$/.test(nextSeg) ? [] : {};
+        }
+        cur = cur[seg];
+      } else {
+        return false;
+      }
+    }
+    const last = segs[segs.length - 1];
+    if (Array.isArray(cur)) {
+      if (!/^\d+$/.test(last)) return false;
+      cur[Number(last)] = sanitizePatchValue(value);
+      return true;
+    }
+    if (!cur || typeof cur !== 'object' || isUnsafePatchKey(last)) return false;
+    cur[last] = sanitizePatchValue(value);
+    return true;
+  }
+
+  function removeVariablePath(root, segs) {
+    if (!segs.length) return false;
+    const parentSegs = segs.slice(0, -1);
+    const parentInfo = getVariablePathInfo(root, parentSegs);
+    if (!parentInfo.exists || !parentInfo.value || typeof parentInfo.value !== 'object') return false;
+    const last = segs[segs.length - 1];
+    if (Array.isArray(parentInfo.value)) {
+      if (!/^\d+$/.test(last)) return false;
+      const idx = Number(last);
+      if (idx < 0 || idx >= parentInfo.value.length) return false;
+      parentInfo.value.splice(idx, 1);
+      return true;
+    }
+    if (isUnsafePatchKey(last) || !Object.prototype.hasOwnProperty.call(parentInfo.value, last)) return false;
+    delete parentInfo.value[last];
+    return true;
+  }
+
+  function normalizeVariableOpList(rawOps) {
+    const ops = [];
+    const errors = [];
+    if (!Array.isArray(rawOps)) return { ops, errors };
+    for (let i = 0; i < rawOps.length; i++) {
+      const raw = rawOps[i];
+      if (!raw || typeof raw !== 'object') { errors.push('variableOps[' + i + '] 不是合法对象'); continue; }
+      const op = String(raw.op ?? raw.operation ?? raw.action ?? raw.type ?? '').trim().toLowerCase();
+      if (!['set', 'delta', 'replace', 'remove', 'reset'].includes(op)) {
+        errors.push('variableOps[' + i + '] 不支持操作: ' + (op || '空'));
+        continue;
+      }
+      const path = String(raw.path ?? raw.key ?? raw.target ?? '').trim();
+      const segs = splitVariablePath(path);
+      if (op !== 'reset' && segs.length === 0) {
+        errors.push('variableOps[' + i + '] 缺少 path');
+        continue;
+      }
+      if (segs.some((s) => isUnsafePatchKey(s))) {
+        errors.push('variableOps[' + i + '] 含非法路径键');
+        continue;
+      }
+      if (op === 'delta' && (typeof raw.value !== 'number' || !Number.isFinite(raw.value))) {
+        errors.push('variableOps[' + i + '] delta 需要数值 value');
+        continue;
+      }
+      if ((op === 'set' || op === 'replace') && raw.value === undefined) {
+        errors.push('variableOps[' + i + '] 缺少 value');
+        continue;
+      }
+      ops.push({
+        op,
+        path,
+        segs,
+        ...(raw.value !== undefined ? { value: sanitizePatchValue(raw.value) } : {}),
+        rule: String(raw.rule || raw.ruleName || raw.rule_name || '').trim(),
+        reason: String(raw.reason || raw.evidence || raw.basis || '').trim(),
+      });
+    }
+    return { ops, errors };
+  }
+
+  function normalizeRuleAuditList(rawList) {
+    const out = [];
+    if (!Array.isArray(rawList)) return out;
+    for (const raw of rawList) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rule = String(raw.rule || raw.ruleName || raw.name || raw.entry || '').trim();
+      const rawStatus = String(raw.status || raw.result || '').trim().toLowerCase();
+      const statusMap = {
+        applied: 'applied', '已执行': 'applied', '已应用': 'applied', done: 'applied',
+        not_triggered: 'not_triggered', 'not triggered': 'not_triggered', '未触发': 'not_triggered', '未发生': 'not_triggered', skipped: 'not_triggered',
+        blocked: 'blocked', '阻塞': 'blocked', '缺少依据': 'blocked', failed: 'blocked'
+      };
+      const status = statusMap[rawStatus] || 'blocked';
+      if (!rule && !rawStatus) continue;
+      out.push({
+        rule,
+        trigger: String(raw.trigger || raw.condition || raw.reason || '').trim(),
+        status,
+        reason: String(raw.reason || raw.evidence || raw.detail || '').trim(),
+      });
+    }
+    return out;
+  }
+
+  function normalizeRuleCoverageKey(text) {
+    return String(text || '')
+      .replace(/\[[^\]]*\]/g, '')
+      .replace(/[\s:：·|/\\,，。.!?！？、;；()（）【】《》"'“”‘’\-—_]+/g, '')
+      .toLowerCase();
+  }
+
+  function assessRuleAuditCoverage(parsed, expectedRules) {
+    const expected = Array.from(new Set((Array.isArray(expectedRules) ? expectedRules : [])
+      .map((x) => String(x || '').trim()).filter(Boolean)));
+    if (!parsed || expected.length === 0) return { expected, missing: [] };
+    const audit = Array.isArray(parsed.ruleAudit) ? parsed.ruleAudit
+      : (Array.isArray(parsed.variableFix?.ruleAudit) ? parsed.variableFix.ruleAudit : []);
+    const auditKeys = audit
+      .map((x) => normalizeRuleCoverageKey(x && (x.rule || x.ruleName || x.name)))
+      .filter(Boolean);
+    const missing = expected.filter((name) => {
+      const ek = normalizeRuleCoverageKey(name);
+      if (!ek) return false;
+      return !auditKeys.some((ak) => ak.includes(ek) || ek.includes(ak));
+    });
+    return { expected, missing };
+  }
+
+  function applyVariableOpsToStat(baseStat, ops, initialStat) {
+    let working = sanitizePatchValue(safeCloneFrom(baseStat || {}));
+    const appliedPaths = [];
+    if (ops.length === 0) return { ok: false, reason: '变量操作列表为空', errors: ['变量操作列表为空'] };
+    for (let i = 0; i < ops.length; i++) {
+      const item = ops[i];
+      const segs = Array.isArray(item.segs) ? item.segs : splitVariablePath(item.path);
+      const op = String(item.op || '').toLowerCase();
+      const isRoot = segs.length === 0;
+      if (op === 'reset') {
+        if (!initialStat || typeof initialStat !== 'object') {
+          return { ok: false, reason: '缺少初始变量，无法执行 reset', errors: ['缺少初始变量，无法执行 reset'] };
+        }
+        if (isRoot) {
+          working = sanitizePatchValue(safeCloneFrom(initialStat));
+          appliedPaths.push('/');
+          continue;
+        }
+        const initInfo = getVariablePathInfo(initialStat, segs);
+        if (!initInfo.exists) {
+          return { ok: false, reason: '原初始变量中不存在要重置的路径：' + item.path, errors: ['reset 路径不在初始变量中'] };
+        }
+        if (!setVariablePathExact(working, segs, initInfo.value)) {
+          return { ok: false, reason: 'reset 路径写入失败：' + item.path, errors: ['reset 写入失败'] };
+        }
+        appliedPaths.push('/' + segs.join('/'));
+        continue;
+      }
+      if (isRoot) return { ok: false, reason: op + ' 操作不允许空 path', errors: [op + ' 缺少路径'] };
+      if (op === 'set') {
+        if (!setVariablePathExact(working, segs, item.value)) return { ok: false, reason: 'set 写入失败：' + item.path, errors: ['set 写入失败'] };
+      } else if (op === 'replace') {
+        const info = getVariablePathInfo(working, segs);
+        if (!info.exists) return { ok: false, reason: 'replace 目标不存在：' + item.path, errors: ['replace 目标不存在'] };
+        if (!setVariablePathExact(working, segs, item.value)) return { ok: false, reason: 'replace 写入失败：' + item.path, errors: ['replace 写入失败'] };
+      } else if (op === 'delta') {
+        const info = getVariablePathInfo(working, segs);
+        if (!info.exists || typeof info.value !== 'number' || !Number.isFinite(info.value) || typeof item.value !== 'number') {
+          return { ok: false, reason: 'delta 目标不是数值：' + item.path, errors: ['delta 目标不是数值'] };
+        }
+        if (!setVariablePathExact(working, segs, info.value + item.value)) return { ok: false, reason: 'delta 写入失败：' + item.path, errors: ['delta 写入失败'] };
+      } else if (op === 'remove') {
+        if (!getVariablePathInfo(working, segs).exists) return { ok: false, reason: 'remove 目标不存在：' + item.path, errors: ['remove 目标不存在'] };
+        if (!removeVariablePath(working, segs)) return { ok: false, reason: 'remove 删除失败：' + item.path, errors: ['remove 删除失败'] };
+      }
+      appliedPaths.push('/' + segs.join('/'));
+    }
+    return { ok: true, finalStat: sanitizePatchValue(working), appliedPaths };
+  }
+
+  function safeCloneFrom(v) {
+    if (v === null || v === undefined || typeof v !== 'object') return v;
+    try { return structuredClone(v); } catch {}
+    try { return JSON.parse(JSON.stringify(v)); } catch {}
+    return Array.isArray(v) ? v.slice() : { ...v };
+  }
+
   // 严格判定是否属于「纯闲聊轻装分流」：自动诊断(isAuto)与「诊本楼」(空指令) 100% 永不进入闲聊分流
   function isCasualDiagPrompt(userPrompt, isAuto = false) {
     if (isAuto) return false;
@@ -1095,10 +1320,23 @@ const MKW_AutoDiag = (function () {
 
   function isAutoApplicableDiagFix(fix) {
     if (!fix || typeof fix !== 'object' || !fix.needed) return false;
+    if (Array.isArray(fix.opErrors) && fix.opErrors.length > 0) return false;
+    if (fix.ruleDriven === true) return true;
     if (fix.hardError === false) return false;
     if (fix.needsConfirm === true) return false;
     if (normalizeConfidenceValue(fix.confidence) === 'low') return false;
     return true;
+  }
+
+  function canAutoApplyVariableFix({ isAuto = false, settings = {}, parsed = null } = {}) {
+    if (!isAuto || !settings || !settings.autoApply) return false;
+    if (!parsed || !parsed.variableFix) return false;
+    if (Array.isArray(parsed.ruleCoverageMissing) && parsed.ruleCoverageMissing.length > 0) return false;
+    return isAutoApplicableDiagFix(parsed.variableFix);
+  }
+
+  function getDiagMaxTries(retryOnFail) {
+    return retryOnFail ? 2 : 1;
   }
 
   function parseDiagJson(rawText) {
@@ -1132,6 +1370,7 @@ const MKW_AutoDiag = (function () {
       o && typeof o === 'object' && (
         o.messageFix !== undefined || o.message_fix !== undefined || o.msgFix !== undefined ||
         o.variableFix !== undefined || o.variable_fix !== undefined || o.varFix !== undefined ||
+        o.variableOps !== undefined || o.variable_ops !== undefined || o.ruleAudit !== undefined || o.rule_audit !== undefined ||
         (o.patch !== undefined && typeof o.patch === 'object') ||
         o.variableSuggestions !== undefined || o.variable_suggestions !== undefined ||
         o.varSuggestions !== undefined || o.messageSuggestions !== undefined ||
@@ -1155,10 +1394,20 @@ const MKW_AutoDiag = (function () {
         const vf = obj.variableFix || obj.variable_fix || obj.varFix || (obj.patch && !obj.messageFix ? { needed: true, patch: obj.patch, reason: obj.reason || obj.summary } : {});
         const rawVarPatch = vf.patch ?? vf.patches ?? vf.updates ?? vf.changes ?? vf.data ?? vf.stat_data;
         const patchObj = normalizeVariablePatchInput(rawVarPatch);
+        const rawVarOps = Array.isArray(obj.variableOps) ? obj.variableOps
+          : (Array.isArray(obj.variable_ops) ? obj.variable_ops
+            : (Array.isArray(vf.variableOps) ? vf.variableOps
+              : (Array.isArray(vf.variable_ops) ? vf.variable_ops
+                : (Array.isArray(vf.ops) ? vf.ops : []))));
+        const opNorm = normalizeVariableOpList(rawVarOps);
+        const ruleAudit = normalizeRuleAuditList(
+          obj.ruleAudit || obj.rule_audit || vf.ruleAudit || vf.rule_audit || []
+        );
+        const hasOps = opNorm.ops.length > 0;
         const varNeedsConfirm = vf.needsConfirm === true || vf.needs_confirm === true || vf.pending === true;
         const varConfidence = normalizeConfidenceValue(vf.confidence ?? vf.conf ?? '');
         const varHardFlag = readFixHardFlag(vf);
-        const varHard = Object.keys(patchObj).length > 0 && !varNeedsConfirm && varConfidence !== 'low' && varHardFlag !== false;
+        const varHard = hasOps || (Object.keys(patchObj).length > 0 && !varNeedsConfirm && varConfidence !== 'low' && varHardFlag !== false);
         const suggestions = collectParsedSuggestions(obj);
         if (!msgHard && patches.length > 0) {
           for (const p of patches) {
@@ -1206,6 +1455,8 @@ const MKW_AutoDiag = (function () {
         return {
           summary: String(obj.summary || '').trim(),
           ...(obj.verdict || obj.result ? { verdict: String(obj.verdict || obj.result || '').trim() } : {}),
+          ruleAudit,
+          variableOps: hasOps ? opNorm.ops : [],
           messageFix: {
             needed: msgHard,
             reason: msgHard ? String(mf.reason || '检测到格式/思维链异常') : String(mf.reason || '无异常'),
@@ -1218,13 +1469,17 @@ const MKW_AutoDiag = (function () {
           },
           variableFix: {
             needed: varHard,
-            reason: varHard ? String(vf.reason || '检测到变量需修正') : String(vf.reason || '无异常'),
-            patch: varHard ? patchObj : {},
-            confidence: varConfidence,
+            reason: varHard ? String(vf.reason || '规则驱动的变量更新') : String(vf.reason || '无异常'),
+            patch: (!hasOps && varHard) ? patchObj : {},
+            ops: hasOps ? opNorm.ops : [],
+            ruleAudit,
+            ruleDriven: hasOps,
+            ...(opNorm.errors.length > 0 ? { opErrors: opNorm.errors } : {}),
+            confidence: hasOps ? 'high' : varConfidence,
             evidence: String(vf.evidence ?? vf.basis ?? vf.rule ?? '').trim(),
             whyMust: String(vf.whyMust ?? vf.why_must ?? '').trim(),
-            needsConfirm: Boolean(varNeedsConfirm),
-            hardError: varHard
+            needsConfirm: hasOps ? false : Boolean(varNeedsConfirm),
+            hardError: hasOps ? true : varHard
           },
           variableSuggestions,
           messageSuggestions
@@ -1238,7 +1493,7 @@ const MKW_AutoDiag = (function () {
     if (typeof cleanAssistantDisplayText === 'function') {
       const resClean = cleanAssistantDisplayText(
         rawText,
-        (obj) => Boolean(obj && (obj.messageFix !== undefined || obj.variableFix !== undefined || typeof obj.summary === 'string'))
+        (obj) => Boolean(obj && (obj.messageFix !== undefined || obj.variableFix !== undefined || obj.variableOps !== undefined || obj.ruleAudit !== undefined || typeof obj.summary === 'string'))
       );
       return resClean.text;
     }
@@ -1331,27 +1586,37 @@ const MKW_AutoDiag = (function () {
     } catch {}
 
     const systemPrompt = [
-      '你是酒馆「幕后工坊 · 质检双轨审校专家」。你必须在单次回复中严格遵循以下审校思维链：',
+      '你是酒馆「幕后工坊 · 质检规则结算专家」。你的本职不是只查明显错误，而是每轮主剧情新正文后的变量结算器：完整读取角色卡变量规则，结合上一份有效状态、本轮正文与必要前情，逐项执行规则并输出可校验的变量操作。',
       '【第0步·GM 最高豁免 & 跨模块边界拦截（最高优先级）】',
-      '  - (A) 跨模块拦截：本模块只负责审校当前楼层正文技术异常与读写实时变量 stat_data，无权修改角色卡设定、世界书条目、正则脚本或执行同人套皮。若玩家要求「新增/修改人设、写进世界书、做美化正则/脚本或套皮」，请礼貌说明当前处于「🩺 质检」模块，引导玩家切换到「🛠️ 策划」或「🎭 选角」操作，并输出双 needed: false 的空补丁，严禁假装已修改或把人设乱塞进 stat_data。',
-      '  - (B) GM 批量改数豁免：若玩家在本次附加指令中明确要求直接修改/批量调整变量（如「把所有女角色好感拉满」「给我加 10000 金币」），视为 GM 最高指令——无条件按玩家意图生成 variableFix.patch，**直接豁免第 1~2 步的剧情依据与单回合增减幅上限限制**；仅需严守第 3 步键名/数据类型结构，并顺带同步规则中明确绑定的阶段/称号联动字段。若某角色的性别或归属在当前上下文中无法确认，仅修改能确认的角色，并在审校正文中如实点出未确认名单，绝不盲猜误改。',
+      '  - (A) 跨模块拦截：本模块只负责审校当前楼层正文技术异常与读写实时变量 stat_data，无权修改角色卡设定、世界书条目、正则脚本或执行同人套皮。若玩家要求「新增/修改人设、写进世界书、做美化正则/脚本或套皮」，请礼貌说明当前处于「🩺 质检」模块，引导玩家切换到「🛠️ 策划」或「🎭 选角」操作，并输出空操作，严禁假装已修改或把人设乱塞进 stat_data。',
+      '  - (B) GM 批量改数豁免：若玩家在本次附加指令中明确要求直接修改/批量调整变量（如「把所有女角色好感拉满」「给我加 10000 金币」），视为 GM 最高指令——按玩家意图生成 variableOps，直接豁免剧情依据与单回合增减幅限制；但必须严守键名/数据类型，并顺带同步规则明确绑定的阶段/称号联动字段。若某角色的性别或归属在当前上下文中无法确认，只修改能确认的角色，并在审校正文中如实点出未确认名单。',
       '  - (C) 未知第三方插件防盲猜：若玩家要求排查或修复与某个外部第三方插件/数据库/模板的兼容性，但当前上下文未提供该插件的实际规则、字段结构或样例，绝不盲猜或编造字段名与语法，直接提醒玩家先粘贴或附上对应模板、样例或文档后再行诊断。',
-      '【第1步·完整通读与时间线划界】必须从头到尾完整通读「本轮待诊断楼层」的全部段落（严禁因为正文篇幅长而只看开头或跳过结尾转折），并严格区分「历史前情」与「本轮待诊断楼层」——只提取本轮待诊断楼层中新发生的剧情推进与状态变化，历史前情中已结算的旧事件严禁重复加减。',
-      '【第2步·证据门槛与三级结论（核心）】只做「有证据才下结论」的复核，不做「全树穷举找差异」。结合卡内变量规则与本轮命中的世界书设定，以「剧情发生前的完整变量快照（基准态 stat_data）」为参照，把发现严格分为三级：',
-      '  （1）明确错误（硬错误，唯一可写入现有 messageFix / variableFix.patch 的类别）：仅限标签/状态栏结构损坏、字段缺失或类型错误、规则明确要求的联动字段未更新、正文明确数值与变量直接矛盾等，能由原文或规则直接证实的情况。每一项进入补丁的修改必须在 reason/evidence 中写明对应原文或规则依据、为什么是必须改而不是「剧情上更合理」、以及置信度（high/medium/low）。',
-      '  （2）待确认建议（只提示、绝不写入补丁、不自动应用）：从剧情推算数量、物品归属转移、剧情结算补账、缺少明确规则依据、或需要玩家/作者自行判断是否采纳的内容，全部放入 variableSuggestions（正文类放 messageSuggestions）；每项须写明 key 路径、建议值、reason、evidence（原文/规则依据）、whyMust、confidence（high/medium/low）、needsConfirm:true。只能靠推算或推测得出的内容，严禁放进 variableFix.patch 或 messageFix.patches。',
-      '  （3）复核通过：通读后没有明确错误时，允许 messageFix.needed:false 且 variableFix.needed:false（patches/patch 留空），并在说明中明确写「无异常 / 复核通过」；不要为了显得认真而把「还能更好」「剧情上似乎应该变化」硬凑成错误或补丁。',
-      '  - 不再要求把每处剧情变动都写入补丁；证据只够推测的宁可不写。若「本楼已确认/已应用修正清单」中的条目没有新的原文证据或规则依据，不得再次提出（既不得写进补丁，也不得再列为待确认建议）。',
-      '【第3步·严守数据结构】严格沿用现有变量树的原键名、原层级与原数据类型；局部对象只输出变更字段（插件会深度合并），若修改数组必须保留未删的旧元素；除非规则明确允许新增物品/NPC，严禁自创顶层键名。',
+      '【第1步·完整通读与时间线划界】必须从头到尾完整通读「本轮待诊断楼层」的全部段落，并区分「历史前情」与「本轮待诊断楼层」：本轮新发生的剧情推进、状态变化、时间跨越才作为结算依据，历史前情里已结算的旧事件不重复加减；但需要跨天/跨轮结算的规则，可以依据前情确定触发条件与已有值。',
+      '【第2步·按规则逐项结算（核心）】',
+      '  (1) 规则包中每一条规则都必须执行：规则明确要求的日期推进、每日新闻、周期计数、跨夜结算、数值/称号/阶段联动、物品获得/消耗/归属转移、数组上限裁剪、删除/覆盖/重置等，都以「剧情发生前的完整变量快照（基准态 stat_data）」为基准，结合本轮正文和必要前情逐项结算。规则本身就是依据：规则要求每天更新日期、超过 5 条删除最早、达到阈值改称号时，不需要正文逐字写出结果，必须自己计算。',
+      '  (2) 允许规则驱动的概括/派生：每日新闻、阶段称号、周期汇总等允许根据本轮剧情提炼；只要规则要求且有正文/前情依据，就属于必做更新，不能以「需要推算」「低置信」放进待确认建议。',
+      '  (3) 只有规则要求、但正文/前情/状态确实完全缺失依据的具体字段才可标为 blocked，并且只阻塞该字段，必须先完成其余规则；规则未要求、纯属可选创作取舍的内容才放进 variableSuggestions/messageSuggestions。禁止用「无异常」掩盖规则未执行。',
+      '  (4) ruleAudit 必须覆盖规则包中的全部规则，状态使用 applied / not_triggered / blocked，并写明触发条件与执行依据；命中规则时必须产出对应 variableOps，或明确 blocked 及缺什么。',
+      '  (5) messageFix 仍只修技术性正文/美化标签错误；状态栏归变量轨与程序刷新，不在正文手写。',
+      '【第3步·变量操作协议（必须使用 variableOps）】每个操作对象：{ op: "set|delta|replace|remove|reset", path: "字段路径", value: 新值, rule: "命中的规则", reason: "本轮正文/规则依据" }。',
+      '  - path 使用点号路径或 JSON Pointer，例如「角色.林晚晴.好感度」或「/角色/林晚晴/好感度」，不要带 stat_data 前缀。',
+      '  - set：设置字段/叶值（对象或数组值按整体覆盖）；delta：数值增减；replace：整体覆盖已有对象/数组/标量，不深度合并；remove：删除字段（数组删除请优先给最终数组 replace）；reset：按初始变量重置整棵树或指定子树（整树 reset 可省略 path）。',
+      '  - 严格沿用现有变量树的原键名、原层级与原数据类型；不擅自新增规则没允许的顶层字段；操作按数组顺序执行。',
+      '  - 没有规则触发时 variableOps 可以为空，但仍必须输出 ruleAudit，并保证上方程序能唤起本轮状态栏。',
       '【第4步·正文/美化审校红线】明确区分两类组件：(1) MVU 仪表盘/状态栏由 stat_data 变量驱动，归变量轨管，绝不在正文手写状态栏；(2) 主预设自带的正文美化块（如「场景概览」「抉择时刻」等剧情卡片）由正文模型生成——只要外层标签闭合、能被正则正常渲染，严禁改动其中的任何描写或选项文案！仅当开启正文轨且出现未闭合 <think>、爆思维链、美化标签残缺/未闭合导致裸露源码等纯技术异常时，才可只修补外层标签壳并原样保留内部文字；若无格式异常，messageFix.needed 必须为 false 且 patches 为 []。',
-      '【第5步·双段输出格式】先输出自然清晰的中文审校说明（严禁在正文里背诵“GM最高豁免通道/证据门槛/深度合并”等内部规则词；复核通过请明确写「无异常 / 复核通过」；若有待确认建议请单独说明「不计入自动应用」），然后在回复最末尾静默附带一个严格 ```json 代码块：',
+      '【第5步·双段输出格式】先输出自然清晰的中文结算说明（说明哪些规则已执行、哪些未触发、哪些阻塞；不要背诵内部规则词），然后在回复最末尾静默附带一个严格 ```json 代码块：',
       '```json',
       '{',
-      '  "summary": "一句话诊断结论（复核通过时写无异常/复核通过）",',
+      '  "summary": "一句话结算结论",',
+      '  "ruleAudit": [',
+      '    { "rule": "规则条目/字段规则名", "trigger": "本轮命中条件", "status": "applied|not_triggered|blocked", "reason": "执行依据或缺什么" }',
+      '  ],',
+      '  "variableOps": [',
+      '    { "op": "set|delta|replace|remove|reset", "path": "字段路径", "value": "新值（remove 可省略，reset 整树可省略 path）", "rule": "命中的规则", "reason": "剧情/规则依据" }',
+      '  ],',
       '  "messageFix": { "needed": false, "reason": "无异常或修改原因", "evidence": "原文/规则依据", "confidence": "high|medium|low", "patches": [] },',
-      '  "variableFix": { "needed": false, "reason": "无异常或明确错误原因", "evidence": "原文/规则依据", "confidence": "high|medium|low", "patch": {} },',
       '  "variableSuggestions": [',
-      '    { "key": "字段路径", "suggested": "建议值或说明", "reason": "为何值得考虑", "evidence": "原文/规则依据", "whyMust": "为何是必须改而非剧情上合理", "confidence": "high|medium|low", "needsConfirm": true }',
+      '    { "key": "字段路径", "suggested": "建议值或阻塞说明", "reason": "为何值得考虑/为何阻塞", "evidence": "原文/规则依据", "whyMust": "为何必须确认", "confidence": "high|medium|low", "needsConfirm": true }',
       '  ],',
       '  "messageSuggestions": []',
       '}',
@@ -1362,6 +1627,7 @@ const MKW_AutoDiag = (function () {
       `本次诊断开启轨道：正文/美化诊断=${runMsg ? '开启' : '关闭'}；变量诊断=${runVar ? '开启' : '关闭'}。`
     ];
     const tokenStats = { total: 0, floors: 0, card: 0, regex: 0, vars: 0, wb: 0, note: 0 };
+    let ruleAuditTargets = [];
     const pushPart = (cat, text) => {
       parts.push(text);
       const t = estimateTokens(text);
@@ -1510,6 +1776,21 @@ const MKW_AutoDiag = (function () {
       if (skipKeys.length > 0) {
         parts.push(`=== 卡内脚本刚改过的字段（请跳过不要覆盖） ===\n${skipKeys.join(', ')}`);
       }
+
+      // 规则包补齐：角色卡内与变量系统相关的脚本/正则也作为只读规则参考完整带入。
+      try {
+        const VAR_REF_SIG = /\bstat_data\b|<UpdateVariable>|UpdateVariable|insertOrAssignVariables|replaceVariables|getVariables|registerMvuSchema|z\.object|变量更新|变量规则|变量结构|初始变量|getvar|setvar|incvar|decvar/i;
+        const varScripts = (Array.isArray(cardInfo?.helperScripts) ? cardInfo.helperScripts : [])
+          .filter((s) => s && VAR_REF_SIG.test(String(s.name || '') + '\n' + String(s.content || '')));
+        if (varScripts.length > 0) {
+          pushPart('vars', `=== 角色卡变量脚本与变量结构参考（只读，必须按其中的 schema/初始值/更新规则执行） ===\n${varScripts.map((s) => `[${s.name || s.id || '未命名脚本'}]\n${String(s.content || '')}`).join('\n\n')}`);
+        }
+        const varRx = (Array.isArray(cardInfo?.regexScripts) ? cardInfo.regexScripts : [])
+          .filter((r) => r && VAR_REF_SIG.test(String(r.scriptName || '') + '\n' + String(r.findRegex || '') + '\n' + String(r.replaceString || '')));
+        if (varRx.length > 0) {
+          pushPart('vars', `=== 角色卡变量正则/状态栏规则参考（只读，不可修改正则本身） ===\n${varRx.map((r) => `[${r.scriptName || r.id || '未命名正则'}] find=${String(r.findRegex || '')}\nreplace=${String(r.replaceString || '')}`).join('\n\n')}`);
+        }
+      } catch {}
     }
 
     // 世界书：自动漏斗始终生效（变量规则白名单/蓝灯/本轮命中），玩家手动勾选作为追加项，不替换自动规则
@@ -1540,6 +1821,15 @@ const MKW_AutoDiag = (function () {
       if (autoFiltered.length > 0) {
         pushPart('wb', `=== 自动精准筛选的世界书规则与本轮命中设定（共 ${autoFiltered.length} 条） ===\n${autoFiltered.map((x) => `[${x.layer} · ${x.book} · ${x.entry.comment}${x.entry.disable ? ' · 已禁用/未生效' : ''}]\n${x.entry.content}`).join('\n\n')}`);
       }
+      if (runVar) {
+        ruleAuditTargets = Array.from(new Set(autoPicked
+          .filter((x) => x && x.layer === '规则白名单' && x.entry && x.entry.comment)
+          .map((x) => String(x.entry.comment).trim())
+          .filter((name) => name && !/\[initvar\]|\[InitialVariables\]|@@initial_variables|变量初始化/i.test(name))));
+        if (ruleAuditTargets.length > 0) {
+          pushPart('wb', `=== 规则审计必含条目（ruleAudit 的 rule 必须逐个包含以下条目名，可附带字段/子规则名） ===\n${ruleAuditTargets.map((n) => '- ' + n).join('\n')}`);
+        }
+      }
     }
 
     const confirmedFixList = getConfirmedFixesForFloor(floorIdx);
@@ -1556,9 +1846,9 @@ const MKW_AutoDiag = (function () {
     const pinNote = getCardPinNote();
     if (pinNote) pushPart('note', `=== 玩家本卡固定备注（长期有效，必须遵守） ===\n${pinNote}`);
     if (userPrompt) parts.push(`=== 玩家本次附加指令（优先级最高） ===\n${userPrompt}`);
-    parts.push('【输出协议硬要求】回复最末尾必须附带一个合法 ```json 代码块（含 summary、messageFix、variableFix、variableSuggestions、messageSuggestions）；只有达到「明确错误」证据门槛的修改才可写入 variableFix.patch 或 messageFix.patches 并把对应 needed 设为 true；只能推算或待玩家确认的内容一律写入 variableSuggestions/messageSuggestions，绝不混入 patch；没有明确错误时允许两个 needed 均为 false 且建议数组为空，并明确写「无异常 / 复核通过」。');
+    parts.push('【输出协议硬要求】回复最末尾必须附带一个合法 ```json 代码块（含 summary、ruleAudit、variableOps、messageFix、variableSuggestions、messageSuggestions）。规则包中的每条规则都要在 ruleAudit 中给出 applied/not_triggered/blocked；规则驱动的更新写入 variableOps，不得以无异常/低置信/需要推算为由放到建议区。只有正文/美化技术性损坏才写入 messageFix.patches。只有规则未要求的可选项或确实缺少依据的字段才放入 variableSuggestions/messageSuggestions；没有规则触发时 variableOps 可为空，但仍要保证本轮状态栏。');
     tokenStats.total = tokenStats.floors + tokenStats.card + tokenStats.regex + tokenStats.vars + tokenStats.wb + tokenStats.note;
-    return { runMsg, runVar, systemPrompt, promptText: parts.join('\n\n'), tokenStats };
+    return { runMsg, runVar, systemPrompt, promptText: parts.join('\n\n'), tokenStats, ruleAuditTargets };
   }
 
   async function estimateReadableContextTokens(targetFloor = -1) {
@@ -1657,6 +1947,41 @@ const MKW_AutoDiag = (function () {
     return out;
   }
 
+  // v2.4.5：状态栏是变量卡正文的一部分；每轮新正文/诊断都应先保证占位与渲染，不依赖变量补丁或 autoApply。
+  function ensureStatusBarForFloor(floor, { save = true, force = false } = {}) {
+    const targetFloor = findTargetAiFloor(floor);
+    if (targetFloor < 0) return { ok: false, skipped: true, reason: '没有可用的 AI 楼层' };
+    const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+    const mesObj = ctx?.chat?.[targetFloor];
+    if (!mesObj) return { ok: false, skipped: true, reason: '目标楼层不存在' };
+    const profile = typeof MKW_VariableBridge !== 'undefined' && MKW_VariableBridge.detectCardVariableProfile
+      ? MKW_VariableBridge.detectCardVariableProfile()
+      : { isVariableCard: false, kind: 'text_card' };
+    if (!isMvuPlaceholderCard(ctx, profile)) return { ok: false, skipped: true, reason: '非 MVU 变量卡' };
+    const before = String(mesObj.mes || '');
+    const nextMes = ensureMvuStatusPlaceholder(before);
+    const mesChanged = nextMes !== before;
+    if (mesChanged) mesObj.mes = nextMes;
+    let hadFloorStatBefore = false;
+    try {
+      const pre = typeof MKW_VariableBridge.peekVariables === 'function' ? MKW_VariableBridge.peekVariables(targetFloor) : null;
+      hadFloorStatBefore = Boolean(pre?.messageVars?.stat_data && typeof pre.messageVars.stat_data === 'object' && Object.keys(pre.messageVars.stat_data).length > 0);
+    } catch {}
+    let inherited = false;
+    try {
+      if (typeof MKW_VariableBridge !== 'undefined' && typeof MKW_VariableBridge.ensureFloorStatData === 'function') {
+        inherited = Boolean(MKW_VariableBridge.ensureFloorStatData(targetFloor));
+      }
+    } catch {}
+    const inheritedNow = inherited && !hadFloorStatBefore;
+    refreshHostFloorUi(targetFloor, {
+      save: Boolean(save && (mesChanged || inheritedNow)),
+      onlyIfNotOpen: !mesChanged && !inheritedNow && !force,
+      mesModified: mesChanged,
+    });
+    return { ok: true, changed: mesChanged, inherited: inheritedNow, floor: targetFloor };
+  }
+
   function upsertUpdateVariableInText(mes, patchObj) {
     // v1.8.17 恢复标准 {} JSON 写回格式（且先规范化 / 与 . 路径，绝不再私自改成 _.set）
     const cleanPatch = normalizeVariablePatchInput(patchObj);
@@ -1664,6 +1989,40 @@ const MKW_AutoDiag = (function () {
     const re = /<UpdateVariable>[\s\S]*?<\/UpdateVariable>/i;
     if (re.test(mes)) return mes.replace(re, block);
     // 若正文末尾已有 <StatusPlaceHolderImpl/>，把 <UpdateVariable> 插在占位符之前，保持 MVU 官方顺序
+    if (mes.includes('<StatusPlaceHolderImpl/>')) {
+      return mes.replace('<StatusPlaceHolderImpl/>', `${block}\n\n<StatusPlaceHolderImpl/>`);
+    }
+    return `${mes.trimEnd()}\n\n${block}`;
+  }
+
+  // v2.4.5：规则操作用标准 JSON Patch 写回，能表达 remove / replace / reset（delete 不再依赖深度合并）。
+  function upsertUpdateVariableJsonPatchInText(mes, ops, baseStat, initialStat) {
+    const list = [];
+    for (const item of (Array.isArray(ops) ? ops : [])) {
+      const segs = Array.isArray(item.segs) ? item.segs : splitVariablePath(item.path);
+      if (item.op === 'reset' && segs.length === 0) {
+        const base = (baseStat && typeof baseStat === 'object' && !Array.isArray(baseStat)) ? baseStat : {};
+        const init = (initialStat && typeof initialStat === 'object' && !Array.isArray(initialStat)) ? initialStat : {};
+        for (const k of Object.keys(base)) list.push({ op: 'remove', path: '/' + k });
+        for (const k of Object.keys(init)) list.push({ op: 'insert', path: '/' + k, value: sanitizePatchValue(init[k]) });
+        continue;
+      }
+      const path = segs.length ? '/' + segs.join('/') : '/';
+      if (item.op === 'remove') {
+        list.push({ op: 'remove', path });
+      } else if (item.op === 'delta') {
+        list.push({ op: 'delta', path, value: item.value });
+      } else if (item.op === 'reset') {
+        const initInfo = getVariablePathInfo(initialStat || {}, segs);
+        if (initInfo.exists) list.push({ op: 'replace', path, value: sanitizePatchValue(initInfo.value) });
+      } else {
+        const existed = baseStat ? getVariablePathInfo(baseStat, segs).exists : true;
+        list.push({ op: existed ? 'replace' : 'insert', path, value: sanitizePatchValue(item.value) });
+      }
+    }
+    const block = `<UpdateVariable>\n<JSONPatch>\n${JSON.stringify(list, null, 2)}\n</JSONPatch>\n</UpdateVariable>`;
+    const re = /<UpdateVariable>[\s\S]*?<\/UpdateVariable>/i;
+    if (re.test(mes)) return mes.replace(re, block);
     if (mes.includes('<StatusPlaceHolderImpl/>')) {
       return mes.replace('<StatusPlaceHolderImpl/>', `${block}\n\n<StatusPlaceHolderImpl/>`);
     }
@@ -1757,6 +2116,29 @@ const MKW_AutoDiag = (function () {
     return best;
   }
 
+  // v2.4.5：规则驱动的 variableOps 以「上一份有效 stat_data」为基准，避免把本楼已写入的临时值再次叠加。
+  function resolveOpsBaselineStat(targetFloor, raw) {
+    const isGoodStat = (o) => Boolean(o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length > 0);
+    if (typeof MKW_VariableBridge !== 'undefined' && typeof MKW_VariableBridge.readMessageVarsAtFloor === 'function' && targetFloor > 0) {
+      for (let i = targetFloor - 1; i >= 0; i--) {
+        const prev = MKW_VariableBridge.readMessageVarsAtFloor(i);
+        const st = prev?.stat_data;
+        if (isGoodStat(st)) return safeCloneFrom(st);
+      }
+    }
+    const cur = raw?.messageVars?.stat_data;
+    if (isGoodStat(cur)) return safeCloneFrom(cur);
+    const helper = raw?.helperVars?.stat_data;
+    if (isGoodStat(helper)) return safeCloneFrom(helper);
+    const chat = raw?.chatVars?.stat_data;
+    if (isGoodStat(chat)) return safeCloneFrom(chat);
+    if (typeof MKW_VariableBridge !== 'undefined' && typeof MKW_VariableBridge.resolveInitialStatData === 'function') {
+      const init = MKW_VariableBridge.resolveInitialStatData(targetFloor);
+      if (isGoodStat(init)) return safeCloneFrom(init);
+    }
+    return null;
+  }
+
   function resolveMvuSiblingSkeleton(targetFloor, raw) {
     // v1.8.18 补齐 MVU 楼层同级骨架（initialized_lorebooks / display_data / delta_data / schema），防止只写 stat_data 缺骨架导致状态栏无法渲染
     const MVU_KEYS = ['initialized_lorebooks', 'display_data', 'delta_data', 'schema'];
@@ -1795,54 +2177,84 @@ const MKW_AutoDiag = (function () {
       ? MKW_VariableBridge.peekVariables(targetFloor)
       : MKW_VariableBridge.readVariables(targetFloor);
     const hadFloorStatBefore = Boolean(raw?.messageVars?.stat_data && typeof raw.messageVars.stat_data === 'object' && Object.keys(raw.messageVars.stat_data).length > 0);
-    let baseStat = resolveCompleteBaseStat(targetFloor, raw);
-    if (!baseStat && typeof MKW_VariableBridge.resolveInitialStatData === 'function') {
-      baseStat = MKW_VariableBridge.resolveInitialStatData(targetFloor);
-    }
-    const normalizedPatch = sanitizePatchValue(normalizeVariablePatchInput(item.diagResult.variableFix.patch));
-    if (!normalizedPatch || Object.keys(normalizedPatch).length === 0) {
-      return { ok: false, reason: '变量补丁为空或仅包含非法保留键' };
-    }
     const siblingSkeleton = resolveMvuSiblingSkeleton(targetFloor, raw);
     const profile = typeof MKW_VariableBridge.detectCardVariableProfile === 'function'
       ? MKW_VariableBridge.detectCardVariableProfile()
       : { isVariableCard: false };
     const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
-    const hasNestedObj = Object.values(normalizedPatch || {}).some((v) => v && typeof v === 'object' && !Array.isArray(v));
-    const shouldWrapStatData = Boolean(baseStat || profile.kind === 'mvu' || topWin?.Mvu || (profile.isVariableCard && hasNestedObj));
-    // v2.4.0：stat_data.* / {stat_data:{...}} 进入 MVU 时先解包，避免 stat_data.stat_data 双层嵌套
-    let effectivePatch = normalizedPatch;
-    if (shouldWrapStatData && normalizedPatch.stat_data
-      && typeof normalizedPatch.stat_data === 'object'
-      && !Array.isArray(normalizedPatch.stat_data)) {
-      const { stat_data: wrappedStat, ...restPatch } = normalizedPatch;
-      effectivePatch = { ...restPatch, ...wrappedStat };
+    const vf = item.diagResult.variableFix || {};
+    if (Array.isArray(vf.opErrors) && vf.opErrors.length > 0) {
+      return { ok: false, reason: '变量操作存在非法项，已中止：' + String(vf.opErrors[0] || '') };
     }
-
-    const patchArg = shouldWrapStatData
-      ? { ...siblingSkeleton, stat_data: baseStat ? deepMergeObj(baseStat, effectivePatch) : effectivePatch }
-      : normalizedPatch;
+    const rawOps = Array.isArray(vf.ops) ? vf.ops : [];
+    const opNorm = normalizeVariableOpList(rawOps);
+    const ops = opNorm.ops;
+    const opsMode = ops.length > 0;
     const baseDisplay = (raw?.messageVars?.display_data && typeof raw.messageVars.display_data === 'object' && !Array.isArray(raw.messageVars.display_data))
       ? raw.messageVars.display_data
       : ((siblingSkeleton.display_data && typeof siblingSkeleton.display_data === 'object' && !Array.isArray(siblingSkeleton.display_data)) ? siblingSkeleton.display_data : null);
-    if (shouldWrapStatData && baseDisplay) {
-      patchArg.display_data = deepMergeObj(baseDisplay, effectivePatch);
+    let patchArg = null;
+    let effectivePatch = {};
+    let appliedKeys = [];
+    let opsBaseline = null;
+    let opsInitialStat = null;
+
+    if (opsMode) {
+      opsBaseline = resolveOpsBaselineStat(targetFloor, raw);
+      if (!opsBaseline) return { ok: false, reason: '无法取得上一份有效变量状态，已中止规则更新' };
+      if (typeof MKW_VariableBridge.resolveInitialStatData === 'function') {
+        try { opsInitialStat = MKW_VariableBridge.resolveInitialStatData(targetFloor); } catch { opsInitialStat = null; }
+      }
+      const opsResult = applyVariableOpsToStat(opsBaseline, ops, opsInitialStat);
+      if (!opsResult.ok) return { ok: false, reason: opsResult.reason || '变量操作校验失败，未写入' };
+      patchArg = { ...siblingSkeleton, stat_data: opsResult.finalStat };
+      if (baseDisplay) patchArg.display_data = safeCloneFrom(opsResult.finalStat);
+      effectivePatch = opsResult.finalStat;
+      appliedKeys = opsResult.appliedPaths;
+    } else {
+      let baseStat = resolveCompleteBaseStat(targetFloor, raw);
+      if (!baseStat && typeof MKW_VariableBridge.resolveInitialStatData === 'function') {
+        baseStat = MKW_VariableBridge.resolveInitialStatData(targetFloor);
+      }
+      const normalizedPatch = sanitizePatchValue(normalizeVariablePatchInput(vf.patch));
+      if (!normalizedPatch || Object.keys(normalizedPatch).length === 0) {
+        return { ok: false, reason: '变量补丁为空或仅包含非法保留键' };
+      }
+      const hasNestedObj = Object.values(normalizedPatch || {}).some((v) => v && typeof v === 'object' && !Array.isArray(v));
+      const shouldWrapStatData = Boolean(baseStat || profile.kind === 'mvu' || topWin?.Mvu || (profile.isVariableCard && hasNestedObj));
+      // v2.4.0：stat_data.* / {stat_data:{...}} 进入 MVU 时先解包，避免 stat_data.stat_data 双层嵌套
+      let effectiveLegacyPatch = normalizedPatch;
+      if (shouldWrapStatData && normalizedPatch.stat_data
+        && typeof normalizedPatch.stat_data === 'object'
+        && !Array.isArray(normalizedPatch.stat_data)) {
+        const { stat_data: wrappedStat, ...restPatch } = normalizedPatch;
+        effectiveLegacyPatch = { ...restPatch, ...wrappedStat };
+      }
+      patchArg = shouldWrapStatData
+        ? { ...siblingSkeleton, stat_data: baseStat ? deepMergeObj(baseStat, effectiveLegacyPatch) : effectiveLegacyPatch }
+        : normalizedPatch;
+      if (shouldWrapStatData && baseDisplay) {
+        patchArg.display_data = deepMergeObj(baseDisplay, effectiveLegacyPatch);
+      }
+      effectivePatch = effectiveLegacyPatch;
+      appliedKeys = collectPatchKeyPaths(effectivePatch);
     }
 
     // v1.8.21 严格按楼层隔离写入：对齐 MVU 默认（更新到聊天变量=false），仅写入目标楼层 message 变量且不向历史已渲染楼层广播全局事件，根治历史状态栏全变一样
-    const res = MKW_VariableBridge.patchVariables(patchArg, {
+    const writeOpts = {
       createSnapshot: true,
       floor: targetFloor,
       skipMessageUpdated: true,
       writeChatVars: targetFloor < 0,
       skipGlobalBroadcast: targetFloor >= 0,
-    });
+    };
+    if (opsMode) writeOpts.replaceStatData = true;
+    const res = MKW_VariableBridge.patchVariables(patchArg, writeOpts);
     if (!res.ok) return res;
 
     item.varApplied = true;
     item.varSnapId = res.snapshotId || '';
     try {
-      const appliedKeys = collectPatchKeyPaths(effectivePatch);
       const vReason = String(item.diagResult?.variableFix?.reason || '').trim();
       recordConfirmedFix({
         floor: targetFloor,
@@ -1854,13 +2266,15 @@ const MKW_AutoDiag = (function () {
     } catch {}
 
     // 若本楼此前没有 stat_data（从 0 到 1 唤出状态栏），强制执行单次刷新而非跳过
-    const onlyIfNotOpen = Boolean(isAuto && hadFloorStatBefore);
+    const onlyIfNotOpen = opsMode ? false : Boolean(isAuto && hadFloorStatBefore);
     const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
     if (targetFloor >= 0 && ctx?.chat?.[targetFloor]) {
       const origMes = String(ctx.chat[targetFloor].mes || '');
       let nextMes = origMes;
       if (settings.writeBackToMsg) {
-        nextMes = upsertUpdateVariableInText(nextMes, effectivePatch);
+        nextMes = opsMode
+          ? upsertUpdateVariableJsonPatchInText(nextMes, ops, opsBaseline, opsInitialStat)
+          : upsertUpdateVariableInText(nextMes, effectivePatch);
       }
       // v1.8.20 MVU 状态栏占位符补齐：酒馆关闭原生解析后正文缺少 <StatusPlaceHolderImpl/>，导致状态栏正则无锚点无法唤出
       if (targetFloor > 0 && isMvuPlaceholderCard(ctx, profile) && !nextMes.includes('<StatusPlaceHolderImpl/>')) {
@@ -2113,17 +2527,24 @@ const MKW_AutoDiag = (function () {
         return { ok: false };
       }
 
+      if (!isCasualMode && floor >= 0 && profile.isVariableCard) {
+        try { ensureStatusBarForFloor(originFloor, { save: true, force: false }); } catch {}
+      }
+
       userAbortedFlag = false;
       abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       currentAbortCtrl = abortCtrl;
       onUpdateCb?.();
 
-      const { systemPrompt, promptText } = isCasualMode
+      const diagCtx = isCasualMode
         ? {
             systemPrompt: '当前是玩家在「质检」对话框里与你的日常闲聊（并非下达诊断、查错或改数任务）。遵守【全员活人感规则 v2】和你的风格卡：先接对方话里最具体的点，再给看法 / 细节 / 问题三选一；字数跟老板的话走，短句就短回，别为了凑段数硬写；不要每轮报备自己在干嘛或播报排班/宵夜，不用每轮末尾固定反问或催睡觉；严禁主动检查或汇报任何楼层正文、状态栏或变量数据，也不要输出 JSON、代码块或工程模板。',
             promptText: userPrompt,
+            ruleAuditTargets: [],
           }
         : await collectDiagContext(floor, userPrompt, [], isAuto);
+      const { systemPrompt, promptText } = diagCtx;
+      const expectedRuleAuditTargets = Array.isArray(diagCtx.ruleAuditTargets) ? diagCtx.ruleAuditTargets : [];
       if (isStaleReq()) return { ok: false, aborted: true, stale: true, reason: '诊断请求已过期' };
       let cfg = typeof loadConfig === 'function' ? loadConfig() : {};
       if ((!Array.isArray(cfg.llmPresets) || cfg.llmPresets.length === 0) && typeof loadConfigFromIDB === 'function') {
@@ -2274,7 +2695,7 @@ const MKW_AutoDiag = (function () {
         ...diagBridgeSuffix,
       ];
 
-      const maxTries = settings.retryOnFail ? 2 : 1;
+      const maxTries = getDiagMaxTries(settings.retryOnFail);
       let parsed = null;
       let lastRaw = '';
       let lastErr = '';
@@ -2347,6 +2768,14 @@ const MKW_AutoDiag = (function () {
           }
           lastErr = err?.message || String(err);
           if (err?.name === 'TimeoutError' || err?.code === 'ETIMEDOUT') break;
+        }
+      }
+
+      if (parsed && expectedRuleAuditTargets.length > 0) {
+        const cov = assessRuleAuditCoverage(parsed, expectedRuleAuditTargets);
+        if (cov.missing.length > 0) {
+          parsed.ruleCoverageMissing = cov.missing;
+          parsed.ruleCoverageExpected = cov.expected;
         }
       }
 
@@ -2538,17 +2967,26 @@ const MKW_AutoDiag = (function () {
 
       // 严格规则：只有自动诊断(isAuto===true)且开启自动应用时才自动应用；手动触发一律由玩家点按钮应用
       let didRefreshHost = false;
+      let didAutoApplyAny = false;
       // v2.4.1 自动应用阈值收紧：只应用明确硬错误（hardError !== false、非待确认、非低置信度）；
+      // v2.4.5：规则驱动的 variableOps 在后台自动诊断 + 自动应用开关下可直接应用，不受低置信/待推算降级；手动触发仍不自动应用。
       // 待确认建议存放在 variableSuggestions/messageSuggestions，永远不进入 patch，也不会被自动应用。
       if (isAuto && settings.autoApply) {
         if (willRunMsg && isAutoApplicableDiagFix(parsed.messageFix)) {
           const mr = applyMessageFix(aiMsgId);
-          if (mr?.ok) didRefreshHost = true;
+          if (mr?.ok) { didRefreshHost = true; didAutoApplyAny = true; }
         }
-        if (willRunVar && isAutoApplicableDiagFix(parsed.variableFix)) {
+        // 规则审计未覆盖到全部规则时，不自动写变量，留给玩家核对后手动应用；正文轨仍可正常自动应用。
+        if (willRunVar && canAutoApplyVariableFix({ isAuto, settings, parsed })) {
           const vr = applyVariableFix(aiMsgId, { isAuto: true });
-          if (vr?.ok) didRefreshHost = true;
+          if (vr?.ok) { didRefreshHost = true; didAutoApplyAny = true; }
         }
+      }
+      if (!didRefreshHost && !isCasualMode && profile.isVariableCard) {
+        try {
+          const sb = ensureStatusBarForFloor(originFloor, { save: true, force: true });
+          if (sb?.ok) didRefreshHost = true;
+        } catch {}
       }
       if (isAuto && !didRefreshHost) {
         if (profile.isVariableCard) {
@@ -2594,9 +3032,10 @@ const MKW_AutoDiag = (function () {
       if (isAuto && typeof MKW_AutoDiagPill !== 'undefined') {
         const hasAny = Boolean((willRunMsg && parsed.messageFix.needed) || (willRunVar && parsed.variableFix.needed));
         const pendingSugCount = Number(parsed.variableSuggestions?.length || 0) + Number(parsed.messageSuggestions?.length || 0);
+        const auditBlocked = (Array.isArray(parsed.ruleAudit) ? parsed.ruleAudit : []).filter((x) => x && x.status === 'blocked').length;
         const pillMsg = !hasAny
-          ? (pendingSugCount > 0 ? '诊断完成 · 有待确认建议' : '诊断完成 · 无异常')
-          : (settings.autoApply ? '诊断完成 · 已应用' : '诊断完成 · 待确认');
+          ? (auditBlocked > 0 ? '诊断完成 · 有阻塞规则' : (pendingSugCount > 0 ? '诊断完成 · 有待确认建议' : '诊断完成 · 无异常'))
+          : (didAutoApplyAny ? '诊断完成 · 已应用' : '诊断完成 · 待确认');
         MKW_AutoDiagPill.show('success', pillMsg, { onOpen: openAutoDiagPanel, autoHideMs: 1200 });
       }
       return { ok: true, id: aiMsgId, diagResult: parsed };
@@ -2894,6 +3333,10 @@ const MKW_AutoDiag = (function () {
       if (!profile.isVariableCard && settings.skipAutoOnTextCard) return;
       if (!settings.enableMsgFix && !(settings.enableVarFix && profile.isVariableCard)) return;
 
+      if (profile.isVariableCard) {
+        try { ensureStatusBarForFloor(floor, { save: true, force: false }); } catch {}
+      }
+
       lastAutoFloorSig = dedupeKey;
 
       if (isBusy || pendingTimers.length > 0) {
@@ -3118,6 +3561,10 @@ const MKW_AutoDiag = (function () {
     applyVariableFix,
     rollbackVariableFix,
     parseDiagJson,
+    assessRuleAuditCoverage,
+    isAutoApplicableDiagFix,
+    canAutoApplyVariableFix,
+    getDiagMaxTries,
     isCasualDiagPrompt,
     safeRefreshFloor: refreshHostFloorUi,
     mergeRemoteDiagSummary,

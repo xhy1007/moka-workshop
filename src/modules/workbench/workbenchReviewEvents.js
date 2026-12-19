@@ -59,7 +59,39 @@ function bindReviewAndExpertEvents(modal) {
     if (!pendingReview) return;
     const chosen = pendingReview.ops.filter((o) => o._checked);
     if (chosen.length === 0) return showToast('请至少勾选一条改动', true);
-    const wbOps = chosen.filter((o) => !o._isCardOp && !o._isGlobalOp && !o._isPresetAssetOp && !o._isPresetEntryOp);
+    let wbOps = chosen.filter((o) => !o._isCardOp && !o._isGlobalOp && !o._isPresetAssetOp && !o._isPresetEntryOp);
+    if (wbOps.length > 0) {
+      try {
+        if (typeof MKW_FileLibrary !== 'undefined' && typeof MKW_FileLibrary.loadLibrary === 'function') await MKW_FileLibrary.loadLibrary(false);
+        if (typeof MKW_FileSourceResolver !== 'undefined') {
+          const cardKey = typeof getPlannerRefCardKey === 'function' ? getPlannerRefCardKey() : '__global__';
+          wbOps = wbOps.map((o) => {
+            if (!o || !o.sourceFromFile) return o;
+            const c = { ...o };
+            delete c.content;
+            return c;
+          });
+          wbOps = MKW_FileSourceResolver.resolveOperations(wbOps, { cardKey });
+          const sourceErr = wbOps.find((o) => o && o._sourceError);
+          if (sourceErr) {
+            showToast('来源文件已变更或不可用：' + String(sourceErr._sourceError.message || '请重新生成操作卡'), true);
+            return;
+          }
+        }
+        const std = typeof getActiveStandard === 'function' ? getActiveStandard(cfg) : null;
+        const rules = { ...((std && std.rules) || {}), warnNonHumanTags: false, enforceTraitMatch: false };
+        wbOps = await validateOperations(wbOps, pendingReview.targetBook, rules);
+        if (typeof MKW_FileSourceResolver !== 'undefined') MKW_FileSourceResolver.applyResolveErrors(wbOps);
+        const hard = wbOps.filter((o) => o && o._errors && o._errors.length > 0);
+        if (hard.length > 0) {
+          showToast('有 ' + hard.length + ' 条改动校验失败：' + (hard[0]._errors[0] || '请重新核对'), true);
+          return;
+        }
+      } catch (err) {
+        showToast('应用前校验失败：' + (err?.message || err), true);
+        return;
+      }
+    }
     const cardOps = chosen.filter((o) => o._isCardOp);
     const globalOps = chosen.filter((o) => o._isGlobalOp);
     const presetAssetOps = chosen.filter((o) => o._isPresetAssetOp).map((o) => ({ ...o }));

@@ -680,9 +680,9 @@ function getPlannerRefCardKey() {
 
 function _estWbBasketFileTok(f) {
   const body = String(f?.content || '');
-  const trimmed = body.length > 16000 ? body.slice(0, 16000) : body;
-  if (typeof estimateTokens === 'function') return estimateTokens(trimmed);
-  return Math.ceil(trimmed.length / 2);
+  if (typeof estimateAttachmentTokens === 'function') return estimateAttachmentTokens(body);
+  if (typeof estimateTokens === 'function') return estimateTokens(body);
+  return Math.ceil(body.length / 2);
 }
 
 function _fmtWbBasketTok(n) {
@@ -702,7 +702,7 @@ function renderWorkbenchRefsDrawerHtml() {
   const sharedExtra = lib.filter((f) => f && f.name && !basketIdSet.has(f.id));
   const activeFiles = basketList.filter((b) => b.enabled !== false);
   const activeCnt = activeFiles.length;
-  const activeTok = activeFiles.slice(0, 12).reduce((acc, f) => acc + _estWbBasketFileTok(f), 0);
+  const activeTok = activeFiles.reduce((acc, f) => acc + _estWbBasketFileTok(f), 0);
   const btnStyle = 'height:24px;min-height:24px;padding:0 7px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;';
   const basketRows = basketList.length > 0
     ? basketList.map((bf) => {
@@ -753,6 +753,7 @@ async function refreshWorkbenchRefsDrawer(modal) {
   host.innerHTML = renderWorkbenchRefsDrawerHtml();
   host.style.display = 'block';
   const syncAfterChange = async () => {
+    try { updateWbBudgetBadge(modal); } catch {}
     await refreshWorkbenchRefsDrawer(modal);
     try { renderWorkbenchTechAssets(modal); } catch {}
     try { syncWorkbenchShellSummary(modal); } catch {}

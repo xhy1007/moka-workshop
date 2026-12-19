@@ -19,6 +19,7 @@ export const JS_MODULE_ORDER = [
   "src/core/updater.js",
   "src/core/backstageLedger.js",
   "src/core/fileLibrary.js",
+  "src/core/fileSourceResolver.js",
   "src/core/studioWorkspace.js",
   "src/core/personas.js",
   "src/llmClient.js",

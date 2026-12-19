@@ -12,7 +12,8 @@ async function getWorldInfoModule() {
   if (worldInfoModCache) return worldInfoModCache;
   if (_worldInfoModProbed) return null;
   _worldInfoModProbed = true;
-  const paths = ['../../../world-info.js', '../../../../scripts/world-info.js'];
+  // ST 1.19+ 实际文件在 /scripts/world-info.js；旧相对路径保留为 TT/旧包兜底，避免先在根目录探测出 404。
+  const paths = ['../../../../scripts/world-info.js', '../../../world-info.js'];
   for (const p of paths) {
     try {
       const mod = await import(p);

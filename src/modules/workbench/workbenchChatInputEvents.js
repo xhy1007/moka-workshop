@@ -31,7 +31,7 @@ function bindChatInputEvents(modal) {
       { label: `附带聊天记录楼层（当前 ${b.floorCount || 0} 层）`, val: fmtWan(b.floorTokens) },
       { label: `已勾选技术资产（预设/正则/脚本，共 ${b.techCount || 0} 项）`, val: fmtWan(b.techTokens) },
       { label: `文件篮（已启用 ${b.refsCount || 0}/${b.refsTotal || b.refsCount || 0} 份）`, val: fmtWan(b.refsTokens) },
-      { label: '当前人设可见对话历史', val: fmtWan(b.histTokens) },
+      { label: `当前人设可见对话历史（保留最近 ${b.histKeepRounds || 0} 轮窗口）`, val: fmtWan(b.histTokens) },
       { label: '待发送输入与文本附件', val: fmtWan(b.pendingTokens) },
       { label: `图片上下文（待发 + 历史自动保留，当前 ${b.retainedImgCount}/${imgCap} 张）`, val: fmtWan(b.imgTokens) },
       ...(b.memoryTokens > 0 ? [{ label: '跨卡记忆注入（超过10万仅提醒，仍可发送）', val: fmtWan(b.memoryTokens) }] : []),

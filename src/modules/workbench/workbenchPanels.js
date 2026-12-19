@@ -65,6 +65,7 @@ function renderReviewList(modal) {
           ${op.ctag ? `<span class="tr-pill">${esc(op.ctag)}</span>` : ''}
         </div>
         ${errs || warns ? `<div style="display:flex;gap:5px;flex-wrap:wrap;">${errs}${warns}</div>` : ''}
+        ${op._sourceMeta ? `<div class="tr-muted">📎 引用自《${esc(op._sourceMeta.fileName || '')}》· ${esc(String(op._sourceMeta.mode || ''))}${op._sourceMeta.entryName ? ' · 条目 ' + esc(op._sourceMeta.entryName) : (op._sourceMeta.entryId ? ' · 条目 ' + esc(op._sourceMeta.entryId) : (op._sourceMeta.startLine ? ' · 行 ' + esc(op._sourceMeta.startLine + '-' + op._sourceMeta.endLine) : ''))} · ${esc(String(op._sourceMeta.resolvedChars || 0))} 字${op._sourceMeta.patchesTotal ? ' · 微调命中 ' + esc(String(op._sourceMeta.patchesHit || 0)) + '/' + esc(String(op._sourceMeta.patchesTotal)) : ''}</div>` : ''}
         ${op._autoPlacement ? `<div class="tr-muted">插入位置：自动插在「${esc(op._autoPlacement.anchorComment || ('uid:' + op._autoPlacement.anchorUid))}」之后</div>` : ''}
         ${Array.isArray(op.key) && op.key.length > 0 ? `<div class="tr-muted">触发词：${esc(op.key.join(' / '))}</div>` : ''}
         ${bodyHtml}

@@ -507,7 +507,13 @@ async function applyMessageDirectly(modal, msgIdx, triggerBtn) {
   if (triggerBtn) triggerBtn.disabled = true;
   try {
     const chatRules = { ...(std.rules || {}), warnNonHumanTags: false, enforceTraitMatch: false };
-    const validatedWb = rawWb.length > 0 ? await validateOperations(rawWb, targetBook, chatRules) : [];
+    try { if (typeof MKW_FileLibrary !== 'undefined' && typeof MKW_FileLibrary.loadLibrary === 'function') await MKW_FileLibrary.loadLibrary(false); } catch {}
+    const wbCardKey = typeof getPlannerRefCardKey === 'function' ? getPlannerRefCardKey() : (activeChatCardKey || getChatSessionCardKey());
+    const preparedWb = rawWb.length > 0 && typeof MKW_FileSourceResolver !== 'undefined'
+      ? MKW_FileSourceResolver.resolveOperations(rawWb, { cardKey: wbCardKey })
+      : rawWb;
+    const validatedWb = rawWb.length > 0 ? await validateOperations(preparedWb, targetBook, chatRules) : [];
+    if (rawWb.length > 0 && typeof MKW_FileSourceResolver !== 'undefined') MKW_FileSourceResolver.applyResolveErrors(validatedWb);
     const validatedCard = rawCard.length > 0 ? validateCardOperations(rawCard) : [];
     const validatedGlobal = rawGlobal.length > 0 ? validateGlobalOperations(rawGlobal, {}) : [];
     const validatedPreset = validatePresetPlannerOps(presetAssetOps, presetEntryOps);
