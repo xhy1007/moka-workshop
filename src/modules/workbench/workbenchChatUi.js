@@ -280,7 +280,7 @@ function _buildWbChatMsgHtmlUncached(m, idx, { busy, aliveImgSet }) {
       } else {
         patchBtns = `
             <button type="button" class="tr-btn xs sec tr-msg-detail-btn" data-msg-idx="${idx}">详情</button>
-            <button type="button" class="tr-btn xs ok tr-msg-apply-btn" data-msg-idx="${idx}">✅ 应用 (${ops.length}条)</button>`;
+            <button type="button" class="tr-btn xs ok tr-msg-apply-btn" data-msg-idx="${idx}">✅ 校验并应用 (${ops.length}条)</button>`;
       }
     }
     const exportBtns = exportFiles.map((ef, eIdx) => {

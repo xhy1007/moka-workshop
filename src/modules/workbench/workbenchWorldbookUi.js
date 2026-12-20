@@ -578,11 +578,19 @@ function renderWorldbookPicker(modal) {
             <div class="tr-wb-entries-bar">
               <span class="tr-muted" style="font-size:10.5px;">共 ${cached.length} 条</span>
               <div style="display:flex;gap:4px;">
-                <button type="button" class="tr-btn xs sec tr-wb-all-btn" data-book="${esc(bName)}" style="padding:1px 6px;font-size:10.5px;">全选</button>
+                <button type="button" class="tr-btn xs sec tr-wb-all-btn" data-book="${esc(bName)}" title="只选择启用条目" style="padding:1px 6px;font-size:10.5px;">全选启用</button>
+                <button type="button" class="tr-btn xs sec tr-wb-all-disabled-btn" data-book="${esc(bName)}" title="连同已禁用条目一起选择" style="padding:1px 6px;font-size:10.5px;">全选含禁用</button>
                 <button type="button" class="tr-btn xs sec tr-wb-none-btn" data-book="${esc(bName)}" style="padding:1px 6px;font-size:10.5px;">清空</button>
               </div>
             </div>
             ${rowsHtml || '<div class="tr-muted" style="font-size:11px;">无匹配条目</div>'}
+            <div class="tr-wb-loadmore" style="display:flex;align-items:center;justify-content:space-between;gap:4px;margin-top:4px;padding-top:4px;border-top:1px dashed var(--tr-bd);">
+              <span class="tr-muted" style="font-size:10.5px;">已显示 ${visibleEntries.length}/${allVisibleEntries.length}</span>
+              ${allVisibleEntries.length > visibleEntries.length ? `<div style="display:flex;gap:4px;">
+                <button type="button" class="tr-btn xs sec tr-wb-more-btn" data-book="${esc(bName)}" style="padding:1px 6px;font-size:10.5px;">加载更多</button>
+                <button type="button" class="tr-btn xs sec tr-wb-allload-btn" data-book="${esc(bName)}" style="padding:1px 6px;font-size:10.5px;">显示全部</button>
+              </div>` : ''}
+            </div>
           </div>`;
       }
     }
@@ -702,7 +710,7 @@ function renderWorldbookPicker(modal) {
       cfg = updateConfig((draft) => {
         const sel = ensureWbSelectionsObj(draft);
         if (qNow) {
-          const visibleUids = getWbExpandedVisibleEntries(bName, cached, qNow).map((e) => Number(e.uid));
+          const visibleUids = getWbExpandedVisibleEntries(bName, cached, qNow).filter((e) => e && !e.disable).map((e) => Number(e.uid));
           const cur = sel[bName];
           const uidSet = cur && cur.all
             ? new Set(cached.filter((x) => !x.disable).map((x) => Number(x.uid)))
@@ -717,6 +725,55 @@ function renderWorldbookPicker(modal) {
       }, { fieldGroup: 'context' });
       syncWorldbookItemDom(modal, bName, true);
       updateWbBudgetBadge(modal);
+    });
+  });
+  listEl.querySelectorAll('.tr-wb-all-disabled-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const bName = btn.getAttribute('data-book');
+      const qNow = (modal.querySelector('#tr_wb_search')?.value || '').trim().toLowerCase();
+      const cached = wbEntriesCache.get(bName) || [];
+      cfg = updateConfig((draft) => {
+        const sel = ensureWbSelectionsObj(draft);
+        if (qNow) {
+          const visibleUids = getWbExpandedVisibleEntries(bName, cached, qNow).map((e) => Number(e.uid));
+          const cur = sel[bName];
+          const uidSet = cur && cur.all
+            ? new Set(cached.filter((x) => !x.disable).map((x) => Number(x.uid)))
+            : new Set((cur && Array.isArray(cur.uids) ? cur.uids : []).map(Number));
+          visibleUids.forEach((u) => uidSet.add(u));
+          const enabledUids = cached.filter((x) => !x.disable).map((x) => Number(x.uid));
+          const isExactAllEnabled = enabledUids.length > 0 && uidSet.size === enabledUids.length && enabledUids.every((u) => uidSet.has(u));
+          sel[bName] = isExactAllEnabled ? { all: true, uids: [] } : { all: false, uids: Array.from(uidSet).sort((a, b) => a - b) };
+        } else {
+          const allUids = cached.map((x) => Number(x.uid)).filter((n) => Number.isFinite(n)).sort((a, b) => a - b);
+          const enabledUids = cached.filter((x) => !x.disable).map((x) => Number(x.uid));
+          const isExactAllEnabled = allUids.length > 0 && allUids.length === enabledUids.length && enabledUids.every((u) => allUids.includes(u));
+          sel[bName] = isExactAllEnabled ? { all: true, uids: [] } : { all: false, uids: allUids };
+        }
+      }, { fieldGroup: 'context' });
+      syncWorldbookItemDom(modal, bName, true);
+      updateWbBudgetBadge(modal);
+    });
+  });
+  listEl.querySelectorAll('.tr-wb-more-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const bName = btn.getAttribute('data-book');
+      const qNow = (modal.querySelector('#tr_wb_search')?.value || '').trim().toLowerCase();
+      const cached = wbEntriesCache.get(bName) || [];
+      const all = getWbExpandedVisibleEntries(bName, cached, qNow);
+      const cur = wbEntryRenderLimits.get(bName) || WB_ENTRY_RENDER_PAGE;
+      wbEntryRenderLimits.set(bName, Math.min(all.length, cur + WB_ENTRY_RENDER_PAGE));
+      renderWorldbookPicker(modal);
+    });
+  });
+  listEl.querySelectorAll('.tr-wb-allload-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const bName = btn.getAttribute('data-book');
+      const qNow = (modal.querySelector('#tr_wb_search')?.value || '').trim().toLowerCase();
+      const cached = wbEntriesCache.get(bName) || [];
+      const all = getWbExpandedVisibleEntries(bName, cached, qNow);
+      wbEntryRenderLimits.set(bName, all.length);
+      renderWorldbookPicker(modal);
     });
   });
   listEl.querySelectorAll('.tr-wb-none-btn').forEach((btn) => {

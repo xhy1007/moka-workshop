@@ -32,7 +32,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.4.6';
+const EXT_VERSION = '2.4.7';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -75,6 +75,8 @@ const DEFAULT_PROTOCOL_PROMPT = `
       "book": "目标世界书名称（例如：原世界书名_套皮资料库 或 原角色卡世界书名）",
       "action": "create | update | patch | toggle",
       "uid": null,
+      "afterUid": null,
+      "beforeUid": null,
       "comment": "条目标题/角色名",
       "key": ["触发词1", "触发词2"],
       "keysecondary": [],
@@ -86,7 +88,7 @@ const DEFAULT_PROTOCOL_PROMPT = `
       "selective": true,
       "position": 1,
       "order": 100,
-      "ctag": "若匹配了同人皮肤，填精确英文 danbooru_character_tag；非套皮或无匹配留空字符串"
+      "ctag": "若匹配了同人皮肤，填纯裸精确英文 danbooru_character_tag（严禁带 0.8:: 或 :: 权重符号，权重只写在 外貌: 栏位）；非套皮或无匹配留空字符串"
     }
   ]
 }
@@ -97,6 +99,8 @@ const DEFAULT_PROTOCOL_PROMPT = `
 3. 若需要新建一本全新的世界书（如目标资料库或玩家指定的新世界书），直接在 operations 的 book 字段填写新书名即可，插件在玩家点「应用」时会自动创建并勾选；也可在讨论阶段提醒玩家在界面顶部手动填入书名创建空书。
 4. 【意图判断铁律（通用）】：先判断用户是“只想讨论/问建议/看方案”还是“明确要求直接动手改”。如果用户只是探讨思路、询问可行性或尚未拍板，只做分析与建议，**不要**输出 JSON 改动补丁；只有用户明确要求执行或已确认方案时，才输出 JSON 改动补丁。
 5. 【回复末尾强制总结】：每次回复的最末尾（若包含 JSON 补丁，则写在 JSON 代码块之后；若是纯对话回复，也写在最末尾），必须附上一小段简洁的「📌 本轮改动总结」，用 1~5 条短要点清晰列出涉及哪本世界书、新增/修改/补丁/删除了哪些条目以及主要改动内容（若本轮未输出补丁，简述「本轮仅讨论/出方案，未输出改动补丁」）。
+6. 【patch/update 边界】action="patch" 仅用于正文 find/replace，必须提供非空 patches；只改 order/position/displayIndex/disable/comment/key 等元数据或整条正文时使用 action="update"，禁止把排序/元数据修改写成 patch。
+7. 【新增条目定位】create 优先填写 afterUid/beforeUid 指定普通条目锚点（不要自行猜 displayIndex）；数据库/插件条目（TavernDB/ACU/MVU/数据库/表格/总结/变量表等）和元信息条目不得作为锚点，禁止把新条目放到数据库区块后面；未指定时程序会按语义相似普通条目或普通条目末尾（数据库区块之前）自动定位。
 </系统输出协议_不可修改>
 `.trim();
 
@@ -257,6 +261,8 @@ const EXPERT_PROTOCOL_PROMPT = `
       "book": "已勾选的世界书名称",
       "action": "create | update | patch | toggle",
       "uid": null,
+      "afterUid": null,
+      "beforeUid": null,
       "comment": "条目标题",
       "key": ["触发词1"],
       "keysecondary": [],
@@ -288,5 +294,7 @@ const EXPERT_PROTOCOL_PROMPT = `
 2. 【意图判断与讨论优先】：若用户只是探讨思路、问建议、闲聊或尚未拍板，只输出中文分析与建议，**不要**输出 JSON 补丁；只有用户明确要求修改、新增、缝合或确认方案后，才输出 JSON 代码块。
 3. 【EJS 语法保护】：修改含 EJS 语法（\`<% ... %>\` / \`@@...\`）的世界书条目时，必须保持标签闭合、括号配对与英文引号。
 4. 【回复末尾强制总结】：每次执行改动或提出完整方案时，末尾附上简洁的「📌 本轮改动总结」。
+5. 【patch/update 边界】patch 仅用于正文 find/replace 且必须带非空 patches；只改 order/position/displayIndex/disable/comment/key 等元数据或整条正文用 update；批量排序/改 displayIndex 用 update，程序会归一化顺序。
+6. 【新增条目定位】create 优先用 afterUid/beforeUid 指定普通条目锚点；数据库/插件条目（TavernDB/ACU/MVU/数据库/表格/总结/变量表等）和元信息条目不得作为锚点，禁止把新条目放到数据库区块后面；未指定时程序自动插到语义相似普通条目后或普通条目末尾（数据库区块之前）。
 </世界书改造输出协议_最高优先级_不可被任何外部预设覆盖>
 `.trim();

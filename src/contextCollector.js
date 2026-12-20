@@ -372,10 +372,38 @@ async function collectFullContext(cfg) {
           });
         }
         const disabledTag = e.disable ? ' | 状态:已禁用/未生效' : '';
-        return `[uid:${e.uid}] 标题:${e.comment || ''} | 关键词:${keys}${disabledTag}\n${eContent}`;
+        const dbTag = (typeof isPluginDataLoreEntry === 'function' && isPluginDataLoreEntry(e)) ? ' | [数据库/插件条目]' : '';
+        const eOrder = Number.isFinite(Number(e.order)) ? Number(e.order) : 100;
+        const ePos = Number.isFinite(Number(e.position)) ? Number(e.position) : 1;
+        const eDisp = e.displayIndex !== undefined && e.displayIndex !== null && Number.isFinite(Number(e.displayIndex)) ? Number(e.displayIndex) : '?';
+        return `[uid:${e.uid}] 标题:${e.comment || ''} | 关键词:${keys} | order:${eOrder} | position:${ePos} | displayIndex:${eDisp}${dbTag}${disabledTag}\n${eContent}`;
       });
       sections.push(`<已勾选世界书 name="${item.name}" 条目数="${pickedEntries.length}">\n${entryBlocks.join('\n---\n')}\n</已勾选世界书>`);
     }
+  }
+
+  // 3.5 目标世界书结构索引（只列位置/标题，不含正文，供新增条目选择合理锚点，避免落到数据库条目之后）
+  if (targetBook && ctxCfg.includeSourceBooks !== false) {
+    try {
+      const tData = await loadWorldbookData(targetBook);
+      const tEntries = Object.values(tData?.entries || {}).filter(Boolean);
+      if (tEntries.length > 0) {
+        const sorted = typeof sortEntriesInHostOrder === 'function' ? sortEntriesInHostOrder(tData.entries) : tEntries;
+        const maxRows = 600;
+        const isDbEntry = (e) => { try { return typeof isPluginDataLoreEntry === 'function' && isPluginDataLoreEntry(e); } catch { return false; } };
+        const rows = sorted.slice(0, maxRows).map((e) => {
+          const title = String(e.comment || e.name || '').trim() || '未命名条目';
+          const dbTag = isDbEntry(e) ? ' [数据库/插件]' : (/^元信息[_：:]/.test(title) ? ' [元信息]' : '');
+          const dis = e.disable ? ' [已禁用]' : '';
+          const disp = e.displayIndex !== undefined && e.displayIndex !== null && Number.isFinite(Number(e.displayIndex)) ? Number(e.displayIndex) : '?';
+          const od = Number.isFinite(Number(e.order)) ? Number(e.order) : 100;
+          const pos = Number.isFinite(Number(e.position)) ? Number(e.position) : 1;
+          return `[uid:${e.uid}] displayIndex:${disp} order:${od} position:${pos} 标题:${title}${dbTag}${dis}`;
+        });
+        const dbCount = tEntries.filter(isDbEntry).length;
+        sections.push(`<目标世界书结构 name="${targetBook}" 条目数="${tEntries.length}" 数据库条目="${dbCount}">\n${rows.join('\n')}${sorted.length > maxRows ? `\n…（仅显示前 ${maxRows} 条，共 ${sorted.length} 条）` : ''}\n</目标世界书结构>`);
+      }
+    } catch {}
   }
 
   // 4. 聊天上下文楼层

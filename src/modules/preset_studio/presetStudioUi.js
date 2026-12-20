@@ -1631,7 +1631,7 @@ const MKW_PresetStudioUi = (function () {
                         <span style="font-size:10.5px;color:var(--tr-muted);">《${esc(op.book || '未指定')}》</span>
                         <strong>${esc(op.comment || (op.uid !== undefined ? `uid:${op.uid}` : '未命名条目'))}</strong>
                       </div>
-                      ${op._autoPlacement ? `<div style="font-size:10.5px;color:#2563eb;margin-top:2px;">插入位置：自动插在「${esc(op._autoPlacement.anchorComment || ('uid:' + op._autoPlacement.anchorUid))}」之后</div>` : ''}
+                      ${op._autoPlacement ? `<div style="font-size:10.5px;color:#2563eb;margin-top:2px;">插入位置：${op._autoPlacement.fallback ? (op._autoPlacement.insertMode === 'before' ? '自动放在数据库/插件条目前面（最前）' : '自动放在最后一条普通条目之后（数据库区块之前）') : `${op._autoPlacement.source === 'explicit' ? '按指定锚点' : '自动'}插在「${esc(op._autoPlacement.anchorComment || ('uid:' + op._autoPlacement.anchorUid))}」${op._autoPlacement.insertMode === 'before' ? '之前' : '之后'}`}</div>` : ''}
                       ${op.reason ? `<div class="tr-muted" style="font-size:11px;margin-top:2px;">${esc(op.reason)}</div>` : ''}
                       ${Array.isArray(op._warnings) && op._warnings.length > 0 ? `<div style="font-size:10.5px;color:#b45309;margin-top:2px;">⚠️ ${op._warnings.map((w) => esc(w)).join('；')}</div>` : ''}
                       ${previewText ? `<details style="margin-top:3px;"><summary style="cursor:pointer;font-size:10.5px;color:var(--tr-accent,#285446);">查看内容/补丁预览（${previewText.length}字）</summary><pre style="margin:4px 0 0;padding:5px;border-radius:5px;background:var(--tr-bg);white-space:pre-wrap;word-break:break-word;font-size:10.5px;max-height:260px;overflow:auto;">${esc(previewText)}</pre></details>` : ''}

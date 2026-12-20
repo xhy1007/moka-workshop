@@ -196,6 +196,6 @@ async function finalizeChatTurnSuccess({
         : `✅ ${EXT_NAME}后台回复已完成，点此打开查看`;
       showToast(doneMsg, false, { duration: 7500, onClick: () => openModal() });
     } else if (totalOps > 0) {
-      showToast(`已生成 ${totalOps} 条改动，点回复末尾「✅ 应用」写入`);
+      showToast(`已生成 ${totalOps} 条改动，点回复末尾「✅ 校验并应用」写入`);
     }
 }

@@ -80,7 +80,7 @@ function ensureModalMounted() {
           <details class="tr-about-guide">
             <summary><span>🛠️ 策划 · 角色卡与世界书改造</span></summary>
             <div class="tr-about-guide-body">
-              • 勾选要修改或参考的世界书（已勾选自动置顶），按需附带聊天楼层；改动先审核再点「✅ 应用」，随时可「↩️ 撤回」。<br/>
+              • 勾选要修改或参考的世界书（已勾选自动置顶），按需附带聊天楼层；改动先审核再点「✅ 校验并应用」，随时可「↩️ 撤回」。<br/>
               • 每张角色卡独立保留策划对话与专属同事，切卡不串台。
             </div>
           </details>

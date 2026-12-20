@@ -10,9 +10,9 @@ const llmSrc = fs.readFileSync(path.join(ROOT, 'src/llmClient.js'), 'utf8');
 
 // ---------- 静态检查 ----------
 const constantsSrc = fs.readFileSync(path.join(ROOT, 'src/constants.js'), 'utf8');
-assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.4\.6'/);
-const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.4.6.js'), 'utf8');
-assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.4.6'), '构建产物头部版本必须为 2.4.6');
+assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.4\.7'/);
+const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.4.7.js'), 'utf8');
+assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.4.7'), '构建产物头部版本必须为 2.4.7');
 assert.ok(!builtJs.includes('tr_act_diagnose'), '策划页隐藏诊断按钮应已移除');
 assert.ok(!builtJs.includes('syncWorkModeUi'), '隐藏诊断按钮的同步逻辑应已移除');
 assert.ok(!llmSrc.includes('tr_act_diagnose'));
@@ -623,4 +623,139 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
     && lorebookSrc.indexOf('../../../../scripts/world-info.js') < lorebookSrc.indexOf('../../../world-info.js'), '世界书探测应优先 scripts/world-info.js');
 }
 
-console.log('PASS 2.4.6 regression: sourceFromFile + QA rules/coverage/status + budget key + existing regressions');
+// 2.4.7：最近工作追问兜底，不能因为少了“哪里改错了”就误判闲聊
+{
+  const recentWorkTurn = { role: 'assistant', ts: Date.now(), routeKind: 'work' };
+  for (const text of ['怎么比之前还乱了，先解释一下', '怎么比之前还乱了，先解释一下，是哪里改错了']) {
+    const r = await route.decideCasualOrWorkRoute({ cfg, moduleKey: 'card_mod', userText: text, lastAssistantMsg: recentWorkTurn });
+    assert.equal(r.mode, 'work', '最近工作追问应判工作：' + text);
+  }
+  const casual = await route.decideCasualOrWorkRoute({ cfg, moduleKey: 'card_mod', userText: '解释一下这个笑话', lastAssistantMsg: recentWorkTurn });
+  assert.equal(casual.mode, 'casual', '普通解释请求仍需保持闲聊');
+}
+
+// 2.4.7：新增世界书条目定位（数据库尾部排除、显式锚点、相似锚点、兜底）
+{
+  const lorebookSrc = fs.readFileSync(path.join(ROOT, 'src/lorebookService.js'), 'utf8');
+  const sortFn = (lorebookSrc.match(/function sortEntriesInHostOrder[\s\S]*?\n}\n/) || [''])[0];
+  const parseFn = (lorebookSrc.match(/function parseStrictFiniteNumber[\s\S]*?\n}\n/) || [''])[0];
+  const blockStart = lorebookSrc.indexOf('function wbPlacementText_');
+  const blockEnd = lorebookSrc.indexOf('function getNextUid');
+  assert.ok(blockStart > 0 && blockEnd > blockStart, '世界书定位辅助函数应存在');
+  const placementBlock = lorebookSrc.slice(blockStart, blockEnd);
+  const placementSandbox = {
+    console, Number, Math, String, Object, Array, Set, Map, JSON,
+    GLOBAL_TAOPI_BOOK: '通用套皮库', LEGACY_GLOBAL_TAOPI_BOOKS: [],
+    isTaopiWorldbook: () => false, isTaopiUserEntry: () => false,
+    isPluginDataLoreEntry: (e) => {
+      const t = String(e?.comment || '');
+      return /TavernDB|数据库|角色表/.test(t) || String(e?.content || '').startsWith('|');
+    },
+  };
+  vm.createContext(placementSandbox);
+  vm.runInContext([sortFn, parseFn, placementBlock, 'globalThis.__P__={computeWorldbookCreatePlacement_,wbApplyNewEntryPlacement_};'].join('\n'), placementSandbox, { filename: 'placement.test.js' });
+  const P = placementSandbox.__P__;
+  const entries = {
+    '0': { uid: 0, comment: '元信息_世界书说明', displayIndex: 0, order: 100, position: 1, content: 'meta', disable: true },
+    '1': { uid: 1, comment: '角色_甲', displayIndex: 1, order: 100, position: 1, content: '角色甲 外貌 性格' },
+    '2': { uid: 2, comment: '角色_乙', displayIndex: 2, order: 100, position: 1, content: '角色乙 外貌 性格' },
+    '3': { uid: 3, comment: 'TavernDB_角色表', displayIndex: 3, order: 1005, position: 1, content: '|a|b|' },
+    '4': { uid: 4, comment: '数据库_事件表', displayIndex: 4, order: 10001, position: 1, content: '|event|' },
+  };
+  const build = (op) => {
+    const built = { displayIndex: 99, order: 100, position: 1 };
+    const changed = P.wbApplyNewEntryPlacement_(built, op, entries, '测试书', null);
+    return { changed, built, plan: P.computeWorldbookCreatePlacement_(op, entries, '测试书') };
+  };
+  const fb = build({ comment: '角色_丙', content: '角色丙 外貌 性格', key: ['丙'] });
+  assert.equal(fb.changed, true);
+  assert.equal(fb.built.displayIndex, 2.5, '无锚点新条目应落在最后一条普通条目后，而不是数据库条目后');
+  assert.equal(fb.plan.fallback, true, '兜底定位应标记 fallback');
+  assert.equal(fb.built.order, 100, '兜底定位不复制数据库高 order');
+  const after = build({ comment: '角色_丙', content: '角色丙 外貌 性格', afterUid: 1 });
+  assert.equal(after.plan.source, 'explicit');
+  assert.equal(after.built.displayIndex, 1.5, '显式 afterUid 应插在锚点后');
+  const before = build({ comment: '角色_丙', content: '角色丙 外貌 性格', beforeUid: 1 });
+  assert.equal(before.plan.insertMode, 'before');
+  assert.equal(before.built.displayIndex, 0.5, '显式 beforeUid 应插在锚点前');
+  const dbAnchor = build({ comment: '角色_丙', content: '角色丙 外貌 性格', afterUid: 3 });
+  assert.equal(dbAnchor.plan.source, 'fallback', '数据库条目不得作为锚点，应退回安全兜底');
+  assert.equal(dbAnchor.built.displayIndex, 2.5);
+  const sim = build({ comment: '角色_甲', content: '角色甲 外貌 性格', key: ['甲'] });
+  assert.equal(sim.plan.source, 'similar');
+  assert.equal(sim.built.displayIndex, 1.5, '相似普通条目应作为锚点');
+}
+
+// 2.4.7：元数据 patch 自动改判 update + NAI 权重校验兼容
+{
+  const pvSrc = fs.readFileSync(path.join(ROOT, 'src/patchValidator.js'), 'utf8');
+  const entries = { '1': { uid: 1, comment: '角色甲', content: '旧正文', order: 100, position: 1, displayIndex: 1 } };
+  const pvSandbox = {
+    console, setTimeout, clearTimeout, Date, Math, JSON, RegExp, String, Number, Array, Object, TextEncoder, TextDecoder,
+    sanitizeBookName: (s) => String(s || '').trim(),
+    loadWorldbookData: async () => ({ entries }),
+    resolveTargetUid: (ents, op) => {
+      if (op.uid !== undefined && op.uid !== null && ents[String(op.uid)]) return Number(op.uid);
+      for (const e of Object.values(ents)) { if (e.comment === op.comment) return Number(e.uid); }
+      return null;
+    },
+    getCurrentCharInfo: () => ({ name: '测试', avatar: 'x' }),
+    filterEntriesForTaopiTarget: (e) => e,
+    extractExistingCtagsFromEntries: () => [],
+    verifyCtagInAtlas: async () => ({ checked: false, verified: false, suggestions: [] }),
+    applySingleWorldbookPatch: (text) => ({ hit: true, text }),
+    lookupLocalKbByCtag: async () => null,
+    getLiveAtlasCharDetail: async () => null,
+    estimateTokens: () => 0,
+    extractAtlasTraits: () => 0, formatTraitsSummary: () => '', TRAIT_SPECIAL_MASK: 0,
+    getTopWin: () => ({}),
+  };
+  vm.createContext(pvSandbox);
+  vm.runInContext(pvSrc + '\nglobalThis.__PV__={validateOperations,extractCtagFromOp,stripNaiWeightWrapper};', pvSandbox, { filename: 'validator.test.js' });
+  const PV = pvSandbox.__PV__;
+  const converted = await PV.validateOperations([{ book: '测试书', action: 'patch', uid: 1, order: 200, displayIndex: 5 }], '测试书', {});
+  assert.equal(converted[0].action, 'update', '只有元数据的 patch 应自动改判 update');
+  assert.equal(converted[0]._autoConvertedFromPatch, true);
+  assert.equal(converted[0]._errors.length, 0, '自动改判后不应再报 patch 缺少 patches');
+  assert.ok(converted[0]._warnings.some((w) => w.includes('自动改用 update')));
+  assert.equal(PV.extractCtagFromOp({ ctag: '0.8::kafka_(honkai:_star_rail)::' }), 'kafka_(honkai:_star_rail)');
+  assert.equal(PV.stripNaiWeightWrapper('0.8::kafka_(honkai:_star_rail)::'), 'kafka_(honkai:_star_rail)');
+  const naiValid = await PV.validateOperations([{
+    book: '测试书', action: 'update', uid: 1, ctag: 'kafka_(honkai:_star_rail)',
+    content: '外貌:0.8::kafka_(honkai:_star_rail)::，女，黑色长发，-1::animal_ears, halo::',
+  }], '测试书', { enforceTopCtagInAppearance: true, warnNonHumanTags: true });
+  assert.ok(!naiValid[0]._warnings.some((w) => w.includes('未以套皮标签')), '外貌开头允许权重包裹的 ctag，不应误报');
+  assert.ok(!naiValid[0]._warnings.some((w) => w.includes('触发视觉特征预警')), '负权重中的异形词不应触发异形预警');
+  const naiBad = await PV.validateOperations([{ book: '测试书', action: 'update', uid: 1, content: '外貌:0.8::卡芙卡::，-1：：动物耳：：' }], '测试书', {});
+  assert.ok(naiBad[0]._warnings.some((w) => w.includes('中文权重')), '中文权重/全角冒号应给出非阻断警告');
+}
+
+// 2.4.7：UI、上下文与 NAI 静态护栏
+{
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const wbUi = read('src/modules/workbench/workbenchWorldbookUi.js');
+  assert.ok(wbUi.includes('tr-wb-more-btn') && wbUi.includes('tr-wb-allload-btn'), '每本世界书应有独立加载更多/显示全部');
+  assert.ok(wbUi.includes('全选含禁用') && wbUi.includes('已显示'), '全选含禁用和已显示计数应存在');
+  const ctxSrc = read('src/contextCollector.js');
+  assert.ok(ctxSrc.includes('目标世界书结构') && ctxSrc.includes('displayIndex:') && ctxSrc.includes('数据库/插件条目'), '上下文应暴露世界书位置结构与数据库标记');
+  const lorebookSrc = read('src/lorebookService.js');
+  assert.ok(lorebookSrc.includes('if (explicitDisplay !== null) needDisplayReindex = true;'), '批量 update 修改 displayIndex 后应重排');
+  const pvSrc = read('src/patchValidator.js');
+  assert.ok(pvSrc.includes('_autoConvertedFromPatch') && pvSrc.includes('请改用 action:"update"'), '元数据 patch 应自动改判并给提示');
+  const dsSrc = read('src/defaultStandards.js');
+  const wcpSrc = read('src/modules/workbench/workbenchChatPrompt.js');
+  const presetAiSrc = read('src/modules/preset_studio/presetAi.js');
+  const taopiPanelsSrc = read('src/modules/workbench/workbenchTaopiPanels.js');
+  assert.ok(!dsSrc.includes('补充tag') && !wcpSrc.includes('补充tag') && !presetAiSrc.includes('补充tag') && !taopiPanelsSrc.includes('补充tag'), '提示词与模板不应再输出旧补充标签');
+  assert.ok(dsSrc.includes('0.8::kafka_(honkai:_star_rail)::') && dsSrc.includes('NovelAI 权重压制思维链'), '选角工作流/模板应包含 NAI 权重压制');
+  assert.ok(wcpSrc.includes('NAI 强绑定特征压制') && presetAiSrc.includes('NAI 权重语法与特征压制'), '统筹/策划应同步 NAI 权重规则');
+  assert.ok(taopiPanelsSrc.includes('模式 A 遇到强绑定冲突特征'), '一键直出应同步 NAI 权重规则');
+  assert.ok(pvSrc.includes('contentWithoutNegWeights') && pvSrc.includes('hasBadChineseWeight'), '校验器应兼容负权重并提示中文权重');
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => d.isDirectory() ? walk(path.join(dir, d.name)) : (d.name.endsWith('.js') ? [path.join(dir, d.name)] : []));
+  for (const file of walk(path.join(ROOT, 'src'))) {
+    const txt = fs.readFileSync(file, 'utf8');
+    assert.ok(!txt.includes('(?<=') && !txt.includes('(?<!'), '禁止使用正则后行断言：' + path.relative(ROOT, file));
+  }
+}
+
+console.log('PASS 2.4.7 regression: sourceFromFile + QA rules/coverage/status + budget key + existing regressions');

@@ -1,9 +1,10 @@
 {
-  "version": "2.4.6",
-  "releasedAt": "2026-12-19T19:59:06.085Z",
-  "size": 3040986,
-  "sha256": "146a7cc5e4d7ec8706965a7c26ce9b4a294f2707080b67fc847e1a583cfbdb1f",
+  "version": "2.4.7",
+  "releasedAt": "2026-12-20T10:37:34.644Z",
+  "size": 3062426,
+  "sha256": "71e010efdc117fbe64c6758c3f7d770e71110dcd6478f82dbc8b1bf5d872ac35",
   "changelog": [
+    "2.4.7：强化新增世界书条目定位：排除数据库/插件/元信息条目作锚点，支持 afterUid/beforeUid，自动按语义普通条目或普通条目末尾（数据库区块之前）插入并重排 displayIndex；修复 patch/update 元数据操作误放行与批量排序后顺序错乱；世界书每本独立加载更多/显示全部并支持全选含禁用；修复最近工作追问误判闲聊；按 nai.md 完成选角/统筹/策划 NAI 权重语法、4 段模板与本地校验兼容改造。",
     "2.4.6：修复策划文件篮预算徽章用错 cardKey 导致引用后仍显示基础 Token 的问题；修复文件篮抽屉仍按 12 份/16,000 字统计的遗留；世界书模块探测优先 /scripts/world-info.js 消除 404；质检增加规则审计覆盖检查，缺失规则时显示警告并暂停变量自动应用；补齐自动应用门控、重试上限、预算/抽屉 Token 与规则覆盖回归测试。",
     "2.4.5：策划世界书操作支持 sourceFromFile 精简引用（世界书 entries JSON / UTF-8 txt·md 行区间，严格精确 patches，预览/校验/应用统一解析与来源防断链）；策划文件篮取消 12 份/16,000 字截断并同步 Token 预算，预算历史窗口按 keepRounds 真实裁剪；质检升级为规则驱动变量结算：ruleAudit、variableOps（set/delta/replace/remove/reset）、严格路径与删除/覆盖/重置写回，后台自动诊断且开启自动应用时按规则自动应用，手动诊断仍须玩家确认；每轮新 AI 正文强制唤起并刷新变量卡状态栏，失败/无补丁也保留上一份有效状态。",
     "2.4.4：修复聊天图库把 st-chatu8 整图 data URL 重复写进照片元数据，导致打开大相册卡死/崩溃的问题：收集聊天图时不再保存 data:/blob: 原始 src，原图 blob、缩略图、标签与内容指纹全部保留，并用小体积源哈希去重；旧图库首次打开时分小批逐条清理旧元数据并重算每册 totalBytes（可中断，完成标记写入 st_moka_ 本地键）；修复书架本地占用恒为 0.0 MB；缩略图缺失时不再回退原图 data URL，改为按需生成小缩略图；按相册缓存已清理的元数据，退出重进不重复读取。",
@@ -13,12 +14,12 @@
     "2.4.0：修复质检变量修复 stat_data 补丁双层嵌套（stat_data.* / {stat_data:{...}} 解包后写入并统一写回）；修复双轨联合撤回时 rollbackVariableFix 用整段旧正文覆盖已撤回正文（改为按精确正文增量撤销变量写回副作用）；清理策划页永久隐藏的 #tr_act_diagnose 与死代码；收紧工具轮后的工作承接路由（弱应答不再强制进入工作流）；质检会话读取失败不再缓存空结果；脚本头部注释版本随构建自动同步。",
     "2.3.15：恢复并验证 2.3.15 基线。"
   ],
-  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.4.6",
-  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.4.6/moka-workshop.json",
+  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.4.7",
+  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.4.7/moka-workshop.json",
   "jsUrls": [
-    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.6/dist/moka-workshop.js",
-    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.6/dist/moka-workshop.js",
-    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.6/dist/moka-workshop.js",
-    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.4.6/dist/moka-workshop.js"
+    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.7/dist/moka-workshop.js",
+    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.7/dist/moka-workshop.js",
+    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.7/dist/moka-workshop.js",
+    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.4.7/dist/moka-workshop.js"
   ]
 }

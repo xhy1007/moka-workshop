@@ -1,5 +1,5 @@
 /**
- * 幕后工坊 2.4.6（完全兼容旧版数据与备份）
+ * 幕后工坊 2.4.7（完全兼容旧版数据与备份）
  * 兼容：TT酒馆（安卓/iOS/桌面）与 SillyTavern 1.19+
  */
 (() => {
@@ -69,7 +69,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.4.6';
+const EXT_VERSION = '2.4.7';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -112,6 +112,8 @@ const DEFAULT_PROTOCOL_PROMPT = `
       "book": "目标世界书名称（例如：原世界书名_套皮资料库 或 原角色卡世界书名）",
       "action": "create | update | patch | toggle",
       "uid": null,
+      "afterUid": null,
+      "beforeUid": null,
       "comment": "条目标题/角色名",
       "key": ["触发词1", "触发词2"],
       "keysecondary": [],
@@ -123,7 +125,7 @@ const DEFAULT_PROTOCOL_PROMPT = `
       "selective": true,
       "position": 1,
       "order": 100,
-      "ctag": "若匹配了同人皮肤，填精确英文 danbooru_character_tag；非套皮或无匹配留空字符串"
+      "ctag": "若匹配了同人皮肤，填纯裸精确英文 danbooru_character_tag（严禁带 0.8:: 或 :: 权重符号，权重只写在 外貌: 栏位）；非套皮或无匹配留空字符串"
     }
   ]
 }
@@ -134,6 +136,8 @@ const DEFAULT_PROTOCOL_PROMPT = `
 3. 若需要新建一本全新的世界书（如目标资料库或玩家指定的新世界书），直接在 operations 的 book 字段填写新书名即可，插件在玩家点「应用」时会自动创建并勾选；也可在讨论阶段提醒玩家在界面顶部手动填入书名创建空书。
 4. 【意图判断铁律（通用）】：先判断用户是“只想讨论/问建议/看方案”还是“明确要求直接动手改”。如果用户只是探讨思路、询问可行性或尚未拍板，只做分析与建议，**不要**输出 JSON 改动补丁；只有用户明确要求执行或已确认方案时，才输出 JSON 改动补丁。
 5. 【回复末尾强制总结】：每次回复的最末尾（若包含 JSON 补丁，则写在 JSON 代码块之后；若是纯对话回复，也写在最末尾），必须附上一小段简洁的「📌 本轮改动总结」，用 1~5 条短要点清晰列出涉及哪本世界书、新增/修改/补丁/删除了哪些条目以及主要改动内容（若本轮未输出补丁，简述「本轮仅讨论/出方案，未输出改动补丁」）。
+6. 【patch/update 边界】action="patch" 仅用于正文 find/replace，必须提供非空 patches；只改 order/position/displayIndex/disable/comment/key 等元数据或整条正文时使用 action="update"，禁止把排序/元数据修改写成 patch。
+7. 【新增条目定位】create 优先填写 afterUid/beforeUid 指定普通条目锚点（不要自行猜 displayIndex）；数据库/插件条目（TavernDB/ACU/MVU/数据库/表格/总结/变量表等）和元信息条目不得作为锚点，禁止把新条目放到数据库区块后面；未指定时程序会按语义相似普通条目或普通条目末尾（数据库区块之前）自动定位。
 </系统输出协议_不可修改>
 `.trim();
 
@@ -294,6 +298,8 @@ const EXPERT_PROTOCOL_PROMPT = `
       "book": "已勾选的世界书名称",
       "action": "create | update | patch | toggle",
       "uid": null,
+      "afterUid": null,
+      "beforeUid": null,
       "comment": "条目标题",
       "key": ["触发词1"],
       "keysecondary": [],
@@ -325,6 +331,8 @@ const EXPERT_PROTOCOL_PROMPT = `
 2. 【意图判断与讨论优先】：若用户只是探讨思路、问建议、闲聊或尚未拍板，只输出中文分析与建议，**不要**输出 JSON 补丁；只有用户明确要求修改、新增、缝合或确认方案后，才输出 JSON 代码块。
 3. 【EJS 语法保护】：修改含 EJS 语法（\`<% ... %>\` / \`@@...\`）的世界书条目时，必须保持标签闭合、括号配对与英文引号。
 4. 【回复末尾强制总结】：每次执行改动或提出完整方案时，末尾附上简洁的「📌 本轮改动总结」。
+5. 【patch/update 边界】patch 仅用于正文 find/replace 且必须带非空 patches；只改 order/position/displayIndex/disable/comment/key 等元数据或整条正文用 update；批量排序/改 displayIndex 用 update，程序会归一化顺序。
+6. 【新增条目定位】create 优先用 afterUid/beforeUid 指定普通条目锚点；数据库/插件条目（TavernDB/ACU/MVU/数据库/表格/总结/变量表等）和元信息条目不得作为锚点，禁止把新条目放到数据库区块后面；未指定时程序自动插到语义相似普通条目后或普通条目末尾（数据库区块之前）。
 </世界书改造输出协议_最高优先级_不可被任何外部预设覆盖>
 `.trim();
 
@@ -363,7 +371,7 @@ const DEFAULT_TAOPI_WORKFLOW = `<套皮工作流程>
     视觉特征对位铁律（替代一刀切）: 不看种族名称，严格按原角色外貌特征对位——1) 无兽耳/尾巴/角/尖耳/翅膀/光环等异形特征的纯人类角色，严禁匹配带上述特征的同人皮肤；2) 原设定明确带有兽耳/尾巴/角/尖耳/翅膀等特征者（无论种族写人类、亚人还是已化形动植物），允许且优先匹配具有同款对应特征的同人角色（如猫耳配猫耳、狐尾配狐耳狐尾），严禁跨特征乱配或擅自抹掉原卡兽耳/尾巴；若找不到同款则按模板三留空固定外观。
     标签热度与稳定性: 仅选在 Danbooru 与 NovelAI 中图量高、识别稳定的热门角色（使用标准英文 Danbooru 标签，格式如 英文名_(作品英文名) 或高热度单名）；多个契合候选优先图量更高者。
     核心特征锁定铁律（按原卡选皮，严禁硬凑，也不滥留空）: 严格按原角色卡已写明的【性别、发长（短发不配长发）、发色、瞳色、年龄段气质（萝莉/少女/成熟御姐/中年大叔）、基础肤色与标志性疤痕/胡须/眼镜】筛选同人角色；若原卡漏写了某项特征（例如只写了黑发没写瞳色，或没写发色瞳色），则未写明的特征不作限制，应积极匹配自然和谐的人选（现代写实卡优先黑发/深棕等自然发色），严禁只因原卡描述不够详细就动不动留空！仅当核心特征严重冲突或完全找不到合适人选时才走【模板三】。
-    避开强绑定大头饰污染: 在模式 A（仅套脸型+自创服装）下，尽量避开在 Danbooru 中自带强绑定大帽子、复杂头冠、巨型发饰或固定光效的热门角色，防止生图时与自创服装打架。
+    避开强绑定大头饰污染（优先避开，必要时权重压制）: 在模式 A（仅套脸型+自创服装）下，优先挑选无强绑定大帽子、复杂头冠、巨型发饰或固定光效的高契合角色；若脸型与气质高度契合但该同人角色在 Danbooru 中仍带有明显强绑定原作特征（如标志帽子、眼镜、发簪、披肩外套、固定特效），允许选用，并按下方「NovelAI 权重压制思维链」精准压制，防止生图时与自创服装打架。
     同卡唯一性铁律（严禁撞脸 + 尊重玩家决定权）: AI 自行匹配时，同一张角色卡内绝对禁止多名角色共用同一个 danbooru_character_tag 或同一原型角色（选角前必须对照已有条目与本批次拟选名单全局查重，实在找不到唯一皮肤宁可按模板三留空也不撞脸）。但若检测到玩家自己手动改出撞脸条目、或玩家在指令中主动要求多个角色共用同一同人角色时，请勿擅自替玩家改掉，应温和提醒玩家「检测到角色A与角色B共用了同一同人角色 xxx，是否需要更换其中一个？」，把最终决定权交由玩家；若玩家明确坚持，则尊重玩家决定执行。
     宁缺毋滥留空但必须建档原则（铁律）: 只要某人物或动物/灵兽在【已勾选世界书】中有单独条目（除用户 {{user}}、已有去重、同人本尊外），即使因为写实中年/老年、微胖、光头、粗犷硬汉、反派路人脸、未化形纯动物/植物、特征不匹配或防撞脸而找不到契合的同人皮肤，也**严禁跳过不建档**！必须按【模板三（免套皮纯视觉描述）】照常写入新的目标世界书（省略【使用的套皮角色:】栏位，严禁填《》()空占位符，也不在【外貌:】开头硬塞同人标签），并在回复末尾的「📌 本轮改动总结」里简明说明该角色未匹配同人皮肤的原因。
 
@@ -371,6 +379,15 @@ const DEFAULT_TAOPI_WORKFLOW = `<套皮工作流程>
     模式A_仅套脸型不采用原作服装（默认标准模式）:
       保留原世界书的自创服装，只借用同人角色的脸型、画风与头部特征。
       头脸特征反向同步铁律: 仅当原角色卡未明确限制的细微空白细节（如发卡、发带、泪痣、耳饰、太阳镜/帽子等非核心设定）与选定皮肤高概率自带特征互补时，方可用局部补丁（patch）同步补充至原世界书；严禁反向修改或覆盖原卡已写明的发色、发长、瞳色、年龄感、肤色及剧情标志性疤痕/近视眼镜/面具/胡须！
+      NovelAI 权重压制思维链（模式 A 按需触发，通用直通外貌栏）:
+        1) 自检触发条件: 选定同人皮肤后，判断该角色在 Danbooru 高频图中是否自带与当前原设冲突的强绑定原作特征（如标志性帽子/头冠/眼镜/固定发饰/强锁原作服装或披风/特效/冲突发色）。若无明显串味风险，严禁多余加权，直接写裸 danbooru_character_tag。
+        2) 压制写法（直接写入【外貌:】栏位，不单设栏位）:
+           - 轻度特征冲突（如自带眼镜、帽子、特定发饰）: 保持开头裸 ctag 不动，在【外貌:】末尾追加 1 段英文半角负权重压制核心冲突词（1~4 个标准 Danbooru 英文 tag，权重 -0.8 到 -1.2），例如：-1::sunglasses, hat, hair ornament::。
+           - 重度服设/发色锁死（角色 tag 极易把整套原作衣服或发色强行拉出）: 将【外貌:】开头的角色 tag 适度降权至 0.75~0.85（如 0.8::kafka_(honkai:_star_rail)::），对原设中需强覆盖的 1~2 项核心特征可轻度正权（1.15~1.25::英文tag::），并在末尾附 -0.8~-1.2 英文负权压制原作标志物。
+        3) 硬红线:
+           - 权重语法 数字::...:: 内部必须是标准英文 Danbooru tag，严禁在 :: 中写中文（兼容 V4/V4.5/V5）；冒号必须是英文半角 ::。
+           - 角色降权不得低于 0.6，负权重不得超过 -1.5，单条负权词不超过 4 个，防止画面畸变或脸型打散。
+           - JSON 顶层的 ctag 字段始终填写纯裸英文 tag（如 kafka_(honkai:_star_rail)），绝不带 0.8:: 或 ::。
     模式B_全套采用原作（用户明确指定时启用）:
       双向全量同步：在套皮资料库与原角色卡世界书中同步替换为原作脸型、头饰与经典服装，彻底剔除旧外貌冲突词。
 
@@ -378,16 +395,15 @@ const DEFAULT_TAOPI_WORKFLOW = `<套皮工作流程>
     只写画得出来的视觉信息: 只提取体型、胸臀比例或三围、肤色、发色发型、瞳色、五官特征、神态、头饰衣物、鞋袜配饰与手持武器，不写战斗数值、技能说明或背景故事。
     移除干扰数字: 去掉具体数字年龄与精确厘米身高，改用视觉体型气质词替代。
     私密部位按原卡规范: 私密部位细节严格按原角色卡/世界书实际设定书写——原卡有明确描写（如特定毛发、纹身等）时如实写入【外貌:】末尾；原卡未写明时一律不额外追加，严禁无中生有硬加「浓密的阴毛」等词条。
-    补充tag栏位留白: 除用户另有要求外，【补充tag:】默认留空。
+    严禁额外补充标签栏位: 套皮正文仅保留固定 4 段（正文中原角色名/使用的套皮角色/外貌/服装1）；所有需要透传给 NovelAI 的英文权重语法均直接融入【外貌:】栏位。
 </套皮工作流程>`;
 
 const DEFAULT_TAOPI_TEMPLATE = `<套皮书写模板>
-固定分段顺序（段间空一行，不可乱序）：
+固定分段顺序（共 4 段，段间空一行，不可乱序）：
   1. 正文中原角色名: ...
   2. 使用的套皮角色: ...（匹配到唯一皮肤时书写；无匹配则直接省略此段）
-  3. 外貌: ...（有套皮皮肤时必须以同一个 danbooru_character_tag 开头并用中文逗号衔接）
+  3. 外貌: ...（有套皮皮肤时必须以同一个 danbooru_character_tag 或其降权形式 0.8::danbooru_character_tag:: 开头并用中文逗号衔接；若存在强绑定原作冲突物，在末尾附 1 段英文负权重如 -1::sunglasses, hat::；所有透传给 NovelAI 的权重都写在这里，不再另设额外补充标签栏位）
   4. 服装1(服装名称): ...（多套服装或形态可依次追加 服装2(名称): ... / 外貌2(形态名): ...）
-  5. 补充tag:
   角色正文不得添加 <套皮角色库> 或 </套皮角色库>；这两个标签由目标世界书创建流程自动建立为独立蓝灯条目。
 
 模板一（模式A · 仅套脸型+自创服装，默认）：
@@ -395,11 +411,9 @@ const DEFAULT_TAOPI_TEMPLATE = `<套皮书写模板>
 
 使用的套皮角色:采用同人作品《崩坏：星穹铁道》中的角色卡芙卡(kafka_(honkai:_star_rail))的脸型，不采用原作服装。
 
-外貌:kafka_(honkai:_star_rail)，女，流线型紧实剑修体魄，E罩杯丰满胸部，紫色长发，马尾，懒散半睁眼
+外貌:0.8::kafka_(honkai:_star_rail)::，女，流线型紧实剑修体魄，E罩杯丰满胸部，紫色长发，马尾，懒散半睁眼，-1::coat on shoulders, spider web print, purple jacket::
 
 服装1(日常摸鱼装):极其宽大松垮、拉链敞开的深蓝色运动外套，内搭印有像素游戏图案的洗旧T恤，下身穿带两道白杠的宽大深蓝色校服长裤，脚踩廉价防滑塑料拖鞋，头上架着一副太阳镜，颈间挂带划痕的黑色头戴式耳机，手腕套黑色橡皮筋，手持旧款划痕掌机，身旁斜倚一柄古朴剑鞘
-
-补充tag:
 
 模板二（模式B · 全套采用原作脸型、头饰与服装）：
 正文中原角色名:顾清婷
@@ -410,16 +424,12 @@ const DEFAULT_TAOPI_TEMPLATE = `<套皮书写模板>
 
 服装1(原作旗袍装):头戴镇海原作中式金银玉簪与蓝白花饰垂珠流苏头饰，身穿镇海原作黑白拼色绣金高开叉修身旗袍，双臂挽黑金半透明轻纱披帛，下身穿黑色半透明丝袜与黑色高跟鞋
 
-补充tag:
-
 模板三（无契合对象 · 免套皮纯视觉描述）：
 正文中原角色名:王掌柜
 
 外貌:男，中年微胖，圆润发福体型，微黑粗糙肤色，略显凌乱的黑色短发夹杂几缕银丝，八字胡，精明笑眼
 
 服装1(市井掌柜装):洗得发白的深灰色棉布长衫，外罩暗褐色对襟马甲，腰间系着一串黄铜钥匙与鼓囊布钱袋，脚穿千层底黑布鞋，手持一把老旧木算盘
-
-补充tag:
 </套皮书写模板>`;
 
 const DEFAULT_CARDMOD_NORMAL_WORKFLOW = `<角色卡自修改_普通模式工作流程>
@@ -472,7 +482,7 @@ const DEFAULT_CARDMOD_EXPERT_WORKFLOW = `<角色卡改造_统一工作流程>
     - 明确具体目标（哪本书/哪条条目/哪个卡字段），多世界书并存时按「主世界书 / 套皮目标书 / 其他书」各写各的，严禁串书；含 EJS 或变量规则的条目严禁破坏标签与语法。
     - 已有世界书条目优先用局部 patch，仅在明确大幅重写时用 update。
   【第3步·按需隐性联动（仅当任务命中对应维度时才执行，无关直接跳过）】
-    - [仅命中套皮/外貌/user套皮时] 严格遵守上下文附带的《改造模式联动套皮规范》：优先用《同人图鉴》真实 tag 且避开已占用 ctag 防撞脸；NPC 写进套皮书 order=2000（通用库加「[角色卡名] 」前缀）；user 人设套皮用 user_人设名、严禁任何方括号前缀、关键词含 {{user}}、order=1999、不干预玩家手动开关；绝不在正文手写 <套皮角色库> 边界标签。
+    - [仅命中套皮/外貌/user套皮时] 严格遵守上下文附带的《改造模式联动套皮规范》：优先用《同人图鉴》真实 tag 且避开已占用 ctag 防撞脸；NPC 写进套皮书 order=2000（通用库加「[角色卡名] 」前缀）；user 人设套皮用 user_人设名、严禁任何方括号前缀、关键词含 {{user}}、order=1999、不干预玩家手动开关；绝不在正文手写 <套皮角色库> 边界标签；遵循统一 4 段套皮模板（不设额外补充标签栏位），强绑定冲突特征按需在「外貌:」使用英文 NAI 权重压制。
     - [仅命中新增角色/系统且原卡含变量体系时] 顺手核对原卡世界书里的变量初始化与更新规则，在世界书设定层补齐新角色/新字段的规则说明（不碰实时存档，不破坏既有 EJS 骨架）。
     - [仅命中主世界书核心设定大改时] 顺带扫一眼角色卡本体（人设/场景/开场白），若有明显设定冲突则同步补丁或在末尾提示。
   【第4步·落盘输出】
@@ -13032,6 +13042,8 @@ const WORK_FOLLOWUP_HEAD_REGEX = /^(?:就按|按刚才|按上面|按这个|先�
 // 弱应答：仅在上一轮存在待办/待确认补丁时才算继续工作；工具轮已结束后应走闲聊
 const WORK_FOLLOWUP_WEAK_ACK_REGEX = /^(?:行|好|好的|可以|可以的|嗯|ok|yes|同意|没问题|没毛病|不错|挺好|赞同|可行|妥|妥了|中|成|听你的|按你说的|你看着办)/i;
 const WORK_FOLLOWUP_BODY_REGEX = /再加|顺便|顺带|补上|补充|再补|再调|保留|加上|不要第|去掉第|换一个|换成|换个思路|改回|再看看|再改|再改改|再来一次|重来|太狠|太弱|太强|太长|太短|太水|太干|太生硬|太油腻|太尬|不够|不够味|有点长|有点短|有点怪|不太行|不行|别这样|收敛点|放开点|猛一点|清淡点|甜一点|虐一点|重口点|没做|没加|没写|没改|你咋没|咋还是|怎么还是|还是老样子|没变化|没变啊|跟之前一样|压根没|根本没|改错地方|不是这个|我要的是|说好的|漏了|落下了|忘了|不对|重新|重做|重配|怎么没|同人|匹配|资料库|通用库|图鉴|选角|没缝|缝版|没缝合|没修好|没弄好|没搞对|没改对|没生效|未生效|没落地|没加上|没写进去|没找到|找不到|少了一条|少了一个|多了一个|缺了|错了|报错|你改的|你写的|你新增|刚才|刚刚|上一步|返工|返修|失败|该改就改|该修就修|该补就补|该动就动|能改就改|能修就修|工作交接|交接好|继续(?:改|做|弄|搞)|接着(?:改|做|弄|搞)|你看着办|按你说的|照你说的|(?:能做|该做|剩下|工作|任务|交接)[^，。！？]{0,8}(?:做好|做完|处理完)/i;
+// 最近工作追问兜底：用户对上一轮工作结果的解释/纠错/吐槽（仅在上一轮确为工作上下文时使用，避免“解释一下这个笑话”误判）
+const WORK_FOLLOWUP_COMPLAINT_REGEX = /(?:怎么|为什么|咋)(?:比|又|还|这么|会|变得).{0,12}(?:乱|错|坏|不对|变)|(?:比|跟)之前.{0,10}(?:还|更|乱|差|糟)|还乱|更乱|(?:哪里|哪儿)(?:改错|错了|不对|出问题)|改错(?:了|地方)|为什么.{0,12}(?:改|乱|错|变)|解释一下.{0,20}(?:改|乱|错|之前)|怎么改的/i;
 
 async function decideCasualOrWorkRoute({
   cfg,
@@ -13150,7 +13162,7 @@ async function decideCasualOrWorkRoute({
     && lastAssistantMsg.routeKind !== 'casual'
     && (!lastAiTs || (Date.now() - lastAiTs) <= 30 * 60 * 1000)
   );
-  const isStrongFollowup = WORK_FOLLOWUP_HEAD_REGEX.test(clean) || WORK_FOLLOWUP_BODY_REGEX.test(clean);
+  const isStrongFollowup = WORK_FOLLOWUP_HEAD_REGEX.test(clean) || WORK_FOLLOWUP_BODY_REGEX.test(clean) || WORK_FOLLOWUP_COMPLAINT_REGEX.test(clean);
   const isWeakAck = WORK_FOLLOWUP_WEAK_ACK_REGEX.test(clean);
   if (prevHasPendingWork && (isStrongFollowup || isWeakAck) && !CASUAL_CLOSING_REGEX.test(clean)) {
     return { mode: 'work', via: 'local_rule', reason: '承接上轮待办', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
@@ -14869,7 +14881,7 @@ function findSimilarWorldbookAnchor_(op, entriesMap) {
     if (!e || typeof e !== 'object') continue;
     const cTitleRaw = String(e.comment || e.name || '').trim();
     if (!cTitleRaw && !String(e.content || '').trim()) continue;
-    if (/^元信息[_：:]/.test(cTitleRaw)) continue;
+    if (wbIsPlacementExcludedEntry_(e)) continue;
     const cTitle = wbPlacementText_(cTitleRaw);
     const cKeys = Array.isArray(e.key) ? e.key.map((k) => wbPlacementText_(k)).filter(Boolean) : [];
     let score = 0;
@@ -14894,6 +14906,106 @@ function findSimilarWorldbookAnchor_(op, entriesMap) {
     if (score > bestScore) { bestScore = score; best = e; }
   }
   return bestScore >= 3.5 ? best : null;
+}
+
+function wbIsPlacementExcludedEntry_(entry) {
+  if (!entry || typeof entry !== 'object') return true;
+  const title = String(entry.comment || entry.name || '').trim();
+  if (/^元信息[_：:]/.test(title)) return true;
+  try {
+    if (typeof isPluginDataLoreEntry === 'function' && isPluginDataLoreEntry(entry)) return true;
+  } catch {}
+  // 数据库/插件条目补充兜底识别（只匹配明确的数据区标题，避免误伤普通角色名）
+  if (/^(?:\[?\s*(?:TavernDB|ACU|MVU|DB|Database)(?:[\s_\-\]】）):：]|$)|数据库(?:条目|表|区块|配置|记录|[\s_\-：:]))/i.test(title)) return true;
+  return false;
+}
+
+function wbResolvePlacementAnchorUid_(entriesMap, raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+  const key = String(raw).trim();
+  if (entriesMap && entriesMap[key] && typeof entriesMap[key] === 'object') return entriesMap[key];
+  for (const e of Object.values(entriesMap || {})) {
+    if (e && typeof e === 'object' && String(e.uid) === key) return e;
+  }
+  return null;
+}
+
+function wbResolveExplicitPlacementAnchor_(op, entriesMap) {
+  if (!op || !entriesMap || typeof entriesMap !== 'object') return null;
+  const afterRaw = op.afterUid !== undefined ? op.afterUid : (op.after_uid !== undefined ? op.after_uid : op.afterEntryUid);
+  const after = wbResolvePlacementAnchorUid_(entriesMap, afterRaw);
+  if (after) return { anchor: after, insertMode: 'after', source: 'explicit', fallback: false };
+  const beforeRaw = op.beforeUid !== undefined ? op.beforeUid : (op.before_uid !== undefined ? op.before_uid : op.beforeEntryUid);
+  const before = wbResolvePlacementAnchorUid_(entriesMap, beforeRaw);
+  if (before) return { anchor: before, insertMode: 'before', source: 'explicit', fallback: false };
+  const anchorRaw = op.anchorUid !== undefined ? op.anchorUid : op.anchor_uid;
+  const anchor = wbResolvePlacementAnchorUid_(entriesMap, anchorRaw);
+  if (anchor) {
+    const modeRaw = String(op.insertMode || op.insert_mode || '').toLowerCase();
+    return { anchor, insertMode: modeRaw === 'before' ? 'before' : 'after', source: 'explicit', fallback: false };
+  }
+  return null;
+}
+
+function wbFindFallbackPlacementAnchor_(entriesMap) {
+  const sorted = sortEntriesInHostOrder(entriesMap);
+  if (!sorted.length) return null;
+  // 找尾部连续的数据库/插件/元信息区块；普通新增条目只能插在它前面，不再追加到数据库块后面。
+  let tailStart = sorted.length;
+  while (tailStart > 0 && wbIsPlacementExcludedEntry_(sorted[tailStart - 1])) tailStart--;
+  let normal = sorted.slice(0, tailStart).filter((e) => !wbIsPlacementExcludedEntry_(e));
+  if (normal.length === 0) normal = sorted.filter((e) => !wbIsPlacementExcludedEntry_(e));
+  if (normal.length > 0) return { anchor: normal[normal.length - 1], insertMode: 'after', source: 'fallback', fallback: true };
+  // 整本书都是数据库/元信息条目：放在最前面。
+  return { anchor: sorted[0], insertMode: 'before', source: 'fallback', fallback: true };
+}
+
+function computeWorldbookCreatePlacement_(op, entriesMap, bookName = '') {
+  if (!op || !entriesMap || typeof entriesMap !== 'object') return null;
+  if (parseStrictFiniteNumber(op.displayIndex) !== null) return null;
+  if (bookName && wbAutoPlaceSkip_(bookName, entriesMap, op)) return null;
+  const explicit = wbResolveExplicitPlacementAnchor_(op, entriesMap);
+  if (explicit && !wbIsPlacementExcludedEntry_(explicit.anchor)) return explicit;
+  const hint = op._autoPlacement;
+  if (hint && hint.anchorUid !== undefined && hint.anchorUid !== null) {
+    const ha = wbResolvePlacementAnchorUid_(entriesMap, hint.anchorUid);
+    if (ha && !wbIsPlacementExcludedEntry_(ha)) {
+      return {
+        anchor: ha,
+        insertMode: hint.insertMode === 'before' ? 'before' : 'after',
+        source: hint.source || 'validator_hint',
+        fallback: Boolean(hint.fallback),
+      };
+    }
+  }
+  const sim = findSimilarWorldbookAnchor_(op, entriesMap);
+  if (sim && !wbIsPlacementExcludedEntry_(sim)) {
+    return { anchor: sim, insertMode: 'after', source: 'similar', fallback: false };
+  }
+  return wbFindFallbackPlacementAnchor_(entriesMap);
+}
+
+function wbApplyNewEntryPlacement_(built, op, entriesMap, bookName, explicitDisplay) {
+  if (explicitDisplay !== null) {
+    built.displayIndex = explicitDisplay;
+    return true;
+  }
+  const plan = computeWorldbookCreatePlacement_(op, entriesMap, bookName);
+  if (!plan || !plan.anchor) return false;
+  if (!plan.fallback) {
+    if (parseStrictFiniteNumber(op.order) === null && parseStrictFiniteNumber(plan.anchor.order) !== null) {
+      built.order = parseStrictFiniteNumber(plan.anchor.order);
+    }
+    if (parseStrictFiniteNumber(op.position) === null && parseStrictFiniteNumber(plan.anchor.position) !== null) {
+      built.position = parseStrictFiniteNumber(plan.anchor.position);
+    }
+  }
+  const anchorDisplay = parseStrictFiniteNumber(plan.anchor.displayIndex);
+  if (anchorDisplay !== null) {
+    built.displayIndex = plan.insertMode === 'before' ? anchorDisplay - 0.5 : anchorDisplay + 0.5;
+    return true;
+  }
+  return false;
 }
 
 function getNextUid(entriesMap) {
@@ -15038,33 +15150,9 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
       if (action === 'create') {
         const uid = getNextUid(entries);
         const explicitDisplay = parseStrictFiniteNumber(op.displayIndex);
-        let autoAnchor = null;
-        const autoAllowed = explicitDisplay === null && !wbAutoPlaceSkip_(bName, entries, op);
-        if (autoAllowed) {
-          const hintUid = op && op._autoPlacement && op._autoPlacement.anchorUid !== undefined && op._autoPlacement.anchorUid !== null
-            ? String(op._autoPlacement.anchorUid)
-            : '';
-          if (hintUid && entries[hintUid]) autoAnchor = entries[hintUid];
-          if (!autoAnchor) autoAnchor = findSimilarWorldbookAnchor_(op, entries);
-        }
         const built = buildStandardEntry(uid, op, stdRules);
-        if (autoAnchor) {
-          if (parseStrictFiniteNumber(op.order) === null && parseStrictFiniteNumber(autoAnchor.order) !== null) {
-            built.order = parseStrictFiniteNumber(autoAnchor.order);
-          }
-          if (parseStrictFiniteNumber(op.position) === null && parseStrictFiniteNumber(autoAnchor.position) !== null) {
-            built.position = parseStrictFiniteNumber(autoAnchor.position);
-          }
-        }
-        if (explicitDisplay !== null) {
-          built.displayIndex = explicitDisplay;
+        if (typeof wbApplyNewEntryPlacement_ === 'function' && wbApplyNewEntryPlacement_(built, op, entries, bName, explicitDisplay)) {
           needDisplayReindex = true;
-        } else if (autoAnchor) {
-          const anchorDisplay = parseStrictFiniteNumber(autoAnchor.displayIndex);
-          if (anchorDisplay !== null) {
-            built.displayIndex = anchorDisplay + 0.5;
-            needDisplayReindex = true;
-          }
         }
         entries[String(uid)] = built;
         stats.created++;
@@ -15072,10 +15160,16 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
         const targetUid = resolveTargetUid(entries, op);
         if (targetUid === null) {
           const uid = getNextUid(entries);
-          entries[String(uid)] = buildStandardEntry(uid, op, stdRules);
+          const explicitDisplay = parseStrictFiniteNumber(op.displayIndex);
+          const built = buildStandardEntry(uid, op, stdRules);
+          if (typeof wbApplyNewEntryPlacement_ === 'function' && wbApplyNewEntryPlacement_(built, op, entries, bName, explicitDisplay)) {
+            needDisplayReindex = true;
+          }
+          entries[String(uid)] = built;
           stats.created++;
         } else {
           const old = entries[String(targetUid)];
+          const explicitDisplay = parseStrictFiniteNumber(op.displayIndex);
           entries[String(targetUid)] = {
             ...old,
             comment: op.comment ? String(op.comment).trim() : old.comment,
@@ -15087,8 +15181,9 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
             ...(parseStrictFiniteNumber(op.order) !== null ? { order: parseStrictFiniteNumber(op.order) } : {}),
             ...(parseStrictFiniteNumber(op.position) !== null ? { position: parseStrictFiniteNumber(op.position) } : {}),
             ...(op.disable !== undefined ? { disable: Boolean(op.disable) } : {}),
-            ...(parseStrictFiniteNumber(op.displayIndex) !== null ? { displayIndex: parseStrictFiniteNumber(op.displayIndex) } : {}),
+            ...(explicitDisplay !== null ? { displayIndex: explicitDisplay } : {}),
           };
+          if (explicitDisplay !== null) needDisplayReindex = true;
           stats.updated++;
         }
       } else if (action === 'patch') {
@@ -22320,10 +22415,38 @@ async function collectFullContext(cfg) {
           });
         }
         const disabledTag = e.disable ? ' | 状态:已禁用/未生效' : '';
-        return `[uid:${e.uid}] 标题:${e.comment || ''} | 关键词:${keys}${disabledTag}\n${eContent}`;
+        const dbTag = (typeof isPluginDataLoreEntry === 'function' && isPluginDataLoreEntry(e)) ? ' | [数据库/插件条目]' : '';
+        const eOrder = Number.isFinite(Number(e.order)) ? Number(e.order) : 100;
+        const ePos = Number.isFinite(Number(e.position)) ? Number(e.position) : 1;
+        const eDisp = e.displayIndex !== undefined && e.displayIndex !== null && Number.isFinite(Number(e.displayIndex)) ? Number(e.displayIndex) : '?';
+        return `[uid:${e.uid}] 标题:${e.comment || ''} | 关键词:${keys} | order:${eOrder} | position:${ePos} | displayIndex:${eDisp}${dbTag}${disabledTag}\n${eContent}`;
       });
       sections.push(`<已勾选世界书 name="${item.name}" 条目数="${pickedEntries.length}">\n${entryBlocks.join('\n---\n')}\n</已勾选世界书>`);
     }
+  }
+
+  // 3.5 目标世界书结构索引（只列位置/标题，不含正文，供新增条目选择合理锚点，避免落到数据库条目之后）
+  if (targetBook && ctxCfg.includeSourceBooks !== false) {
+    try {
+      const tData = await loadWorldbookData(targetBook);
+      const tEntries = Object.values(tData?.entries || {}).filter(Boolean);
+      if (tEntries.length > 0) {
+        const sorted = typeof sortEntriesInHostOrder === 'function' ? sortEntriesInHostOrder(tData.entries) : tEntries;
+        const maxRows = 600;
+        const isDbEntry = (e) => { try { return typeof isPluginDataLoreEntry === 'function' && isPluginDataLoreEntry(e); } catch { return false; } };
+        const rows = sorted.slice(0, maxRows).map((e) => {
+          const title = String(e.comment || e.name || '').trim() || '未命名条目';
+          const dbTag = isDbEntry(e) ? ' [数据库/插件]' : (/^元信息[_：:]/.test(title) ? ' [元信息]' : '');
+          const dis = e.disable ? ' [已禁用]' : '';
+          const disp = e.displayIndex !== undefined && e.displayIndex !== null && Number.isFinite(Number(e.displayIndex)) ? Number(e.displayIndex) : '?';
+          const od = Number.isFinite(Number(e.order)) ? Number(e.order) : 100;
+          const pos = Number.isFinite(Number(e.position)) ? Number(e.position) : 1;
+          return `[uid:${e.uid}] displayIndex:${disp} order:${od} position:${pos} 标题:${title}${dbTag}${dis}`;
+        });
+        const dbCount = tEntries.filter(isDbEntry).length;
+        sections.push(`<目标世界书结构 name="${targetBook}" 条目数="${tEntries.length}" 数据库条目="${dbCount}">\n${rows.join('\n')}${sorted.length > maxRows ? `\n…（仅显示前 ${maxRows} 条，共 ${sorted.length} 条）` : ''}\n</目标世界书结构>`);
+      }
+    } catch {}
   }
 
   // 4. 聊天上下文楼层
@@ -22654,11 +22777,18 @@ function rescueTruncatedOperations(txt) {
   };
 }
 
+function stripNaiWeightWrapper(raw) {
+  let s = String(raw || '').trim();
+  // 剥离单层开头权重前缀（如 0.8::tag:: 或 1.2::tag）
+  s = s.replace(/^-?\d+(?:\.\d+)?::\s*/, '').replace(/::\s*$/, '').trim();
+  return s;
+}
+
 function extractCtagFromOp(op) {
-  if (op.ctag && String(op.ctag).trim()) return String(op.ctag).trim().toLowerCase();
+  if (op.ctag && String(op.ctag).trim()) return stripNaiWeightWrapper(op.ctag).toLowerCase();
   const c = String(op.content || '');
   const m1 = c.match(/(?:使用的)?套皮角色[:：][^\n]*?\(([a-z0-9_:\-/!&.'()]+)\)/i);
-  if (m1 && m1[1]) return m1[1].trim().toLowerCase();
+  if (m1 && m1[1]) return stripNaiWeightWrapper(m1[1]).toLowerCase();
   return '';
 }
 
@@ -22740,22 +22870,50 @@ async function validateOperations(operations, targetBook, stdRules = {}) {
     const errors = [];
     const warnings = [];
     const book = sanitizeBookName(op.book || cleanTarget);
-    const action = String(op.action || 'create').toLowerCase();
+    let action = String(op.action || 'create').toLowerCase();
+    const patchMetaKeys = ['order', 'position', 'displayIndex', 'disable', 'constant', 'selective', 'comment', 'key', 'keysecondary'];
+    const patchHasNoArray = !Array.isArray(op.patches) || op.patches.length === 0;
+    const patchHasPayload = patchMetaKeys.some((k) => op[k] !== undefined) || typeof op.content === 'string';
+    if (action === 'patch' && patchHasNoArray && patchHasPayload) {
+      let existingForConvert = null;
+      try {
+        if (book) {
+          const entriesForConvert = await getBookEntriesForValidation(book);
+          existingForConvert = findExistingEntryForPatch(entriesForConvert, op);
+        }
+      } catch {}
+      if (existingForConvert) {
+        action = 'update';
+        op.action = 'update';
+        op._autoConvertedFromPatch = true;
+        warnings.push('检测到只修改元数据/正文的 patch，已自动改用 update（patch 仅用于正文 find/replace）');
+      } else {
+        warnings.push('patch 缺少 patches；若只是改 order/position/displayIndex/disable 等元数据，请使用 action:"update"');
+      }
+    }
     let autoPlacement = null;
-    if (action === 'create' && book && typeof wbAutoPlaceSkip_ === 'function' && typeof findSimilarWorldbookAnchor_ === 'function') {
+    if (action === 'create' && book && typeof wbAutoPlaceSkip_ === 'function' && typeof computeWorldbookCreatePlacement_ === 'function') {
       const explicitDisp = typeof parseStrictFiniteNumber === 'function' ? parseStrictFiniteNumber(op.displayIndex) : null;
-      if (explicitDisp === null && !wbAutoPlaceSkip_(book, null, op)) {
+      if (explicitDisp === null) {
         const entriesForPlace = await getBookEntriesForValidation(book);
         if (entriesForPlace && !wbAutoPlaceSkip_(book, entriesForPlace, op)) {
-          const anchor = findSimilarWorldbookAnchor_(op, entriesForPlace);
-          if (anchor) {
+          const plan = computeWorldbookCreatePlacement_(op, entriesForPlace, book);
+          if (plan && plan.anchor) {
             autoPlacement = {
-              anchorUid: anchor.uid,
-              anchorComment: String(anchor.comment || '').trim(),
-              anchorOrder: anchor.order,
-              anchorPosition: anchor.position,
-              anchorDisplayIndex: anchor.displayIndex,
+              anchorUid: plan.anchor.uid,
+              anchorComment: String(plan.anchor.comment || '').trim(),
+              anchorOrder: plan.anchor.order,
+              anchorPosition: plan.anchor.position,
+              anchorDisplayIndex: plan.anchor.displayIndex,
+              insertMode: plan.insertMode === 'before' ? 'before' : 'after',
+              fallback: Boolean(plan.fallback),
+              source: plan.source || '',
+              copyOrder: plan.fallback !== true,
             };
+          }
+          const hasExplicitAnchorInput = op.afterUid !== undefined || op.beforeUid !== undefined || op.anchorUid !== undefined || op.after_uid !== undefined || op.before_uid !== undefined || op.anchor_uid !== undefined;
+          if (hasExplicitAnchorInput && (!plan || plan.source !== 'explicit')) {
+            warnings.push('指定的新增插入锚点不存在或指向数据库/元信息条目，已改用安全插入位置');
           }
         }
       }
@@ -22780,7 +22938,7 @@ async function validateOperations(operations, targetBook, stdRules = {}) {
     }
     if (action === 'patch') {
       if (!Array.isArray(op.patches) || op.patches.length === 0) {
-        errors.push('patch 操作缺少 patches（find/replace）数组');
+        errors.push('patch 操作缺少 patches（find/replace）数组；若只改 order/position/displayIndex 等元数据请改用 action:"update"');
         hasHardError = true;
       } else {
         const validPatchItems = [];
@@ -22881,16 +23039,24 @@ async function validateOperations(operations, targetBook, stdRules = {}) {
         }
         if (ctag) {
           const mApp = content.match(/外貌\d*(?:\([^)]*\))?[:：]\s*([^\n]+)/);
-          if (mApp && mApp[1] && !mApp[1].trim().toLowerCase().startsWith(ctag)) {
-            warnings.push(`「外貌:」未以套皮标签 ${ctag} 开头，建议检查`);
+          if (mApp && mApp[1]) {
+            const appHead = mApp[1].trim().toLowerCase().replace(/^-?\d+(?:\.\d+)?::\s*/, '');
+            if (!appHead.startsWith(ctag)) {
+              warnings.push(`「外貌:」未以套皮标签 ${ctag} 开头，建议检查`);
+            }
           }
         }
       }
 
       // 3) 视觉特征红线预警（仅在一键套皮自动模式且原书未含异形特征时提醒；角色卡改造页玩家说了算，不拦）
       const srcHasTraits = /(?:兽耳|猫耳|狐耳|兔耳|犬耳|狼耳|龙角|恶魔角|尾巴|精灵耳|尖耳|化形|亚人|魔族|天使|光环|翅膀)/.test(String(stdRules.sourceText || ''));
-      if (stdRules.warnNonHumanTags && ctag && !srcHasTraits && NON_HUMAN_REDLINE_RE.test(content)) {
+      const contentWithoutNegWeights = content.replace(/-\d+(?:\.\d+)?::[^:\n]*::/g, '');
+      if (stdRules.warnNonHumanTags && ctag && !srcHasTraits && NON_HUMAN_REDLINE_RE.test(contentWithoutNegWeights)) {
         warnings.push('触发视觉特征预警（原书未见异形特征但生成内容含角/兽耳/精灵耳/光环），请人工复核');
+      }
+      const hasBadChineseWeight = /-?\d+(?:\.\d+)?：：/.test(content) || /-?\d+(?:\.\d+)?::[^:\n]*[\u4e00-\u9fff][^:\n]*::/.test(content);
+      if (hasBadChineseWeight) {
+        warnings.push('检测到疑似中文权重或全角冒号，NovelAI V4/V4.5 不识别中文权重，建议改为英文半角 :: 与标准英文 tag');
       }
     }
 
@@ -22948,8 +23114,8 @@ async function validateOperations(operations, targetBook, stdRules = {}) {
       _idx: i,
       _checked: errors.length === 0,
       _autoPlacement: autoPlacement,
-      ...(autoPlacement && parseStrictFiniteNumber(op.order) === null && parseStrictFiniteNumber(autoPlacement.anchorOrder) !== null ? { order: parseStrictFiniteNumber(autoPlacement.anchorOrder) } : {}),
-      ...(autoPlacement && parseStrictFiniteNumber(op.position) === null && parseStrictFiniteNumber(autoPlacement.anchorPosition) !== null ? { position: parseStrictFiniteNumber(autoPlacement.anchorPosition) } : {}),
+      ...(autoPlacement && autoPlacement.copyOrder !== false && parseStrictFiniteNumber(op.order) === null && parseStrictFiniteNumber(autoPlacement.anchorOrder) !== null ? { order: parseStrictFiniteNumber(autoPlacement.anchorOrder) } : {}),
+      ...(autoPlacement && autoPlacement.copyOrder !== false && parseStrictFiniteNumber(op.position) === null && parseStrictFiniteNumber(autoPlacement.anchorPosition) !== null ? { position: parseStrictFiniteNumber(autoPlacement.anchorPosition) } : {}),
       _hardError: hasHardError,
       _overridable: hasCollision && !hasHardError,
       _atlasChecked: atlasChecked,
@@ -37173,7 +37339,7 @@ const MKW_PresetAi = (function () {
        修改后请以 misses 与「实际改动」为准如实汇报；若未命中或未识别到条目容器，明确说明目标路径/条目与原因，不得声称已完成。严禁绕路编写 .html 缝合器或脚本让用户手动合并，也不要对大体积预设 JSON 使用整文件 rewrite 或易失配的原始 JSON 字符串 patch；
      * 其他大文本文件优先 patch（确认每个 find 为原文逐字存在且唯一的片段），普通 JSON 改键值优先 json_set，小文件或整体重构用 rewrite，从零生成用 create；严禁使用省略号截断内容。
    - 主预设：确认非 add 操作的 id 均来自当前主预设骨架（未误填参考预设 id），未对 12 个系统保护锚点（main, worldInfoBefore, personaDescription, charDescription, charPersonality, scenario, worldInfoAfter, dialogueExamples, chatHistory, jailbreak, nsfw, enhanceDefinitions）执行 delete；确认 role（system/user/assistant）、injection_position（0=相对顺序，1=聊天内深度）、injection_depth 与 anchorId 准确合理。
-   - 新增条目定位铁律：新增预设条目/世界书条目或从附件提取新增时，必须先参考已读同预设/同世界书的相邻条目，按标题/正文语义、角色、触发方式与现有 order/position/displayIndex 判断最合适的插入位置，用 insertMode+anchorId 或相邻条目位置明确落点；禁止一律追加到底部（同人套皮条目仍按现有内置套皮规则执行，不套用本判断）。审阅卡片会展示最终插入位置。
+   - 新增条目定位铁律：新增预设条目/世界书条目或从附件提取新增时，必须先参考已读同预设/同世界书的相邻条目，按标题/正文语义、角色、触发方式与现有 order/position/displayIndex 判断最合适的插入位置；世界书 create 优先用 afterUid/beforeUid 指定普通条目锚点，禁止把数据库/插件条目（TavernDB/ACU/MVU/数据库/表格/总结/变量表等）或元信息条目当锚点，禁止一律追加到数据库区块后面（同人套皮条目仍按现有内置套皮规则执行，不套用本判断）。审阅卡片会展示最终插入位置。
 
 5. 【来源优先级铁律】
    - 本轮玩家最新指令 + 本轮手动勾选的世界书条目（含显示已禁用/未生效的条目）是最高权威来源；历史摘要、旧方案、预设原文、参考预设、模型记忆、未勾选条目只能作参考，不得替换、改名或跨来源缝合。
@@ -37202,9 +37368,9 @@ const MKW_PresetAi = (function () {
     * 普通 JSON 字段改值：{"action":"json_set","filename":"原文件名","outputName":"可选新文件名","sets":[{"path":"a.b.c","value":"新值"}],"reason":"说明"}
     * 小文件整份重写：{"action":"rewrite","filename":"原文件名","outputName":"可选新文件名","content":"完整新文件内容","reason":"说明"}
   - 世界书修改写入 "worldbookOperations": [...]（玩家确认后才写入，自带 EJS 语法编译预检与一键撤回）：
-    * 新增：{"book":"世界书名","action":"create","comment":"条目标题","key":["关键词1","关键词2"],"content":"条目正文","constant":false,"selective":true,"order":2000,"position":1,"reason":"说明"}（未显式指定 order/position/displayIndex 时，程序会尝试沿用同类相邻条目的触发与顺序设置）
-    * 局部补丁（改长条目/含 EJS 模板条目首选）：{"book":"世界书名","action":"patch","comment":"条目标题","uid":123,"patches":[{"find":"精确原片段","replace":"替换片段"}],"reason":"说明"}
-    * 整条改写/启停（禁止 delete）：{"book":"世界书名","action":"update","comment":"条目标题","uid":123,"content":"新正文","reason":"说明"} / {"book":"世界书名","action":"toggle","comment":"条目标题","uid":123,"reason":"说明"}
+    * 新增：{"book":"世界书名","action":"create","afterUid":123,"comment":"条目标题","key":["关键词1","关键词2"],"content":"条目正文","constant":false,"selective":true,"order":2000,"position":1,"reason":"说明"}（优先用 afterUid/beforeUid 指定普通条目锚点；不要用数据库/插件/元信息条目当锚点；未显式指定时程序会沿用同类普通条目或插在数据库区块之前）
+    * 局部补丁（只用于正文 find/replace，必须带 patches）：{"book":"世界书名","action":"patch","comment":"条目标题","uid":123,"patches":[{"find":"精确原片段","replace":"替换片段"}],"reason":"说明"}
+    * 整条改写/启停/排序元数据（禁止 delete；改 order/position/displayIndex/disable 等元数据用 update，不要用 patch）：{"book":"世界书名","action":"update","comment":"条目标题","uid":123,"content":"新正文","order":2000,"reason":"说明"} / {"book":"世界书名","action":"toggle","comment":"条目标题","uid":123,"reason":"说明"}
   - 角色卡/预设/全局正则写入 "regexOperations": [...]；脚本写入 "scriptOperations": [...]（可带 scope=card|preset|global，action=create|update|patch|toggle，禁止 delete）：
     * 新建正则：{"scope":"card","action":"create","scriptName":"新版状态栏美化","findRegex":"/pattern/gs","replaceString":"替换后的HTML或文本","placement":[2],"disabled":false,"markdownOnly":true,"promptOnly":false,"runOnEdit":true,"reason":"说明"}
     * 修改/补丁/启停：{"scope":"card","action":"patch","scriptName":"旧正则名","patches":[{"find":"旧片段","replace":"新片段"}]} / {"scope":"preset","action":"toggle","scriptName":"预设正则名","disabled":true}
@@ -38504,6 +38670,9 @@ ${authorityLines.join('\n')}
         '=== 【统筹联动套皮规范与标准字段模板（仅涉及套皮/同人/user套皮时生效）】 ===',
         `- 默认目标套皮书：《${activeTaopiBook}》（${isGlobalTaopiTarget && cardTagPrefix ? `通用库模式：NPC 标题必须以「${cardTagPrefix}」开头；user 条目严禁加任何 [卡名] 前缀` : '单卡专属模式：直接写角色名'}）。`,
         '- 括号布局由系统自动维护：绝不要在条目正文中写 `<套皮角色库>` 或 `</套皮角色库>`；普通 NPC 用 `position=1, order=2000, constant=false, selective=true`，多套 user 人设用 `user_` 开头、`order=1999`、关键词含 `{{user}}`。',
+        '- 【套皮正文精简约束】套皮条目只包含 4 段（正文中原角色名 / 使用的套皮角色 / 外貌 / 服装1(...)），不再输出额外补充标签栏位；所有透传给 NovelAI 的权重语法直接写入「外貌:」。',
+        '- 【NAI 权重语法与特征压制（同步选角口径）】仅在模式 A 且同人皮肤存在明显强绑定原作冲突特征（大帽子、标志头饰、固定披风/特效、强锁服设/发色）时按需启用；无冲突保持裸 ctag 不滥加权重。角色本体重度绑定可微降至 0.75~0.85::ctag::；冲突特征在「外貌:」末尾用 -0.8~-1.2::英文 Danbooru tag::（1~4 词）压制；冒号必须英文半角 ::，内部必须纯英文 tag，JSON 的 ctag 字段始终填裸 tag。',
+        '- 【画图预设审查联动】调整包含画图指令的主预设时，应默认提示/确保生图指令保留 `<套皮角色库>` 与 `外貌:` 里的 NovelAI `::` 数值权重语法，不让正文模型将其当异常符号清洗或意译。',
         '- 【套皮正文标准字段模板（必须严格遵守，严禁自创「[外貌套皮映射]」「视觉基底」等非标格式）】：',
         (typeof DEFAULT_TAOPI_TEMPLATE === 'string' ? DEFAULT_TAOPI_TEMPLATE : ''),
       ].filter(Boolean).join('\n');
@@ -42842,7 +43011,7 @@ const MKW_PresetStudioUi = (function () {
                         <span style="font-size:10.5px;color:var(--tr-muted);">《${esc(op.book || '未指定')}》</span>
                         <strong>${esc(op.comment || (op.uid !== undefined ? `uid:${op.uid}` : '未命名条目'))}</strong>
                       </div>
-                      ${op._autoPlacement ? `<div style="font-size:10.5px;color:#2563eb;margin-top:2px;">插入位置：自动插在「${esc(op._autoPlacement.anchorComment || ('uid:' + op._autoPlacement.anchorUid))}」之后</div>` : ''}
+                      ${op._autoPlacement ? `<div style="font-size:10.5px;color:#2563eb;margin-top:2px;">插入位置：${op._autoPlacement.fallback ? (op._autoPlacement.insertMode === 'before' ? '自动放在数据库/插件条目前面（最前）' : '自动放在最后一条普通条目之后（数据库区块之前）') : `${op._autoPlacement.source === 'explicit' ? '按指定锚点' : '自动'}插在「${esc(op._autoPlacement.anchorComment || ('uid:' + op._autoPlacement.anchorUid))}」${op._autoPlacement.insertMode === 'before' ? '之前' : '之后'}`}</div>` : ''}
                       ${op.reason ? `<div class="tr-muted" style="font-size:11px;margin-top:2px;">${esc(op.reason)}</div>` : ''}
                       ${Array.isArray(op._warnings) && op._warnings.length > 0 ? `<div style="font-size:10.5px;color:#b45309;margin-top:2px;">⚠️ ${op._warnings.map((w) => esc(w)).join('；')}</div>` : ''}
                       ${previewText ? `<details style="margin-top:3px;"><summary style="cursor:pointer;font-size:10.5px;color:var(--tr-accent,#285446);">查看内容/补丁预览（${previewText.length}字）</summary><pre style="margin:4px 0 0;padding:5px;border-radius:5px;background:var(--tr-bg);white-space:pre-wrap;word-break:break-word;font-size:10.5px;max-height:260px;overflow:auto;">${esc(previewText)}</pre></details>` : ''}
@@ -47997,11 +48166,19 @@ function renderWorldbookPicker(modal) {
             <div class="tr-wb-entries-bar">
               <span class="tr-muted" style="font-size:10.5px;">共 ${cached.length} 条</span>
               <div style="display:flex;gap:4px;">
-                <button type="button" class="tr-btn xs sec tr-wb-all-btn" data-book="${esc(bName)}" style="padding:1px 6px;font-size:10.5px;">全选</button>
+                <button type="button" class="tr-btn xs sec tr-wb-all-btn" data-book="${esc(bName)}" title="只选择启用条目" style="padding:1px 6px;font-size:10.5px;">全选启用</button>
+                <button type="button" class="tr-btn xs sec tr-wb-all-disabled-btn" data-book="${esc(bName)}" title="连同已禁用条目一起选择" style="padding:1px 6px;font-size:10.5px;">全选含禁用</button>
                 <button type="button" class="tr-btn xs sec tr-wb-none-btn" data-book="${esc(bName)}" style="padding:1px 6px;font-size:10.5px;">清空</button>
               </div>
             </div>
             ${rowsHtml || '<div class="tr-muted" style="font-size:11px;">无匹配条目</div>'}
+            <div class="tr-wb-loadmore" style="display:flex;align-items:center;justify-content:space-between;gap:4px;margin-top:4px;padding-top:4px;border-top:1px dashed var(--tr-bd);">
+              <span class="tr-muted" style="font-size:10.5px;">已显示 ${visibleEntries.length}/${allVisibleEntries.length}</span>
+              ${allVisibleEntries.length > visibleEntries.length ? `<div style="display:flex;gap:4px;">
+                <button type="button" class="tr-btn xs sec tr-wb-more-btn" data-book="${esc(bName)}" style="padding:1px 6px;font-size:10.5px;">加载更多</button>
+                <button type="button" class="tr-btn xs sec tr-wb-allload-btn" data-book="${esc(bName)}" style="padding:1px 6px;font-size:10.5px;">显示全部</button>
+              </div>` : ''}
+            </div>
           </div>`;
       }
     }
@@ -48121,7 +48298,7 @@ function renderWorldbookPicker(modal) {
       cfg = updateConfig((draft) => {
         const sel = ensureWbSelectionsObj(draft);
         if (qNow) {
-          const visibleUids = getWbExpandedVisibleEntries(bName, cached, qNow).map((e) => Number(e.uid));
+          const visibleUids = getWbExpandedVisibleEntries(bName, cached, qNow).filter((e) => e && !e.disable).map((e) => Number(e.uid));
           const cur = sel[bName];
           const uidSet = cur && cur.all
             ? new Set(cached.filter((x) => !x.disable).map((x) => Number(x.uid)))
@@ -48136,6 +48313,55 @@ function renderWorldbookPicker(modal) {
       }, { fieldGroup: 'context' });
       syncWorldbookItemDom(modal, bName, true);
       updateWbBudgetBadge(modal);
+    });
+  });
+  listEl.querySelectorAll('.tr-wb-all-disabled-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const bName = btn.getAttribute('data-book');
+      const qNow = (modal.querySelector('#tr_wb_search')?.value || '').trim().toLowerCase();
+      const cached = wbEntriesCache.get(bName) || [];
+      cfg = updateConfig((draft) => {
+        const sel = ensureWbSelectionsObj(draft);
+        if (qNow) {
+          const visibleUids = getWbExpandedVisibleEntries(bName, cached, qNow).map((e) => Number(e.uid));
+          const cur = sel[bName];
+          const uidSet = cur && cur.all
+            ? new Set(cached.filter((x) => !x.disable).map((x) => Number(x.uid)))
+            : new Set((cur && Array.isArray(cur.uids) ? cur.uids : []).map(Number));
+          visibleUids.forEach((u) => uidSet.add(u));
+          const enabledUids = cached.filter((x) => !x.disable).map((x) => Number(x.uid));
+          const isExactAllEnabled = enabledUids.length > 0 && uidSet.size === enabledUids.length && enabledUids.every((u) => uidSet.has(u));
+          sel[bName] = isExactAllEnabled ? { all: true, uids: [] } : { all: false, uids: Array.from(uidSet).sort((a, b) => a - b) };
+        } else {
+          const allUids = cached.map((x) => Number(x.uid)).filter((n) => Number.isFinite(n)).sort((a, b) => a - b);
+          const enabledUids = cached.filter((x) => !x.disable).map((x) => Number(x.uid));
+          const isExactAllEnabled = allUids.length > 0 && allUids.length === enabledUids.length && enabledUids.every((u) => allUids.includes(u));
+          sel[bName] = isExactAllEnabled ? { all: true, uids: [] } : { all: false, uids: allUids };
+        }
+      }, { fieldGroup: 'context' });
+      syncWorldbookItemDom(modal, bName, true);
+      updateWbBudgetBadge(modal);
+    });
+  });
+  listEl.querySelectorAll('.tr-wb-more-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const bName = btn.getAttribute('data-book');
+      const qNow = (modal.querySelector('#tr_wb_search')?.value || '').trim().toLowerCase();
+      const cached = wbEntriesCache.get(bName) || [];
+      const all = getWbExpandedVisibleEntries(bName, cached, qNow);
+      const cur = wbEntryRenderLimits.get(bName) || WB_ENTRY_RENDER_PAGE;
+      wbEntryRenderLimits.set(bName, Math.min(all.length, cur + WB_ENTRY_RENDER_PAGE));
+      renderWorldbookPicker(modal);
+    });
+  });
+  listEl.querySelectorAll('.tr-wb-allload-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const bName = btn.getAttribute('data-book');
+      const qNow = (modal.querySelector('#tr_wb_search')?.value || '').trim().toLowerCase();
+      const cached = wbEntriesCache.get(bName) || [];
+      const all = getWbExpandedVisibleEntries(bName, cached, qNow);
+      wbEntryRenderLimits.set(bName, all.length);
+      renderWorldbookPicker(modal);
     });
   });
   listEl.querySelectorAll('.tr-wb-none-btn').forEach((btn) => {
@@ -48574,7 +48800,7 @@ function _buildWbChatMsgHtmlUncached(m, idx, { busy, aliveImgSet }) {
       } else {
         patchBtns = `
             <button type="button" class="tr-btn xs sec tr-msg-detail-btn" data-msg-idx="${idx}">详情</button>
-            <button type="button" class="tr-btn xs ok tr-msg-apply-btn" data-msg-idx="${idx}">✅ 应用 (${ops.length}条)</button>`;
+            <button type="button" class="tr-btn xs ok tr-msg-apply-btn" data-msg-idx="${idx}">✅ 校验并应用 (${ops.length}条)</button>`;
       }
     }
     const exportBtns = exportFiles.map((ef, eIdx) => {
@@ -49441,7 +49667,7 @@ function renderReviewList(modal) {
         </div>
         ${errs || warns ? `<div style="display:flex;gap:5px;flex-wrap:wrap;">${errs}${warns}</div>` : ''}
         ${op._sourceMeta ? `<div class="tr-muted">📎 引用自《${esc(op._sourceMeta.fileName || '')}》· ${esc(String(op._sourceMeta.mode || ''))}${op._sourceMeta.entryName ? ' · 条目 ' + esc(op._sourceMeta.entryName) : (op._sourceMeta.entryId ? ' · 条目 ' + esc(op._sourceMeta.entryId) : (op._sourceMeta.startLine ? ' · 行 ' + esc(op._sourceMeta.startLine + '-' + op._sourceMeta.endLine) : ''))} · ${esc(String(op._sourceMeta.resolvedChars || 0))} 字${op._sourceMeta.patchesTotal ? ' · 微调命中 ' + esc(String(op._sourceMeta.patchesHit || 0)) + '/' + esc(String(op._sourceMeta.patchesTotal)) : ''}</div>` : ''}
-        ${op._autoPlacement ? `<div class="tr-muted">插入位置：自动插在「${esc(op._autoPlacement.anchorComment || ('uid:' + op._autoPlacement.anchorUid))}」之后</div>` : ''}
+        ${op._autoPlacement ? `<div class="tr-muted">插入位置：${op._autoPlacement.fallback ? (op._autoPlacement.insertMode === 'before' ? '自动放在数据库/插件条目前面（最前）' : '自动放在最后一条普通条目之后（数据库区块之前）') : `${op._autoPlacement.source === 'explicit' ? '按指定锚点' : '自动'}插在「${esc(op._autoPlacement.anchorComment || ('uid:' + op._autoPlacement.anchorUid))}」${op._autoPlacement.insertMode === 'before' ? '之前' : '之后'}`}</div>` : ''}
         ${Array.isArray(op.key) && op.key.length > 0 ? `<div class="tr-muted">触发词：${esc(op.key.join(' / '))}</div>` : ''}
         ${bodyHtml}
       </div>`;
@@ -50562,7 +50788,7 @@ async function runTaopiOneClickGenerate(modal) {
 
     const directJsonOverride = [
       '【一键套皮直出协议（最高输出格式优先级，匹配逻辑保持 100% 不变）】',
-      '1. 严格保留下方全部套皮匹配逻辑：仅匹配主世界书中有独立人物设定条目的原创角色（严禁把世界观/剧情大段正文里顺口提及、没有独立人物条目的过场路人拎出来建档）、默认跳过 {{user}}、目标套皮库已有角色跳过并填入 skipped_existing、同人角色跳过填入 skipped_fanwork、严禁同卡 ctag 撞脸、优先使用《同人图鉴》真实 tag、无匹配按模板三建档、角色条目使用绿灯（constant=false，selective=true），边界标签由世界书创建流程自动建立为蓝灯常驻条目（开标签 order=1998，user 条目 order=1999，闭标签 order=2001），角色条目 order=2000。',
+      '1. 严格保留下方全部套皮匹配逻辑：仅匹配主世界书中有独立人物设定条目的原创角色（严禁把世界观/剧情大段正文里顺口提及、没有独立人物条目的过场路人拎出来建档）、默认跳过 {{user}}、目标套皮库已有角色跳过并填入 skipped_existing、同人角色跳过填入 skipped_fanwork、严禁同卡 ctag 撞脸、优先使用《同人图鉴》真实 tag、无匹配按模板三建档、角色条目使用绿灯（constant=false，selective=true），边界标签由世界书创建流程自动建立为蓝灯常驻条目（开标签 order=1998，user 条目 order=1999，闭标签 order=2001），角色条目 order=2000。不再输出额外补充标签栏位；模式 A 遇到强绑定冲突特征按工作流在「外貌:」内使用英文半角 NAI 权重压制（ctag 可微降至 0.75~0.85，负权 -0.8~-1.2::英文tag::，权重内禁中文），JSON 的 ctag 字段保持纯裸英文标签。',
       '2. 输出格式精简要求：本功能为自动化一键写入，严禁输出任何开场白、人物设定复述、选角分析过程、理由说明或结尾总结！',
       '3. 你的回复第 1 个字符必须直接以 ```json 开头，只输出包含 operations 数组的标准 JSON 补丁代码块，写完立即闭合 ``` 结束。',
     ].join('\n');
@@ -51775,7 +52001,7 @@ function ensureModalMounted() {
           <details class="tr-about-guide">
             <summary><span>🛠️ 策划 · 角色卡与世界书改造</span></summary>
             <div class="tr-about-guide-body">
-              • 勾选要修改或参考的世界书（已勾选自动置顶），按需附带聊天楼层；改动先审核再点「✅ 应用」，随时可「↩️ 撤回」。<br/>
+              • 勾选要修改或参考的世界书（已勾选自动置顶），按需附带聊天楼层；改动先审核再点「✅ 校验并应用」，随时可「↩️ 撤回」。<br/>
               • 每张角色卡独立保留策划对话与专属同事，切卡不串台。
             </div>
           </details>
@@ -56306,7 +56532,8 @@ async function buildChatTurnSystemPrompt({ userText, std, fullCtx, curChatCardKe
           `- 目标套皮书：《${activeTaopiBook}》（${isGlobalTaopiTarget ? `通用库模式：NPC 标题必须以「${getGlobalCardPrefix(charName)}」开头；user 条目严禁加任何 [卡名]/[通用] 前缀` : '单卡专属模式：直接写角色名'}）。`,
           '- 括号布局由系统自动维护：绝不要在条目正文中写 `<套皮角色库>` 或 `</套皮角色库>`；写入后系统会自动保持「开始标签(1998) → 全部 user(1999) → 角色条目(2000) → 结束标签(2001)」。',
           '- 多 user 人设套皮规范：标题以 `user_` 开头区分多套人设（如 `user_拾光`、`user_剑修`），严禁方括号前缀，关键词必含 `{{user}}` 与人设名，`order=1999`，不修改其他已有 user 的开关状态（由玩家手动开关）。',
-          '- 普通 NPC 套皮规范：`position=1`、`order=2000`、默认绿灯（`constant=false, selective=true`，除非玩家明确要求蓝灯）；外貌栏位开头置顶同人角色 ctag；【玩家指令最高优先级】玩家明确指定外貌/种族/同人角色时 100% 服从。',
+          '- 普通 NPC 套皮规范：`position=1`、`order=2000`、默认绿灯（`constant=false, selective=true`，除非玩家明确要求蓝灯）；外貌栏位开头置顶同人角色 ctag（重度绑定原作服设时允许微降权为 0.75~0.85::ctag::），不再使用额外补充标签栏位；【玩家指令最高优先级】玩家明确指定外貌/种族/同人角色时 100% 服从。',
+          '- 【NAI 强绑定特征压制（按需触发）】：在仅套脸型（模式 A）下，若所选同人皮肤自带与原设冲突的强绑定标志物（如大帽子/头冠/眼镜/固定披风/特效），可直接在「外貌:」末尾追加 1 段英文半角负权重（如 -1::hat, sunglasses::，1~4 个标准英文 Danbooru tag，权重 -0.8~-1.2），必要时将开头 ctag 微降至 0.75~0.85；无明显串味风险时不加权重；权重内严禁写中文，JSON 的 ctag 字段始终填纯裸 tag。',
           '- 【套皮正文标准字段模板（必须严格遵守，严禁自创「[外貌套皮映射]」「视觉基底」「着装与设定边界」等非标格式）】写入套皮世界书的条目 content 必须严格按以下模板书写：',
           (typeof DEFAULT_TAOPI_TEMPLATE === 'string' ? DEFAULT_TAOPI_TEMPLATE : ''),
           '- 批量分流：1~3 个角色顺手套皮或 user 套皮在本页直接双书联动完成；整卡几十个角色首次批量套皮引导去「🎭 选角」页一键直出。',
@@ -56536,10 +56763,10 @@ async function buildChatTurnSystemPrompt({ userText, std, fullCtx, curChatCardKe
         bookRoleHint,
         '',
         '【本轮来源优先级】玩家本轮手动勾选的世界书条目（含显示已禁用/未生效的条目）是最高权威来源；历史摘要、旧对话、预设旧内容、其他世界书条目只能作参考，不得替换、改名或跨来源缝合；发现同名/新旧版本冲突，必须先列出「书名 + uid + 标题 + 差异」让玩家选择，禁止编造未读取的书名或 uid。',
-        '【新增条目定位】新增世界书条目必须按标题/关键词/正文语义、触发方式、角色与相邻条目的 order/position/displayIndex 选择同类条目旁插入；禁止一律追加到末尾（同人套皮条目仍按现有内置套皮规则执行，不套用本判断）。',
+        '【新增条目定位】新增世界书条目优先在 create 操作里写 afterUid/beforeUid 指定普通条目锚点（不要自行猜 displayIndex）；程序按「显式锚点 → 语义相似普通条目 → 普通条目末尾（数据库/插件区块之前）」自动定位。数据库/插件条目（TavernDB/ACU/MVU/数据库/表格/总结/变量表等）和元信息条目不得作为锚点，禁止把新条目放到数据库区块后面。必须结合条目头给出的 order/position/displayIndex 与语义分组选择合理位置（同人套皮条目仍按现有内置套皮规则执行，不套用本判断）。',
         '【只输出最终答复】不要输出“按某某的口吻直接回答”“不用等下一轮”“下一轮再……”等内部指令、流程规划或提示词复述；不要把同一段答复重复写两遍。',
         '【EJS/MVU 权限边界】改世界书规则/初始值/更新规则时，沿用原卡现有变量名、字段、标签与更新结构，优先局部 patch，不新造一套变量体系；只有当前存档确实缺字段时才做受控初始化/迁移并说明原因。当前角色卡局部脚本/正则、预设/全局资产可走统一操作协议读写，但必须走预览确认/快照撤回/全程禁删；当前存档实时数值/当前楼层报错仍引导质检，不直接改当前变量。',
-        '【持久化资产操作协议】regexOperations/scriptOperations 可带 scope=card|preset|global，action=create|update|patch|toggle（禁止 delete，需停用用 toggle）；presetOperations 修改当前预设条目，targetPresetName 可指定目标；globalOperations 修改全局正则/脚本；worldbookOperations 使用 create/update/patch/toggle（禁止 delete）。同一回应可同时包含 worldbookOperations/cardOperations/regexOperations/scriptOperations/presetOperations/globalOperations，所有改动都会先预览确认再写入。',
+        '【持久化资产操作协议】regexOperations/scriptOperations 可带 scope=card|preset|global，action=create|update|patch|toggle（禁止 delete，需停用用 toggle）；presetOperations 修改当前预设条目，targetPresetName 可指定目标；globalOperations 修改全局正则/脚本；worldbookOperations 使用 create/update/patch/toggle（禁止 delete）：patch 仅用于正文 find/replace，必须带非空 patches；只改 order/position/displayIndex/disable/comment/key 等元数据或整条正文请用 update，不要用 patch；批量排序/改 displayIndex 用 update，程序会归一化顺序。同一回应可同时包含 worldbookOperations/cardOperations/regexOperations/scriptOperations/presetOperations/globalOperations，所有改动都会先预览确认再写入。',
         '【文件引用写入协议】当要把文件篮中世界书条目的大段正文写入当前世界书时，优先使用 sourceFromFile 引用，不要逐字抄写原文。格式：{ action:"create|update", book, comment, keys..., sourceFromFile:{ fileId, mode:"json_entry", entryId 或 entryName } }（世界书 JSON）；纯文本用 mode:"text"，可加 startLine/endLine（1-based 闭区间，省略则全文）。fileId 必须使用文件头给出的 fileId；json_entry 的 entryId/entryName 必须唯一，entryName 只做 comment 精确匹配，找不到或重名时改 id 或说明原因，禁止猜条目。只写需要调整的 patches 数组（严格 find/replace，可 replaceAll:true，未命中会拦截）。content 与 sourceFromFile 不能同时写；引用结果为空禁止写入。',
         (typeof MKW_StudioWorkspace !== 'undefined' && typeof MKW_StudioWorkspace.formatBriefsForPrompt === 'function' ? MKW_StudioWorkspace.formatBriefsForPrompt('chat') : ''),
         (typeof MKW_StudioWorkspace !== 'undefined' && typeof MKW_StudioWorkspace.formatLogsForPrompt === 'function' ? MKW_StudioWorkspace.formatLogsForPrompt('chat', 6) : ''),
@@ -57309,7 +57536,7 @@ async function finalizeChatTurnSuccess({
         : `✅ ${EXT_NAME}后台回复已完成，点此打开查看`;
       showToast(doneMsg, false, { duration: 7500, onClick: () => openModal() });
     } else if (totalOps > 0) {
-      showToast(`已生成 ${totalOps} 条改动，点回复末尾「✅ 应用」写入`);
+      showToast(`已生成 ${totalOps} 条改动，点回复末尾「✅ 校验并应用」写入`);
     }
 }
 

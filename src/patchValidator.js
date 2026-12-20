@@ -290,11 +290,18 @@ function rescueTruncatedOperations(txt) {
   };
 }
 
+function stripNaiWeightWrapper(raw) {
+  let s = String(raw || '').trim();
+  // 剥离单层开头权重前缀（如 0.8::tag:: 或 1.2::tag）
+  s = s.replace(/^-?\d+(?:\.\d+)?::\s*/, '').replace(/::\s*$/, '').trim();
+  return s;
+}
+
 function extractCtagFromOp(op) {
-  if (op.ctag && String(op.ctag).trim()) return String(op.ctag).trim().toLowerCase();
+  if (op.ctag && String(op.ctag).trim()) return stripNaiWeightWrapper(op.ctag).toLowerCase();
   const c = String(op.content || '');
   const m1 = c.match(/(?:使用的)?套皮角色[:：][^\n]*?\(([a-z0-9_:\-/!&.'()]+)\)/i);
-  if (m1 && m1[1]) return m1[1].trim().toLowerCase();
+  if (m1 && m1[1]) return stripNaiWeightWrapper(m1[1]).toLowerCase();
   return '';
 }
 
@@ -376,22 +383,50 @@ async function validateOperations(operations, targetBook, stdRules = {}) {
     const errors = [];
     const warnings = [];
     const book = sanitizeBookName(op.book || cleanTarget);
-    const action = String(op.action || 'create').toLowerCase();
+    let action = String(op.action || 'create').toLowerCase();
+    const patchMetaKeys = ['order', 'position', 'displayIndex', 'disable', 'constant', 'selective', 'comment', 'key', 'keysecondary'];
+    const patchHasNoArray = !Array.isArray(op.patches) || op.patches.length === 0;
+    const patchHasPayload = patchMetaKeys.some((k) => op[k] !== undefined) || typeof op.content === 'string';
+    if (action === 'patch' && patchHasNoArray && patchHasPayload) {
+      let existingForConvert = null;
+      try {
+        if (book) {
+          const entriesForConvert = await getBookEntriesForValidation(book);
+          existingForConvert = findExistingEntryForPatch(entriesForConvert, op);
+        }
+      } catch {}
+      if (existingForConvert) {
+        action = 'update';
+        op.action = 'update';
+        op._autoConvertedFromPatch = true;
+        warnings.push('检测到只修改元数据/正文的 patch，已自动改用 update（patch 仅用于正文 find/replace）');
+      } else {
+        warnings.push('patch 缺少 patches；若只是改 order/position/displayIndex/disable 等元数据，请使用 action:"update"');
+      }
+    }
     let autoPlacement = null;
-    if (action === 'create' && book && typeof wbAutoPlaceSkip_ === 'function' && typeof findSimilarWorldbookAnchor_ === 'function') {
+    if (action === 'create' && book && typeof wbAutoPlaceSkip_ === 'function' && typeof computeWorldbookCreatePlacement_ === 'function') {
       const explicitDisp = typeof parseStrictFiniteNumber === 'function' ? parseStrictFiniteNumber(op.displayIndex) : null;
-      if (explicitDisp === null && !wbAutoPlaceSkip_(book, null, op)) {
+      if (explicitDisp === null) {
         const entriesForPlace = await getBookEntriesForValidation(book);
         if (entriesForPlace && !wbAutoPlaceSkip_(book, entriesForPlace, op)) {
-          const anchor = findSimilarWorldbookAnchor_(op, entriesForPlace);
-          if (anchor) {
+          const plan = computeWorldbookCreatePlacement_(op, entriesForPlace, book);
+          if (plan && plan.anchor) {
             autoPlacement = {
-              anchorUid: anchor.uid,
-              anchorComment: String(anchor.comment || '').trim(),
-              anchorOrder: anchor.order,
-              anchorPosition: anchor.position,
-              anchorDisplayIndex: anchor.displayIndex,
+              anchorUid: plan.anchor.uid,
+              anchorComment: String(plan.anchor.comment || '').trim(),
+              anchorOrder: plan.anchor.order,
+              anchorPosition: plan.anchor.position,
+              anchorDisplayIndex: plan.anchor.displayIndex,
+              insertMode: plan.insertMode === 'before' ? 'before' : 'after',
+              fallback: Boolean(plan.fallback),
+              source: plan.source || '',
+              copyOrder: plan.fallback !== true,
             };
+          }
+          const hasExplicitAnchorInput = op.afterUid !== undefined || op.beforeUid !== undefined || op.anchorUid !== undefined || op.after_uid !== undefined || op.before_uid !== undefined || op.anchor_uid !== undefined;
+          if (hasExplicitAnchorInput && (!plan || plan.source !== 'explicit')) {
+            warnings.push('指定的新增插入锚点不存在或指向数据库/元信息条目，已改用安全插入位置');
           }
         }
       }
@@ -416,7 +451,7 @@ async function validateOperations(operations, targetBook, stdRules = {}) {
     }
     if (action === 'patch') {
       if (!Array.isArray(op.patches) || op.patches.length === 0) {
-        errors.push('patch 操作缺少 patches（find/replace）数组');
+        errors.push('patch 操作缺少 patches（find/replace）数组；若只改 order/position/displayIndex 等元数据请改用 action:"update"');
         hasHardError = true;
       } else {
         const validPatchItems = [];
@@ -517,16 +552,24 @@ async function validateOperations(operations, targetBook, stdRules = {}) {
         }
         if (ctag) {
           const mApp = content.match(/外貌\d*(?:\([^)]*\))?[:：]\s*([^\n]+)/);
-          if (mApp && mApp[1] && !mApp[1].trim().toLowerCase().startsWith(ctag)) {
-            warnings.push(`「外貌:」未以套皮标签 ${ctag} 开头，建议检查`);
+          if (mApp && mApp[1]) {
+            const appHead = mApp[1].trim().toLowerCase().replace(/^-?\d+(?:\.\d+)?::\s*/, '');
+            if (!appHead.startsWith(ctag)) {
+              warnings.push(`「外貌:」未以套皮标签 ${ctag} 开头，建议检查`);
+            }
           }
         }
       }
 
       // 3) 视觉特征红线预警（仅在一键套皮自动模式且原书未含异形特征时提醒；角色卡改造页玩家说了算，不拦）
       const srcHasTraits = /(?:兽耳|猫耳|狐耳|兔耳|犬耳|狼耳|龙角|恶魔角|尾巴|精灵耳|尖耳|化形|亚人|魔族|天使|光环|翅膀)/.test(String(stdRules.sourceText || ''));
-      if (stdRules.warnNonHumanTags && ctag && !srcHasTraits && NON_HUMAN_REDLINE_RE.test(content)) {
+      const contentWithoutNegWeights = content.replace(/-\d+(?:\.\d+)?::[^:\n]*::/g, '');
+      if (stdRules.warnNonHumanTags && ctag && !srcHasTraits && NON_HUMAN_REDLINE_RE.test(contentWithoutNegWeights)) {
         warnings.push('触发视觉特征预警（原书未见异形特征但生成内容含角/兽耳/精灵耳/光环），请人工复核');
+      }
+      const hasBadChineseWeight = /-?\d+(?:\.\d+)?：：/.test(content) || /-?\d+(?:\.\d+)?::[^:\n]*[\u4e00-\u9fff][^:\n]*::/.test(content);
+      if (hasBadChineseWeight) {
+        warnings.push('检测到疑似中文权重或全角冒号，NovelAI V4/V4.5 不识别中文权重，建议改为英文半角 :: 与标准英文 tag');
       }
     }
 
@@ -584,8 +627,8 @@ async function validateOperations(operations, targetBook, stdRules = {}) {
       _idx: i,
       _checked: errors.length === 0,
       _autoPlacement: autoPlacement,
-      ...(autoPlacement && parseStrictFiniteNumber(op.order) === null && parseStrictFiniteNumber(autoPlacement.anchorOrder) !== null ? { order: parseStrictFiniteNumber(autoPlacement.anchorOrder) } : {}),
-      ...(autoPlacement && parseStrictFiniteNumber(op.position) === null && parseStrictFiniteNumber(autoPlacement.anchorPosition) !== null ? { position: parseStrictFiniteNumber(autoPlacement.anchorPosition) } : {}),
+      ...(autoPlacement && autoPlacement.copyOrder !== false && parseStrictFiniteNumber(op.order) === null && parseStrictFiniteNumber(autoPlacement.anchorOrder) !== null ? { order: parseStrictFiniteNumber(autoPlacement.anchorOrder) } : {}),
+      ...(autoPlacement && autoPlacement.copyOrder !== false && parseStrictFiniteNumber(op.position) === null && parseStrictFiniteNumber(autoPlacement.anchorPosition) !== null ? { position: parseStrictFiniteNumber(autoPlacement.anchorPosition) } : {}),
       _hardError: hasHardError,
       _overridable: hasCollision && !hasHardError,
       _atlasChecked: atlasChecked,

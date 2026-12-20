@@ -189,7 +189,7 @@ const MKW_PresetAi = (function () {
        修改后请以 misses 与「实际改动」为准如实汇报；若未命中或未识别到条目容器，明确说明目标路径/条目与原因，不得声称已完成。严禁绕路编写 .html 缝合器或脚本让用户手动合并，也不要对大体积预设 JSON 使用整文件 rewrite 或易失配的原始 JSON 字符串 patch；
      * 其他大文本文件优先 patch（确认每个 find 为原文逐字存在且唯一的片段），普通 JSON 改键值优先 json_set，小文件或整体重构用 rewrite，从零生成用 create；严禁使用省略号截断内容。
    - 主预设：确认非 add 操作的 id 均来自当前主预设骨架（未误填参考预设 id），未对 12 个系统保护锚点（main, worldInfoBefore, personaDescription, charDescription, charPersonality, scenario, worldInfoAfter, dialogueExamples, chatHistory, jailbreak, nsfw, enhanceDefinitions）执行 delete；确认 role（system/user/assistant）、injection_position（0=相对顺序，1=聊天内深度）、injection_depth 与 anchorId 准确合理。
-   - 新增条目定位铁律：新增预设条目/世界书条目或从附件提取新增时，必须先参考已读同预设/同世界书的相邻条目，按标题/正文语义、角色、触发方式与现有 order/position/displayIndex 判断最合适的插入位置，用 insertMode+anchorId 或相邻条目位置明确落点；禁止一律追加到底部（同人套皮条目仍按现有内置套皮规则执行，不套用本判断）。审阅卡片会展示最终插入位置。
+   - 新增条目定位铁律：新增预设条目/世界书条目或从附件提取新增时，必须先参考已读同预设/同世界书的相邻条目，按标题/正文语义、角色、触发方式与现有 order/position/displayIndex 判断最合适的插入位置；世界书 create 优先用 afterUid/beforeUid 指定普通条目锚点，禁止把数据库/插件条目（TavernDB/ACU/MVU/数据库/表格/总结/变量表等）或元信息条目当锚点，禁止一律追加到数据库区块后面（同人套皮条目仍按现有内置套皮规则执行，不套用本判断）。审阅卡片会展示最终插入位置。
 
 5. 【来源优先级铁律】
    - 本轮玩家最新指令 + 本轮手动勾选的世界书条目（含显示已禁用/未生效的条目）是最高权威来源；历史摘要、旧方案、预设原文、参考预设、模型记忆、未勾选条目只能作参考，不得替换、改名或跨来源缝合。
@@ -218,9 +218,9 @@ const MKW_PresetAi = (function () {
     * 普通 JSON 字段改值：{"action":"json_set","filename":"原文件名","outputName":"可选新文件名","sets":[{"path":"a.b.c","value":"新值"}],"reason":"说明"}
     * 小文件整份重写：{"action":"rewrite","filename":"原文件名","outputName":"可选新文件名","content":"完整新文件内容","reason":"说明"}
   - 世界书修改写入 "worldbookOperations": [...]（玩家确认后才写入，自带 EJS 语法编译预检与一键撤回）：
-    * 新增：{"book":"世界书名","action":"create","comment":"条目标题","key":["关键词1","关键词2"],"content":"条目正文","constant":false,"selective":true,"order":2000,"position":1,"reason":"说明"}（未显式指定 order/position/displayIndex 时，程序会尝试沿用同类相邻条目的触发与顺序设置）
-    * 局部补丁（改长条目/含 EJS 模板条目首选）：{"book":"世界书名","action":"patch","comment":"条目标题","uid":123,"patches":[{"find":"精确原片段","replace":"替换片段"}],"reason":"说明"}
-    * 整条改写/启停（禁止 delete）：{"book":"世界书名","action":"update","comment":"条目标题","uid":123,"content":"新正文","reason":"说明"} / {"book":"世界书名","action":"toggle","comment":"条目标题","uid":123,"reason":"说明"}
+    * 新增：{"book":"世界书名","action":"create","afterUid":123,"comment":"条目标题","key":["关键词1","关键词2"],"content":"条目正文","constant":false,"selective":true,"order":2000,"position":1,"reason":"说明"}（优先用 afterUid/beforeUid 指定普通条目锚点；不要用数据库/插件/元信息条目当锚点；未显式指定时程序会沿用同类普通条目或插在数据库区块之前）
+    * 局部补丁（只用于正文 find/replace，必须带 patches）：{"book":"世界书名","action":"patch","comment":"条目标题","uid":123,"patches":[{"find":"精确原片段","replace":"替换片段"}],"reason":"说明"}
+    * 整条改写/启停/排序元数据（禁止 delete；改 order/position/displayIndex/disable 等元数据用 update，不要用 patch）：{"book":"世界书名","action":"update","comment":"条目标题","uid":123,"content":"新正文","order":2000,"reason":"说明"} / {"book":"世界书名","action":"toggle","comment":"条目标题","uid":123,"reason":"说明"}
   - 角色卡/预设/全局正则写入 "regexOperations": [...]；脚本写入 "scriptOperations": [...]（可带 scope=card|preset|global，action=create|update|patch|toggle，禁止 delete）：
     * 新建正则：{"scope":"card","action":"create","scriptName":"新版状态栏美化","findRegex":"/pattern/gs","replaceString":"替换后的HTML或文本","placement":[2],"disabled":false,"markdownOnly":true,"promptOnly":false,"runOnEdit":true,"reason":"说明"}
     * 修改/补丁/启停：{"scope":"card","action":"patch","scriptName":"旧正则名","patches":[{"find":"旧片段","replace":"新片段"}]} / {"scope":"preset","action":"toggle","scriptName":"预设正则名","disabled":true}
@@ -1520,6 +1520,9 @@ ${authorityLines.join('\n')}
         '=== 【统筹联动套皮规范与标准字段模板（仅涉及套皮/同人/user套皮时生效）】 ===',
         `- 默认目标套皮书：《${activeTaopiBook}》（${isGlobalTaopiTarget && cardTagPrefix ? `通用库模式：NPC 标题必须以「${cardTagPrefix}」开头；user 条目严禁加任何 [卡名] 前缀` : '单卡专属模式：直接写角色名'}）。`,
         '- 括号布局由系统自动维护：绝不要在条目正文中写 `<套皮角色库>` 或 `</套皮角色库>`；普通 NPC 用 `position=1, order=2000, constant=false, selective=true`，多套 user 人设用 `user_` 开头、`order=1999`、关键词含 `{{user}}`。',
+        '- 【套皮正文精简约束】套皮条目只包含 4 段（正文中原角色名 / 使用的套皮角色 / 外貌 / 服装1(...)），不再输出额外补充标签栏位；所有透传给 NovelAI 的权重语法直接写入「外貌:」。',
+        '- 【NAI 权重语法与特征压制（同步选角口径）】仅在模式 A 且同人皮肤存在明显强绑定原作冲突特征（大帽子、标志头饰、固定披风/特效、强锁服设/发色）时按需启用；无冲突保持裸 ctag 不滥加权重。角色本体重度绑定可微降至 0.75~0.85::ctag::；冲突特征在「外貌:」末尾用 -0.8~-1.2::英文 Danbooru tag::（1~4 词）压制；冒号必须英文半角 ::，内部必须纯英文 tag，JSON 的 ctag 字段始终填裸 tag。',
+        '- 【画图预设审查联动】调整包含画图指令的主预设时，应默认提示/确保生图指令保留 `<套皮角色库>` 与 `外貌:` 里的 NovelAI `::` 数值权重语法，不让正文模型将其当异常符号清洗或意译。',
         '- 【套皮正文标准字段模板（必须严格遵守，严禁自创「[外貌套皮映射]」「视觉基底」等非标格式）】：',
         (typeof DEFAULT_TAOPI_TEMPLATE === 'string' ? DEFAULT_TAOPI_TEMPLATE : ''),
       ].filter(Boolean).join('\n');

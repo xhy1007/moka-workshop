@@ -1416,7 +1416,7 @@ function findSimilarWorldbookAnchor_(op, entriesMap) {
     if (!e || typeof e !== 'object') continue;
     const cTitleRaw = String(e.comment || e.name || '').trim();
     if (!cTitleRaw && !String(e.content || '').trim()) continue;
-    if (/^元信息[_：:]/.test(cTitleRaw)) continue;
+    if (wbIsPlacementExcludedEntry_(e)) continue;
     const cTitle = wbPlacementText_(cTitleRaw);
     const cKeys = Array.isArray(e.key) ? e.key.map((k) => wbPlacementText_(k)).filter(Boolean) : [];
     let score = 0;
@@ -1441,6 +1441,106 @@ function findSimilarWorldbookAnchor_(op, entriesMap) {
     if (score > bestScore) { bestScore = score; best = e; }
   }
   return bestScore >= 3.5 ? best : null;
+}
+
+function wbIsPlacementExcludedEntry_(entry) {
+  if (!entry || typeof entry !== 'object') return true;
+  const title = String(entry.comment || entry.name || '').trim();
+  if (/^元信息[_：:]/.test(title)) return true;
+  try {
+    if (typeof isPluginDataLoreEntry === 'function' && isPluginDataLoreEntry(entry)) return true;
+  } catch {}
+  // 数据库/插件条目补充兜底识别（只匹配明确的数据区标题，避免误伤普通角色名）
+  if (/^(?:\[?\s*(?:TavernDB|ACU|MVU|DB|Database)(?:[\s_\-\]】）):：]|$)|数据库(?:条目|表|区块|配置|记录|[\s_\-：:]))/i.test(title)) return true;
+  return false;
+}
+
+function wbResolvePlacementAnchorUid_(entriesMap, raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+  const key = String(raw).trim();
+  if (entriesMap && entriesMap[key] && typeof entriesMap[key] === 'object') return entriesMap[key];
+  for (const e of Object.values(entriesMap || {})) {
+    if (e && typeof e === 'object' && String(e.uid) === key) return e;
+  }
+  return null;
+}
+
+function wbResolveExplicitPlacementAnchor_(op, entriesMap) {
+  if (!op || !entriesMap || typeof entriesMap !== 'object') return null;
+  const afterRaw = op.afterUid !== undefined ? op.afterUid : (op.after_uid !== undefined ? op.after_uid : op.afterEntryUid);
+  const after = wbResolvePlacementAnchorUid_(entriesMap, afterRaw);
+  if (after) return { anchor: after, insertMode: 'after', source: 'explicit', fallback: false };
+  const beforeRaw = op.beforeUid !== undefined ? op.beforeUid : (op.before_uid !== undefined ? op.before_uid : op.beforeEntryUid);
+  const before = wbResolvePlacementAnchorUid_(entriesMap, beforeRaw);
+  if (before) return { anchor: before, insertMode: 'before', source: 'explicit', fallback: false };
+  const anchorRaw = op.anchorUid !== undefined ? op.anchorUid : op.anchor_uid;
+  const anchor = wbResolvePlacementAnchorUid_(entriesMap, anchorRaw);
+  if (anchor) {
+    const modeRaw = String(op.insertMode || op.insert_mode || '').toLowerCase();
+    return { anchor, insertMode: modeRaw === 'before' ? 'before' : 'after', source: 'explicit', fallback: false };
+  }
+  return null;
+}
+
+function wbFindFallbackPlacementAnchor_(entriesMap) {
+  const sorted = sortEntriesInHostOrder(entriesMap);
+  if (!sorted.length) return null;
+  // 找尾部连续的数据库/插件/元信息区块；普通新增条目只能插在它前面，不再追加到数据库块后面。
+  let tailStart = sorted.length;
+  while (tailStart > 0 && wbIsPlacementExcludedEntry_(sorted[tailStart - 1])) tailStart--;
+  let normal = sorted.slice(0, tailStart).filter((e) => !wbIsPlacementExcludedEntry_(e));
+  if (normal.length === 0) normal = sorted.filter((e) => !wbIsPlacementExcludedEntry_(e));
+  if (normal.length > 0) return { anchor: normal[normal.length - 1], insertMode: 'after', source: 'fallback', fallback: true };
+  // 整本书都是数据库/元信息条目：放在最前面。
+  return { anchor: sorted[0], insertMode: 'before', source: 'fallback', fallback: true };
+}
+
+function computeWorldbookCreatePlacement_(op, entriesMap, bookName = '') {
+  if (!op || !entriesMap || typeof entriesMap !== 'object') return null;
+  if (parseStrictFiniteNumber(op.displayIndex) !== null) return null;
+  if (bookName && wbAutoPlaceSkip_(bookName, entriesMap, op)) return null;
+  const explicit = wbResolveExplicitPlacementAnchor_(op, entriesMap);
+  if (explicit && !wbIsPlacementExcludedEntry_(explicit.anchor)) return explicit;
+  const hint = op._autoPlacement;
+  if (hint && hint.anchorUid !== undefined && hint.anchorUid !== null) {
+    const ha = wbResolvePlacementAnchorUid_(entriesMap, hint.anchorUid);
+    if (ha && !wbIsPlacementExcludedEntry_(ha)) {
+      return {
+        anchor: ha,
+        insertMode: hint.insertMode === 'before' ? 'before' : 'after',
+        source: hint.source || 'validator_hint',
+        fallback: Boolean(hint.fallback),
+      };
+    }
+  }
+  const sim = findSimilarWorldbookAnchor_(op, entriesMap);
+  if (sim && !wbIsPlacementExcludedEntry_(sim)) {
+    return { anchor: sim, insertMode: 'after', source: 'similar', fallback: false };
+  }
+  return wbFindFallbackPlacementAnchor_(entriesMap);
+}
+
+function wbApplyNewEntryPlacement_(built, op, entriesMap, bookName, explicitDisplay) {
+  if (explicitDisplay !== null) {
+    built.displayIndex = explicitDisplay;
+    return true;
+  }
+  const plan = computeWorldbookCreatePlacement_(op, entriesMap, bookName);
+  if (!plan || !plan.anchor) return false;
+  if (!plan.fallback) {
+    if (parseStrictFiniteNumber(op.order) === null && parseStrictFiniteNumber(plan.anchor.order) !== null) {
+      built.order = parseStrictFiniteNumber(plan.anchor.order);
+    }
+    if (parseStrictFiniteNumber(op.position) === null && parseStrictFiniteNumber(plan.anchor.position) !== null) {
+      built.position = parseStrictFiniteNumber(plan.anchor.position);
+    }
+  }
+  const anchorDisplay = parseStrictFiniteNumber(plan.anchor.displayIndex);
+  if (anchorDisplay !== null) {
+    built.displayIndex = plan.insertMode === 'before' ? anchorDisplay - 0.5 : anchorDisplay + 0.5;
+    return true;
+  }
+  return false;
 }
 
 function getNextUid(entriesMap) {
@@ -1585,33 +1685,9 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
       if (action === 'create') {
         const uid = getNextUid(entries);
         const explicitDisplay = parseStrictFiniteNumber(op.displayIndex);
-        let autoAnchor = null;
-        const autoAllowed = explicitDisplay === null && !wbAutoPlaceSkip_(bName, entries, op);
-        if (autoAllowed) {
-          const hintUid = op && op._autoPlacement && op._autoPlacement.anchorUid !== undefined && op._autoPlacement.anchorUid !== null
-            ? String(op._autoPlacement.anchorUid)
-            : '';
-          if (hintUid && entries[hintUid]) autoAnchor = entries[hintUid];
-          if (!autoAnchor) autoAnchor = findSimilarWorldbookAnchor_(op, entries);
-        }
         const built = buildStandardEntry(uid, op, stdRules);
-        if (autoAnchor) {
-          if (parseStrictFiniteNumber(op.order) === null && parseStrictFiniteNumber(autoAnchor.order) !== null) {
-            built.order = parseStrictFiniteNumber(autoAnchor.order);
-          }
-          if (parseStrictFiniteNumber(op.position) === null && parseStrictFiniteNumber(autoAnchor.position) !== null) {
-            built.position = parseStrictFiniteNumber(autoAnchor.position);
-          }
-        }
-        if (explicitDisplay !== null) {
-          built.displayIndex = explicitDisplay;
+        if (typeof wbApplyNewEntryPlacement_ === 'function' && wbApplyNewEntryPlacement_(built, op, entries, bName, explicitDisplay)) {
           needDisplayReindex = true;
-        } else if (autoAnchor) {
-          const anchorDisplay = parseStrictFiniteNumber(autoAnchor.displayIndex);
-          if (anchorDisplay !== null) {
-            built.displayIndex = anchorDisplay + 0.5;
-            needDisplayReindex = true;
-          }
         }
         entries[String(uid)] = built;
         stats.created++;
@@ -1619,10 +1695,16 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
         const targetUid = resolveTargetUid(entries, op);
         if (targetUid === null) {
           const uid = getNextUid(entries);
-          entries[String(uid)] = buildStandardEntry(uid, op, stdRules);
+          const explicitDisplay = parseStrictFiniteNumber(op.displayIndex);
+          const built = buildStandardEntry(uid, op, stdRules);
+          if (typeof wbApplyNewEntryPlacement_ === 'function' && wbApplyNewEntryPlacement_(built, op, entries, bName, explicitDisplay)) {
+            needDisplayReindex = true;
+          }
+          entries[String(uid)] = built;
           stats.created++;
         } else {
           const old = entries[String(targetUid)];
+          const explicitDisplay = parseStrictFiniteNumber(op.displayIndex);
           entries[String(targetUid)] = {
             ...old,
             comment: op.comment ? String(op.comment).trim() : old.comment,
@@ -1634,8 +1716,9 @@ async function applyOperationsWithSnapshot(selectedOps, stdRules = {}, summary =
             ...(parseStrictFiniteNumber(op.order) !== null ? { order: parseStrictFiniteNumber(op.order) } : {}),
             ...(parseStrictFiniteNumber(op.position) !== null ? { position: parseStrictFiniteNumber(op.position) } : {}),
             ...(op.disable !== undefined ? { disable: Boolean(op.disable) } : {}),
-            ...(parseStrictFiniteNumber(op.displayIndex) !== null ? { displayIndex: parseStrictFiniteNumber(op.displayIndex) } : {}),
+            ...(explicitDisplay !== null ? { displayIndex: explicitDisplay } : {}),
           };
+          if (explicitDisplay !== null) needDisplayReindex = true;
           stats.updated++;
         }
       } else if (action === 'patch') {

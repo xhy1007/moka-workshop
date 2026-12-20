@@ -1,4 +1,4 @@
-// 2.4.6 构建产物启动冒烟测试（DOM/酒馆上下文模拟）
+// 2.4.7 构建产物启动冒烟测试（DOM/酒馆上下文模拟）
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const _verM = fs.readFileSync(path.join(ROOT, 'src/constants.js'), 'utf8').match(/EXT_VERSION\s*=\s*'([^']+)'/);
-const _curVer = _verM ? _verM[1] : '2.4.6';
+const _curVer = _verM ? _verM[1] : '2.4.7';
 const jsonPath = path.join(ROOT, 'dist', `幕后工坊${_curVer}.json`);
 const jsPath = path.join(ROOT, 'dist', `backstage-workshop-${_curVer}.js`);
 assert.equal(fs.existsSync(jsonPath), true, 'dist JSON 必须存在');
@@ -91,6 +91,11 @@ class MockElement {
       }
       const valM = attrs.match(/\bvalue="([^"]+)"/);
       if (valM) child.value = valM[1];
+      const allAttrRe = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)="([^"]*)"/g;
+      let am;
+      while ((am = allAttrRe.exec(attrs)) !== null) child.attributes.set(am[1], am[2]);
+      if (/\bdisabled\b/.test(attrs)) child.disabled = true;
+      if (/\bchecked\b/.test(attrs)) child.checked = true;
       child.parentNode = this;
       this.children.push(child);
     }
@@ -374,7 +379,7 @@ const sandbox = {
       }
       globalThis.__mockHelperVars = obj;
     },
-    getWorldbookNames: () => ['测试世界书', '额外设定书'],
+    getWorldbookNames: () => ['测试世界书', '额外设定书', '大世界书'],
     getCharWorldbookNames: () => ({ primary: '测试世界书', additional: ['额外设定书'] }),
     getWorldbook: (name) => {
       if (name === '测试世界书') return [
@@ -384,6 +389,7 @@ const sandbox = {
         { uid: 104, comment: '未出场路人甲', content: '无关内容', disable: false, constant: false, key: ['路人甲'] }
       ];
       if (name === '额外设定书') return [{ uid: 201, comment: '世界观补充', content: '补充设定', disable: false }];
+      if (name === '大世界书') return Array.from({ length: 160 }, (_, i) => ({ uid: 1000 + i, comment: '大条目_' + i, content: '内容' + i, disable: i < 4, constant: false, key: ['键' + i] }));
       return [];
     }
   }
@@ -395,12 +401,12 @@ sandbox.globalThis = sandbox;
 
 const rawCode = fs.readFileSync(jsPath, 'utf8');
 const probe = `
-  globalThis.__MKW_PROBE__ = { MKW_AutoDiag, MKW_VariableBridge, EXT_VERSION, EXT_NAME };
+  globalThis.__MKW_PROBE__ = { MKW_AutoDiag, MKW_VariableBridge, EXT_VERSION, EXT_NAME, getCfg: () => (typeof cfg !== 'undefined' ? cfg : null) };
 `;
 const lastIdx = rawCode.lastIndexOf('})();');
 assert.ok(lastIdx > 0, 'IIFE 结尾存在');
 const code = rawCode.slice(0, lastIdx) + probe + rawCode.slice(lastIdx);
-vm.runInNewContext(code, sandbox, { filename: 'moka-workshop-2.4.6.js' });
+vm.runInNewContext(code, sandbox, { filename: 'moka-workshop-2.4.7.js' });
 
 const probeApi = sandbox.__MKW_PROBE__;
 assert.ok(probeApi, '探针挂载成功');
@@ -420,4 +426,40 @@ for (const tabId of ['preset', 'chat', 'diag', 'taopi', 'album', 'settings']) {
   assert.ok(btn, `Tab ${tabId} 按钮存在`);
   btn.click();
 }
-console.log('PASS 2.4.6 bundle boot smoke');
+// 世界书 UI：150 条分页、每本加载更多、全选含禁用
+{
+  const chatTab = modal.querySelector('[data-tab="chat"]');
+  assert.ok(chatTab, 'chat tab 存在');
+  chatTab.click();
+  const scanBtn = modal.querySelector('#tr_wb_scan_btn');
+  assert.ok(scanBtn, '世界书扫描按钮存在');
+  scanBtn.click();
+  await new Promise((r) => setTimeout(r, 250));
+  const listEl = modal.querySelector('#tr_wb_list');
+  assert.ok(listEl, '世界书列表存在');
+  const expBtn = Array.from(listEl.querySelectorAll('.tr-wb-exp-btn')).find((b) => b.getAttribute('data-book') === '大世界书');
+  assert.ok(expBtn, '大世界书展开按钮存在');
+  expBtn.click();
+  await new Promise((r) => setTimeout(r, 250));
+  let rows = listEl.querySelectorAll('.tr-wb-entry-row');
+  assert.equal(rows.length, 150, '大世界书初始只渲染 150 条');
+  const moreBtn = Array.from(listEl.querySelectorAll('.tr-wb-more-btn')).find((b) => b.getAttribute('data-book') === '大世界书');
+  assert.ok(moreBtn, '大世界书独立加载更多按钮存在');
+  moreBtn.click();
+  await new Promise((r) => setTimeout(r, 100));
+  rows = listEl.querySelectorAll('.tr-wb-entry-row');
+  assert.equal(rows.length, 160, '点击加载更多后应渲染剩余条目');
+  const allDisabledBtn = Array.from(listEl.querySelectorAll('.tr-wb-all-disabled-btn')).find((b) => b.getAttribute('data-book') === '大世界书');
+  assert.ok(allDisabledBtn, '全选含禁用按钮存在');
+  allDisabledBtn.click();
+  await new Promise((r) => setTimeout(r, 50));
+  const sel = probeApi.getCfg().context.worldbookSelections['大世界书'];
+  assert.ok(sel && sel.all === false && sel.uids.length === 160, '全选含禁用应选中全部 160 条（含禁用）');
+  const allBtn = Array.from(listEl.querySelectorAll('.tr-wb-all-btn')).find((b) => b.getAttribute('data-book') === '大世界书');
+  assert.ok(allBtn);
+  allBtn.click();
+  await new Promise((r) => setTimeout(r, 50));
+  const sel2 = probeApi.getCfg().context.worldbookSelections['大世界书'];
+  assert.ok(sel2 && sel2.all === true && sel2.uids.length === 0, '全选启用应恢复 all=true（仅启用）');
+}
+console.log('PASS 2.4.7 bundle boot smoke + worldbook UI');

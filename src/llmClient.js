@@ -2488,6 +2488,8 @@ const WORK_FOLLOWUP_HEAD_REGEX = /^(?:就按|按刚才|按上面|按这个|先�
 // 弱应答：仅在上一轮存在待办/待确认补丁时才算继续工作；工具轮已结束后应走闲聊
 const WORK_FOLLOWUP_WEAK_ACK_REGEX = /^(?:行|好|好的|可以|可以的|嗯|ok|yes|同意|没问题|没毛病|不错|挺好|赞同|可行|妥|妥了|中|成|听你的|按你说的|你看着办)/i;
 const WORK_FOLLOWUP_BODY_REGEX = /再加|顺便|顺带|补上|补充|再补|再调|保留|加上|不要第|去掉第|换一个|换成|换个思路|改回|再看看|再改|再改改|再来一次|重来|太狠|太弱|太强|太长|太短|太水|太干|太生硬|太油腻|太尬|不够|不够味|有点长|有点短|有点怪|不太行|不行|别这样|收敛点|放开点|猛一点|清淡点|甜一点|虐一点|重口点|没做|没加|没写|没改|你咋没|咋还是|怎么还是|还是老样子|没变化|没变啊|跟之前一样|压根没|根本没|改错地方|不是这个|我要的是|说好的|漏了|落下了|忘了|不对|重新|重做|重配|怎么没|同人|匹配|资料库|通用库|图鉴|选角|没缝|缝版|没缝合|没修好|没弄好|没搞对|没改对|没生效|未生效|没落地|没加上|没写进去|没找到|找不到|少了一条|少了一个|多了一个|缺了|错了|报错|你改的|你写的|你新增|刚才|刚刚|上一步|返工|返修|失败|该改就改|该修就修|该补就补|该动就动|能改就改|能修就修|工作交接|交接好|继续(?:改|做|弄|搞)|接着(?:改|做|弄|搞)|你看着办|按你说的|照你说的|(?:能做|该做|剩下|工作|任务|交接)[^，。！？]{0,8}(?:做好|做完|处理完)/i;
+// 最近工作追问兜底：用户对上一轮工作结果的解释/纠错/吐槽（仅在上一轮确为工作上下文时使用，避免“解释一下这个笑话”误判）
+const WORK_FOLLOWUP_COMPLAINT_REGEX = /(?:怎么|为什么|咋)(?:比|又|还|这么|会|变得).{0,12}(?:乱|错|坏|不对|变)|(?:比|跟)之前.{0,10}(?:还|更|乱|差|糟)|还乱|更乱|(?:哪里|哪儿)(?:改错|错了|不对|出问题)|改错(?:了|地方)|为什么.{0,12}(?:改|乱|错|变)|解释一下.{0,20}(?:改|乱|错|之前)|怎么改的/i;
 
 async function decideCasualOrWorkRoute({
   cfg,
@@ -2606,7 +2608,7 @@ async function decideCasualOrWorkRoute({
     && lastAssistantMsg.routeKind !== 'casual'
     && (!lastAiTs || (Date.now() - lastAiTs) <= 30 * 60 * 1000)
   );
-  const isStrongFollowup = WORK_FOLLOWUP_HEAD_REGEX.test(clean) || WORK_FOLLOWUP_BODY_REGEX.test(clean);
+  const isStrongFollowup = WORK_FOLLOWUP_HEAD_REGEX.test(clean) || WORK_FOLLOWUP_BODY_REGEX.test(clean) || WORK_FOLLOWUP_COMPLAINT_REGEX.test(clean);
   const isWeakAck = WORK_FOLLOWUP_WEAK_ACK_REGEX.test(clean);
   if (prevHasPendingWork && (isStrongFollowup || isWeakAck) && !CASUAL_CLOSING_REGEX.test(clean)) {
     return { mode: 'work', via: 'local_rule', reason: '承接上轮待办', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };

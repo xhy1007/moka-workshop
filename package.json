@@ -1,12 +1,12 @@
 {
   "name": "moka-workshop",
-  "version": "2.4.6",
+  "version": "2.4.7",
   "private": true,
   "type": "module",
   "license": "AGPL-3.0",
   "description": "《幕后工坊》SillyTavern / TauriTavern 多部门协作脚本",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node tests/regression-2.4.6.mjs && node tests/boot-smoke-2.4.6.mjs && node tests/studio-context-2.4.6.mjs"
+    "test": "node tests/regression-2.4.7.mjs && node tests/boot-smoke-2.4.7.mjs && node tests/studio-context-2.4.7.mjs"
   }
 }
