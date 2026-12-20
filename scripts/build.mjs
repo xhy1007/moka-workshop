@@ -9,10 +9,11 @@ import { assembleBundle, JS_MODULE_ORDER } from '../src/assembler.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
-const VERSION = '2.4.7';
+const VERSION = '2.4.8';
 const REPO_OWNER = 'xhy1007';
 const REPO_NAME = 'moka-workshop';
 const CHANGELOG = [
+  '2.4.8：修复酒馆在线更新后无入口问题——构建时为 index.js 模块导入注入版本号防缓存；调整启动顺序，先销毁旧实例再注入样式表，避免样式被旧 disposeWorkshop 删除；热启动失败增加 2 秒健康检查与自动回退；#extensionsMenu 挂载补充 APP_READY / EXTENSIONS_FIRST_LOAD 事件补挂。',
   '2.4.7：强化新增世界书条目定位：排除数据库/插件/元信息条目作锚点，支持 afterUid/beforeUid，自动按语义普通条目或普通条目末尾（数据库区块之前）插入并重排 displayIndex；修复 patch/update 元数据操作误放行与批量排序后顺序错乱；世界书每本独立加载更多/显示全部并支持全选含禁用；修复最近工作追问误判闲聊；按 nai.md 完成选角/统筹/策划 NAI 权重语法、4 段模板与本地校验兼容改造。',
   '2.4.6：修复策划文件篮预算徽章用错 cardKey 导致引用后仍显示基础 Token 的问题；修复文件篮抽屉仍按 12 份/16,000 字统计的遗留；世界书模块探测优先 /scripts/world-info.js 消除 404；质检增加规则审计覆盖检查，缺失规则时显示警告并暂停变量自动应用；补齐自动应用门控、重试上限、预算/抽屉 Token 与规则覆盖回归测试。',
   '2.4.5：策划世界书操作支持 sourceFromFile 精简引用（世界书 entries JSON / UTF-8 txt·md 行区间，严格精确 patches，预览/校验/应用统一解析与来源防断链）；策划文件篮取消 12 份/16,000 字截断并同步 Token 预算，预算历史窗口按 keepRounds 真实裁剪；质检升级为规则驱动变量结算：ruleAudit、variableOps（set/delta/replace/remove/reset）、严格路径与删除/覆盖/重置写回，后台自动诊断且开启自动应用时按规则自动应用，手动诊断仍须玩家确认；每轮新 AI 正文强制唤起并刷新变量卡状态栏，失败/无补丁也保留上一份有效状态。',
@@ -80,4 +81,13 @@ if (fs.existsSync(manifestPath)) {
   mf.version = VERSION;
   fs.writeFileSync(manifestPath, JSON.stringify(mf, null, 2) + '\n', 'utf8');
 }
+// 重写扩展入口 index.js：模块导入带版本查询参数，避免酒馆/浏览器缓存旧入口或旧模块
+const entryPath = path.join(ROOT, 'index.js');
+const entryContent = [
+  '// SillyTavern 原生第三方扩展入口（与酒馆助手 JSON 单文件包双兼容）',
+  '// 粘贴 https://github.com/xhy1007/moka-workshop 至酒馆「安装扩展」后，由扩展管理器直接加载并支持原生一键更新',
+  `import './dist/moka-workshop.js?v=${VERSION}';`,
+  '',
+].join('\n');
+fs.writeFileSync(entryPath, entryContent, 'utf8');
 console.log('构建成功: ' + JS_MODULE_ORDER.length + ' 个模块校验通过 -> ' + path.relative(ROOT, versionedJsonOut) + ' (' + bundleJs.split('\n').length + ' 行, SHA-256: ' + sha256.slice(0, 12) + '...)');

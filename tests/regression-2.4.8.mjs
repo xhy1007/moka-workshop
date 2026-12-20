@@ -10,9 +10,9 @@ const llmSrc = fs.readFileSync(path.join(ROOT, 'src/llmClient.js'), 'utf8');
 
 // ---------- 静态检查 ----------
 const constantsSrc = fs.readFileSync(path.join(ROOT, 'src/constants.js'), 'utf8');
-assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.4\.7'/);
-const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.4.7.js'), 'utf8');
-assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.4.7'), '构建产物头部版本必须为 2.4.7');
+assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.4\.8'/);
+const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.4.8.js'), 'utf8');
+assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.4.8'), '构建产物头部版本必须为 2.4.8');
 assert.ok(!builtJs.includes('tr_act_diagnose'), '策划页隐藏诊断按钮应已移除');
 assert.ok(!builtJs.includes('syncWorkModeUi'), '隐藏诊断按钮的同步逻辑应已移除');
 assert.ok(!llmSrc.includes('tr_act_diagnose'));
@@ -245,7 +245,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const indexSrc = read('index.js');
-  assert.match(indexSrc, /import\s+['"]\.\/dist\/moka-workshop\.js['"]\s*;/, '原生第三方扩展入口必须导入 dist/moka-workshop.js');
+  assert.match(indexSrc, /import\s+['"]\.\/dist\/moka-workshop\.js(?:\?v=[^'"]+)?['"]\s*;/, '原生第三方扩展入口必须导入 dist/moka-workshop.js');
   assert.equal(JSON.parse(read('manifest.json')).js, 'index.js', 'manifest.js 必须指向 index.js');
   const reqSrc = read('src/modules/workbench/workbenchChatRequest.js');
   const uiSrc = read('src/modules/workbench/workbenchChatUi.js');
@@ -623,7 +623,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
     && lorebookSrc.indexOf('../../../../scripts/world-info.js') < lorebookSrc.indexOf('../../../world-info.js'), '世界书探测应优先 scripts/world-info.js');
 }
 
-// 2.4.7：最近工作追问兜底，不能因为少了“哪里改错了”就误判闲聊
+// 2.4.8：最近工作追问兜底，不能因为少了“哪里改错了”就误判闲聊
 {
   const recentWorkTurn = { role: 'assistant', ts: Date.now(), routeKind: 'work' };
   for (const text of ['怎么比之前还乱了，先解释一下', '怎么比之前还乱了，先解释一下，是哪里改错了']) {
@@ -634,7 +634,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.equal(casual.mode, 'casual', '普通解释请求仍需保持闲聊');
 }
 
-// 2.4.7：新增世界书条目定位（数据库尾部排除、显式锚点、相似锚点、兜底）
+// 2.4.8：新增世界书条目定位（数据库尾部排除、显式锚点、相似锚点、兜底）
 {
   const lorebookSrc = fs.readFileSync(path.join(ROOT, 'src/lorebookService.js'), 'utf8');
   const sortFn = (lorebookSrc.match(/function sortEntriesInHostOrder[\s\S]*?\n}\n/) || [''])[0];
@@ -686,7 +686,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.equal(sim.built.displayIndex, 1.5, '相似普通条目应作为锚点');
 }
 
-// 2.4.7：元数据 patch 自动改判 update + NAI 权重校验兼容
+// 2.4.8：元数据 patch 自动改判 update + NAI 权重校验兼容
 {
   const pvSrc = fs.readFileSync(path.join(ROOT, 'src/patchValidator.js'), 'utf8');
   const entries = { '1': { uid: 1, comment: '角色甲', content: '旧正文', order: 100, position: 1, displayIndex: 1 } };
@@ -730,7 +730,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.ok(naiBad[0]._warnings.some((w) => w.includes('中文权重')), '中文权重/全角冒号应给出非阻断警告');
 }
 
-// 2.4.7：UI、上下文与 NAI 静态护栏
+// 2.4.8：UI、上下文与 NAI 静态护栏
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const wbUi = read('src/modules/workbench/workbenchWorldbookUi.js');
@@ -758,4 +758,18 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   }
 }
 
-console.log('PASS 2.4.7 regression: sourceFromFile + QA rules/coverage/status + budget key + existing regressions');
+// 2.4.8：在线更新后无入口修复（入口版本参数、先销毁旧实例再注入样式、热启动兜底、事件补挂）
+{
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const entrySrc = read('index.js');
+  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.4.8';"), '扩展入口必须带版本号防缓存参数');
+  const buildSrc = read('scripts/build.mjs');
+  assert.ok(buildSrc.includes('v=${VERSION}') && buildSrc.includes('index.js'), '构建脚本应自动重写入口版本参数');
+  const idxTopDispose = builtJs.indexOf('topWin.__trtpWanengDispose');
+  const idxInject = builtJs.indexOf('injectInlineStyle();');
+  assert.ok(idxTopDispose >= 0 && idxInject > idxTopDispose, '必须先销毁旧实例再注入样式表');
+  assert.ok(builtJs.includes('热启动后未检测到有效入口/样式，已回退原生版本'), '热启动失败应有健康检查回退');
+  assert.ok(builtJs.includes('APP_READY') && builtJs.includes('EXTENSIONS_FIRST_LOAD'), '首屏事件应触发挂载重试');
+}
+
+console.log('PASS 2.4.8 regression: sourceFromFile + QA rules/coverage/status + budget key + existing regressions');

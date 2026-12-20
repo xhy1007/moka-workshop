@@ -1,9 +1,10 @@
 {
-  "version": "2.4.7",
-  "releasedAt": "2026-12-20T10:37:34.644Z",
-  "size": 3062426,
-  "sha256": "71e010efdc117fbe64c6758c3f7d770e71110dcd6478f82dbc8b1bf5d872ac35",
+  "version": "2.4.8",
+  "releasedAt": "2026-12-20T11:40:18.559Z",
+  "size": 3065034,
+  "sha256": "4135fa2e93965aa252968589d86d09ee10f6da0792f3b4da296c41bd5a0661e3",
   "changelog": [
+    "2.4.8：修复酒馆在线更新后无入口问题——构建时为 index.js 模块导入注入版本号防缓存；调整启动顺序，先销毁旧实例再注入样式表，避免样式被旧 disposeWorkshop 删除；热启动失败增加 2 秒健康检查与自动回退；#extensionsMenu 挂载补充 APP_READY / EXTENSIONS_FIRST_LOAD 事件补挂。",
     "2.4.7：强化新增世界书条目定位：排除数据库/插件/元信息条目作锚点，支持 afterUid/beforeUid，自动按语义普通条目或普通条目末尾（数据库区块之前）插入并重排 displayIndex；修复 patch/update 元数据操作误放行与批量排序后顺序错乱；世界书每本独立加载更多/显示全部并支持全选含禁用；修复最近工作追问误判闲聊；按 nai.md 完成选角/统筹/策划 NAI 权重语法、4 段模板与本地校验兼容改造。",
     "2.4.6：修复策划文件篮预算徽章用错 cardKey 导致引用后仍显示基础 Token 的问题；修复文件篮抽屉仍按 12 份/16,000 字统计的遗留；世界书模块探测优先 /scripts/world-info.js 消除 404；质检增加规则审计覆盖检查，缺失规则时显示警告并暂停变量自动应用；补齐自动应用门控、重试上限、预算/抽屉 Token 与规则覆盖回归测试。",
     "2.4.5：策划世界书操作支持 sourceFromFile 精简引用（世界书 entries JSON / UTF-8 txt·md 行区间，严格精确 patches，预览/校验/应用统一解析与来源防断链）；策划文件篮取消 12 份/16,000 字截断并同步 Token 预算，预算历史窗口按 keepRounds 真实裁剪；质检升级为规则驱动变量结算：ruleAudit、variableOps（set/delta/replace/remove/reset）、严格路径与删除/覆盖/重置写回，后台自动诊断且开启自动应用时按规则自动应用，手动诊断仍须玩家确认；每轮新 AI 正文强制唤起并刷新变量卡状态栏，失败/无补丁也保留上一份有效状态。",
@@ -14,12 +15,12 @@
     "2.4.0：修复质检变量修复 stat_data 补丁双层嵌套（stat_data.* / {stat_data:{...}} 解包后写入并统一写回）；修复双轨联合撤回时 rollbackVariableFix 用整段旧正文覆盖已撤回正文（改为按精确正文增量撤销变量写回副作用）；清理策划页永久隐藏的 #tr_act_diagnose 与死代码；收紧工具轮后的工作承接路由（弱应答不再强制进入工作流）；质检会话读取失败不再缓存空结果；脚本头部注释版本随构建自动同步。",
     "2.3.15：恢复并验证 2.3.15 基线。"
   ],
-  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.4.7",
-  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.4.7/moka-workshop.json",
+  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.4.8",
+  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.4.8/moka-workshop.json",
   "jsUrls": [
-    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.7/dist/moka-workshop.js",
-    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.7/dist/moka-workshop.js",
-    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.7/dist/moka-workshop.js",
-    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.4.7/dist/moka-workshop.js"
+    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.8/dist/moka-workshop.js",
+    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.8/dist/moka-workshop.js",
+    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.8/dist/moka-workshop.js",
+    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.4.8/dist/moka-workshop.js"
   ]
 }

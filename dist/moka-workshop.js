@@ -1,5 +1,5 @@
 /**
- * 幕后工坊 2.4.7（完全兼容旧版数据与备份）
+ * 幕后工坊 2.4.8（完全兼容旧版数据与备份）
  * 兼容：TT酒馆（安卓/iOS/桌面）与 SillyTavern 1.19+
  */
 (() => {
@@ -33,6 +33,24 @@
       }
     } catch {}
   }
+  // 先销毁可能存在的旧实例（热启动/重挂载/双实例），避免旧 disposeWorkshop() 误删新版样式表
+  try {
+    let cur = window;
+    const wins = [window];
+    while (true) {
+      try {
+        if (!cur.parent || cur.parent === cur) break;
+        cur = cur.parent;
+        void cur.document;
+        wins.push(cur);
+      } catch { break; }
+    }
+    const rev = wins.reverse();
+    const topWin = rev.find((w) => { try { return Boolean(w.document?.getElementById('chat') || w.SillyTavern?.getContext); } catch { return false; } }) || rev[0] || window;
+    if (typeof topWin.__trtpWanengDispose === 'function') {
+      topWin.__trtpWanengDispose();
+    }
+  } catch {}
   injectInlineStyle();
 
 // ===== src/constants.js =====
@@ -69,7 +87,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.4.7';
+const EXT_VERSION = '2.4.8';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -58631,6 +58649,19 @@ function finishBoot() {
   scheduleSilentUpdateCheck();
   if (syncWorkshopEntries()) return;
 
+  // 低配设备首屏可能超过 16 秒：补充酒馆事件驱动的挂载重试
+  try {
+    const retryMount = () => { try { if (!disposed) syncWorkshopEntries(); } catch {} };
+    const tw = getTopWin();
+    const es = tw?.eventSource || (typeof eventSource !== 'undefined' ? eventSource : null);
+    if (es && typeof es.on === 'function') {
+      for (const evName of ['APP_READY', 'EXTENSIONS_FIRST_LOAD', 'app_ready', 'extensions_first_load']) registerHostListener(es, evName, retryMount);
+    }
+    if (typeof eventOn === 'function') {
+      for (const evName of ['APP_READY', 'EXTENSIONS_FIRST_LOAD', 'app_ready', 'extensions_first_load']) registerHelperEvent(eventOn, evName, retryMount);
+    }
+  } catch {}
+
   let tries = 0;
   bootTimer = setInterval(() => {
     tries += 1;
@@ -58674,8 +58705,31 @@ function boot() {
     if (canTryHotBoot) {
       MKW_Updater.tryHotBootCachedBundle()
         .then((hotBooted) => {
-          if (hotBooted || disposed) return;
-          finishBoot();
+          if (!hotBooted) {
+            if (!disposed) finishBoot();
+            return;
+          }
+          // 异步兜底：确认新版确实完成了启动与入口挂载，否则回退当前原生版本
+          setTimeout(() => {
+            try {
+              const host = getTopWin();
+              const doc = host.document;
+              const hasEntry = Boolean(
+                (typeof MENU_ITEM_ID !== 'undefined' && doc.getElementById(MENU_ITEM_ID)) ||
+                (typeof FLOAT_ORB_ID !== 'undefined' && doc.getElementById(FLOAT_ORB_ID))
+              );
+              const styleAlive = Boolean(doc.getElementById('trtp_wn_inline_style'));
+              if (!hasEntry || !styleAlive) {
+                console.warn('[幕后工坊] 热启动后未检测到有效入口/样式，已回退原生版本');
+                try { delete host.__MKW_HOT_BOOT_ACTIVE__; } catch {}
+                try { host.localStorage?.removeItem('st_mkw_hot_boot_ver_v1'); } catch {}
+                disposed = false;
+                try { injectInlineStyle(); } catch {}
+                try { host.__trtpWanengDispose = disposeWorkshop; } catch {}
+                finishBoot();
+              }
+            } catch {}
+          }, 2000);
         })
         .catch(() => {
           if (!disposed) finishBoot();
@@ -58688,9 +58742,7 @@ function boot() {
 
 try {
   const host = getTopWin();
-  if (typeof host.__trtpWanengDispose === 'function') {
-    host.__trtpWanengDispose();
-  }
+  // 旧实例已由 bundle 顶部（组装器注入的启动段）先销毁，此处只登记新实例句柄
   host.__trtpWanengDispose = disposeWorkshop;
   window.addEventListener('pagehide', onWorkshopPageHide, { once: true });
   lifecyclePageHideWins.push(window);

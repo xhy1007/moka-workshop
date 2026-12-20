@@ -125,6 +125,24 @@ export function assembleBundle(rootDir) {
       }
     } catch {}
   }
+  // 先销毁可能存在的旧实例（热启动/重挂载/双实例），避免旧 disposeWorkshop() 误删新版样式表
+  try {
+    let cur = window;
+    const wins = [window];
+    while (true) {
+      try {
+        if (!cur.parent || cur.parent === cur) break;
+        cur = cur.parent;
+        void cur.document;
+        wins.push(cur);
+      } catch { break; }
+    }
+    const rev = wins.reverse();
+    const topWin = rev.find((w) => { try { return Boolean(w.document?.getElementById('chat') || w.SillyTavern?.getContext); } catch { return false; } }) || rev[0] || window;
+    if (typeof topWin.__trtpWanengDispose === 'function') {
+      topWin.__trtpWanengDispose();
+    }
+  } catch {}
   injectInlineStyle();
 
 ${parts.join('\n\n')}
