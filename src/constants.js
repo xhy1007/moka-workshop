@@ -32,7 +32,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.7.2';
+const EXT_VERSION = '2.7.3';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -67,7 +67,7 @@ const DEFAULT_PROTOCOL_PROMPT = `
 \`\`\`json
 {
   "summary": "本次改动的一句话摘要",
-  "skipped_existing": ["若目标套皮库中已存在该角色按过滤一跳过，必须在此列出角色名；没有则填[]"],
+  "skipped_existing": ["若当前目标套皮书（单书内）已存在该角色按过滤一跳过，必须在此列出角色名；通用库与独立库两书独立不互斥；没有则填[]"],
   "skipped_fanwork": ["若主世界书有原版同人角色按过滤二跳过，必须在此列出角色名；没有则填[]"],
   "skipped_minor": ["若正文中顺口提及但无独立人物条目的过场路人被跳过，可在此列出角色名；没有则填[]"],
   "operations": [

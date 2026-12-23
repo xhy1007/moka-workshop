@@ -10,9 +10,9 @@ const llmSrc = fs.readFileSync(path.join(ROOT, 'src/llmClient.js'), 'utf8');
 
 // ---------- 静态检查 ----------
 const constantsSrc = fs.readFileSync(path.join(ROOT, 'src/constants.js'), 'utf8');
-assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.7\.2'/);
-const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.7.2.js'), 'utf8');
-assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.7.2'), '构建产物头部版本必须为 2.7.2');
+assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.7\.3'/);
+const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.7.3.js'), 'utf8');
+assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.7.3'), '构建产物头部版本必须为 2.7.3');
 assert.ok(!builtJs.includes('tr_act_diagnose'), '策划页隐藏诊断按钮应已移除');
 assert.ok(!builtJs.includes('syncWorkModeUi'), '隐藏诊断按钮的同步逻辑应已移除');
 assert.ok(!llmSrc.includes('tr_act_diagnose'));
@@ -838,9 +838,9 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   const presetAiSrc = read('src/modules/preset_studio/presetAi.js');
   const taopiPanelsSrc = read('src/modules/workbench/workbenchTaopiPanels.js');
   assert.ok(!dsSrc.includes('补充tag') && !wcpSrc.includes('补充tag') && !presetAiSrc.includes('补充tag') && !taopiPanelsSrc.includes('补充tag'), '提示词与模板不应再输出旧补充标签');
-  assert.ok(dsSrc.includes('0.8::kafka_(honkai:_star_rail)::') && dsSrc.includes('NovelAI 权重压制思维链'), '选角工作流/模板应包含 NAI 权重压制');
-  assert.ok(wcpSrc.includes('NAI 强绑定特征压制') && presetAiSrc.includes('NAI 权重语法与特征压制'), '统筹/策划应同步 NAI 权重规则');
-  assert.ok(taopiPanelsSrc.includes('模式 A 遇到强绑定冲突特征'), '一键直出应同步 NAI 权重规则');
+  assert.ok(dsSrc.includes('0.8::kafka_(honkai:_star_rail)::') && dsSrc.includes('NovelAI 权重定型与局部纠偏思维链') && dsSrc.includes('单书去重'), '选角工作流/模板应包含 NAI 正负权重与单书去重');
+  assert.ok(wcpSrc.includes('NAI 正负权重') && presetAiSrc.includes('NAI 正负权重') && wcpSrc.includes('七维') && presetAiSrc.includes('七维'), '统筹/策划应同步 NAI 正负权重与七维形象锚点');
+  assert.ok(taopiPanelsSrc.includes('NAI 正负权重') && taopiPanelsSrc.includes('单书去重'), '一键直出应同步 NAI 正负权重与单书去重');
   assert.ok(pvSrc.includes('contentWithoutNegWeights') && pvSrc.includes('hasBadChineseWeight'), '校验器应兼容负权重并提示中文权重');
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => d.isDirectory() ? walk(path.join(dir, d.name)) : (d.name.endsWith('.js') ? [path.join(dir, d.name)] : []));
   for (const file of walk(path.join(ROOT, 'src'))) {
@@ -853,7 +853,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const entrySrc = read('index.js');
-  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.7.2';"), '扩展入口必须带版本号防缓存参数');
+  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.7.3';"), '扩展入口必须带版本号防缓存参数');
   const buildSrc = read('scripts/build.mjs');
   assert.ok(buildSrc.includes('v=${VERSION}') && buildSrc.includes('index.js'), '构建脚本应自动重写入口版本参数');
   const idxTopDispose = builtJs.indexOf('topWin.__trtpWanengDispose');
@@ -992,7 +992,7 @@ assert.equal(ins.safeBottom, 48, 'safeBottom 仍应受 48 上限约束');
 // 构建产物确实包含修复标记
 assert.ok(builtJs.includes('backupEndpointUrlKey'), '构建产物应包含 P1 备份 URL 归一化修复');
 assert.ok(builtJs.includes('--tt-inset-top'), '构建产物应包含 P2 TT 安全区读取');
-assert.ok(builtJs.includes("EXT_VERSION = '2.7.2'"), '构建产物应为 2.7.2');
+assert.ok(builtJs.includes("EXT_VERSION = '2.7.3'"), '构建产物应为 2.7.3');
   console.log('PASS 2.7.1 fixes: P1 DESK-15b / P2 TT-03');
 }
 
@@ -1095,7 +1095,7 @@ assert.ok(builtJs.includes("EXT_VERSION = '2.7.2'"), '构建产物应为 2.7.2')
   assert.ok(!toolSrc.includes('.slice(0, 42000)'), '预设检索完整正文不应再按 42000 截断');
 }
 
-// 2.7.2：修复 2.7.1 测试报告检出的运行时/死代码/截断问题
+// 2.7.3：修复 2.7.1 测试报告检出的运行时/死代码/截断问题
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const llm = read('src/llmClient.js');
@@ -1142,7 +1142,7 @@ assert.ok(builtJs.includes("EXT_VERSION = '2.7.2'"), '构建产物应为 2.7.2')
     getTopWin: () => ({}),
   };
   sandbox.globalThis = sandbox;
-  vm.runInNewContext(toolSrc + '\nglobalThis.__TOOLS__ = MKW_PresetTools;', sandbox, { filename: 'toolEngine-2.7.2.test.js' });
+  vm.runInNewContext(toolSrc + '\nglobalThis.__TOOLS__ = MKW_PresetTools;', sandbox, { filename: 'toolEngine-2.7.3.test.js' });
   const T = sandbox.__TOOLS__;
   const callTool = async (name, args, ctxBag = {}) => T.executeTool({ function: { name, arguments: JSON.stringify(args) } }, { moduleKey: 'preset', ...ctxBag });
   const rxRes = await callTool('test_regex_live', { findRegex: 'TAIL_MARKER', sampleText: 'B'.repeat(9000) + 'TAIL_MARKER' });
@@ -1160,4 +1160,4 @@ assert.ok(builtJs.includes("EXT_VERSION = '2.7.2'"), '构建产物应为 2.7.2')
   assert.equal(listObj.files.length, 500, 'read_file_basket 目录 JSON 不应被切坏');
 }
 
-console.log('PASS 2.7.2 regression: runtime fixes + no-silent-truncation + workbench 1M toast');
+console.log('PASS 2.7.3 regression: runtime fixes + no-silent-truncation + workbench 1M toast');
