@@ -81,7 +81,7 @@ const MKW_ExtensionBridge = (function () {
 
   function saveSnapshot(key, label = '插件配置改动前快照') {
     const es = getSettingsMap();
-    if (!es || !(key in es)) return null;
+    if (!es || typeof key !== 'string' || key === '__proto__' || key === 'constructor' || key === 'prototype' || !Object.prototype.hasOwnProperty.call(es, key)) return null;
     const id = `esnap_${key}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     snapshots.set(id, { id, key, label, timestamp: Date.now(), data: safeDeepClone(es[key]) });
     return id;
@@ -98,7 +98,7 @@ const MKW_ExtensionBridge = (function () {
 
   function patchExtension(key, patchObj = {}, { forceUnlock = false, createSnapshot = true } = {}) {
     const es = getSettingsMap();
-    if (!es || !(key in es)) return { ok: false, reason: `未找到插件配置: ${key}` };
+    if (!es || typeof key !== 'string' || key === '__proto__' || key === 'constructor' || key === 'prototype' || !Object.prototype.hasOwnProperty.call(es, key)) return { ok: false, reason: `未找到插件配置: ${key}` };
     const isProtected = typeof PROTECTED_PLUGIN_RE !== 'undefined' && PROTECTED_PLUGIN_RE.test(key);
     if (isProtected && !forceUnlock) {
       return { ok: false, locked: true, reason: `插件 "${key}" 默认受保险丝保护，需玩家明确确认 forceUnlock 后方可修改` };
@@ -106,12 +106,17 @@ const MKW_ExtensionBridge = (function () {
     if (!patchObj || typeof patchObj !== 'object' || Array.isArray(patchObj)) {
       return { ok: false, reason: '仅支持局部对象键位合并 (Patch)' };
     }
+    const safePatch = {};
+    for (const pk of Object.keys(patchObj)) {
+      if (pk === '__proto__' || pk === 'constructor' || pk === 'prototype') continue;
+      safePatch[pk] = patchObj[pk];
+    }
     const snapshotId = createSnapshot ? saveSnapshot(key, `修改插件 ${key} 前`) : null;
     const cur = es[key];
     if (cur && typeof cur === 'object' && !Array.isArray(cur)) {
-      es[key] = { ...cur, ...safeDeepClone(patchObj) };
+      es[key] = { ...cur, ...safeDeepClone(safePatch) };
     } else {
-      es[key] = safeDeepClone(patchObj);
+      es[key] = safeDeepClone(safePatch);
     }
     try { (typeof getSTContext === 'function' ? getSTContext() : null)?.saveSettingsDebounced?.(); } catch {}
     return {

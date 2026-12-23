@@ -60,6 +60,7 @@ function bindWindowControlsEvents(modal) {
       draft.ui.theme = next;
     }, { fieldGroup: 'ui' });
     modal.classList.toggle('dark', next === 'dark');
+    try { if (typeof MKW_Undercurrent !== 'undefined') MKW_Undercurrent.syncFoldTheme?.(); } catch {}
   });
 }
 

@@ -2189,11 +2189,19 @@ const MKW_PresetStudioUi = (function () {
         }
         // 按玩家在「连接 → 分功能路由」里设定的记忆策略自动执行（默认 disabled 0请求；主动设为 ai 时走「记忆压缩」专用线路）
         if (!res.isPureChat && res.routeKind !== 'casual') {
+          const presetKeyAtStart = String(getCurPresetName() || '').trim();
           setTimeout(async () => {
             if (isRunning) return;
+            if (String(getCurPresetName() || '').trim() !== presetKeyAtStart) return;
             try {
               if (typeof MKW_PresetAi?.compressPresetMemoryIfNeeded !== 'function') return;
-              const cRes = await MKW_PresetAi.compressPresetMemoryIfNeeded({ history, summary, presetName: getCurPresetName() });
+              const cRes = await MKW_PresetAi.compressPresetMemoryIfNeeded({
+                history,
+                summary,
+                presetName: presetKeyAtStart,
+                getActivePresetName: getCurPresetName,
+              });
+              if (String(getCurPresetName() || '').trim() !== presetKeyAtStart) return;
               if (cRes?.changed) {
                 summary = String(cRes.summary || '');
                 await persistSession();
@@ -3221,10 +3229,13 @@ const MKW_PresetStudioUi = (function () {
                 <!-- 常驻精简顶栏：仅保留 Token 统计 + 面板展开/收起按钮 -->
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 2px;flex-shrink:0;">
                   <span id="mkw_ps_tok_bar" class="tr-muted" style="font-size:10.5px;line-height:1.35;min-width:0;flex:1;">${tokText}</span>
-                  <button type="button" id="mkw_ps_top_toggle" class="tr-btn xs ${isTopOpen ? '' : 'sec'}" title="展开或收起顶部预设/参考/世界书/工具与人设切换面板" style="height:22px;min-height:22px;line-height:20px;padding:0 8px;font-size:10.5px;border-radius:999px;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;flex-shrink:0;">
-                    ${ptActive ? '<span style="width:6px;height:6px;border-radius:50%;background:#10b981;display:inline-block;flex-shrink:0;"></span>' : (ptOn ? '<span style="width:6px;height:6px;border-radius:50%;background:#f59e0b;display:inline-block;flex-shrink:0;" title="已开启但未勾选任何工具"></span>' : '')}
-                    <span>${isTopOpen ? '▴ 收起' : '▾ 面板'} · ${esc(personaShort)}</span>
-                  </button>
+                  <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
+                    <button type="button" id="mkw_ps_top_expand" class="tr-btn xs sec" title="一键放大或还原统筹面板高度" style="height:22px;min-height:22px;line-height:20px;padding:0 7px;font-size:10.5px;border-radius:999px;display:${isTopOpen ? 'inline-flex' : 'none'};align-items:center;gap:2px;white-space:nowrap;flex-shrink:0;">⤢ 放大</button>
+                    <button type="button" id="mkw_ps_top_toggle" class="tr-btn xs ${isTopOpen ? '' : 'sec'}" title="展开或收起顶部预设/参考/世界书/工具与人设切换面板" style="height:22px;min-height:22px;line-height:20px;padding:0 8px;font-size:10.5px;border-radius:999px;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;flex-shrink:0;">
+                      ${ptActive ? '<span style="width:6px;height:6px;border-radius:50%;background:#10b981;display:inline-block;flex-shrink:0;"></span>' : (ptOn ? '<span style="width:6px;height:6px;border-radius:50%;background:#f59e0b;display:inline-block;flex-shrink:0;" title="已开启但未勾选任何工具"></span>' : '')}
+                      <span>${isTopOpen ? '▴ 收起' : '▾ 面板'} · ${esc(personaShort)}</span>
+                    </button>
+                  </div>
                 </div>
 
                 ${typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.renderRouteNoticeBannerHtml === 'function' ? MKW_Personas.renderRouteNoticeBannerHtml(psCfgNow, 'preset') : ''}
@@ -3275,7 +3286,7 @@ const MKW_PresetStudioUi = (function () {
                           </div>
                         </div>
                         <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
-                          ${[1, 3, 5].map((n) => `<button type="button" class="tr-btn xs ${chatFloorCfg.enabled && chatFloorCfg.mode === 'recent' && Number(chatFloorCfg.recentCount) === n ? '' : 'sec'} mkw-ps-cf-recent" data-n="${n}" style="padding:2px 8px;font-size:11px;">最近 ${n} 楼</button>`).join('')}
+                          ${[1, 3, 5].map((n) => `<button type="button" class="tr-btn xs ${chatFloorCfg.enabled && chatFloorCfg.mode === 'recent' && Number(chatFloorCfg.recentCount) === n ? '' : 'sec'} mkw-ps-cf-recent" data-n="${n}" style="padding:2px 8px;font-size:11px;">最近 ${n} 轮（${n * 2}楼）</button>`).join('')}
                           <button type="button" id="mkw_ps_cf_mode_custom" class="tr-btn xs ${chatFloorCfg.enabled && chatFloorCfg.mode === 'custom' ? '' : 'sec'}" style="padding:2px 8px;font-size:11px;">自定义楼层</button>
                         </div>
                         <div style="display:flex;align-items:center;gap:5px;">
@@ -3307,6 +3318,7 @@ const MKW_PresetStudioUi = (function () {
                     <span class="tr-muted mkw-ps-msg-count" style="font-size:9.5px;white-space:nowrap;flex-shrink:0;">💬 ${history.filter((m) => !m.isMemNotice).length}条</span>
                     <button type="button" class="tr-btn xs ${clearChatArmed ? 'danger' : 'sec'}" id="mkw_ps_clear_chat" style="height:22px;min-height:0;line-height:1;padding:0 6px;font-size:10px;white-space:nowrap;flex-shrink:0;margin-left:auto;">${clearChatArmed ? '确认清空?' : '清空'}</button>
                   </div>
+                  <div id="mkw_ps_top_resizer" class="mkw-panel-resizer" title="上下拖动调节统筹面板高度" aria-label="上下拖动调节统筹面板高度"><span></span></div>
                 </div>
               `;
             })()}
@@ -3469,6 +3481,8 @@ const MKW_PresetStudioUi = (function () {
         }
         const drawerEl = container.querySelector('#mkw_ps_top_drawer');
         const toggleBtn = container.querySelector('#mkw_ps_top_toggle');
+        const expandBtn = container.querySelector('#mkw_ps_top_expand');
+        if (expandBtn) expandBtn.style.display = nextOpen ? 'inline-flex' : 'none';
         if (drawerEl && toggleBtn && (!wasDrawerActive || !nextOpen)) {
           drawerEl.style.display = nextOpen ? 'flex' : 'none';
           toggleBtn.classList.toggle('sec', !nextOpen);
@@ -3487,6 +3501,108 @@ const MKW_PresetStudioUi = (function () {
         }
         render();
       });
+
+
+      // 统筹面板可拖动放大 + 一键「⤢ 放大 / ⤡ 还原」（支持手机触摸与桌面鼠标，记忆高度）
+      (() => {
+        const PS_H_KEY = 'mkw_ps_drawer_h_v1';
+        const PS_EXP_KEY = 'mkw_ps_drawer_exp_v1';
+        const drawerEl = container.querySelector('#mkw_ps_top_drawer');
+        const expandBtn = container.querySelector('#mkw_ps_top_expand');
+        const resizerEl = container.querySelector('#mkw_ps_top_resizer');
+        if (!drawerEl) return;
+
+        const applyPsDrawerSize = (pxH, isExp) => {
+          const maxPx = Math.max(240, Math.round((window.innerHeight || 800) * 0.78));
+          if (isExp) {
+            const targetH = Math.min(maxPx, Math.max(280, Math.round((window.innerHeight || 800) * 0.68)));
+            drawerEl.style.height = `${targetH}px`;
+            drawerEl.style.maxHeight = '82%';
+            if (expandBtn) expandBtn.textContent = '⤡ 还原';
+          } else if (Number.isFinite(pxH) && pxH >= 150) {
+            const clamped = Math.min(maxPx, Math.max(150, Math.round(pxH)));
+            drawerEl.style.height = `${clamped}px`;
+            drawerEl.style.maxHeight = '82%';
+            if (expandBtn) expandBtn.textContent = '⤢ 放大';
+          } else {
+            drawerEl.style.height = '';
+            drawerEl.style.maxHeight = '62%';
+            if (expandBtn) expandBtn.textContent = '⤢ 放大';
+          }
+        };
+
+        try {
+          const savedExp = localStorage.getItem(PS_EXP_KEY) === '1';
+          const savedH = Number(localStorage.getItem(PS_H_KEY));
+          if (savedExp) applyPsDrawerSize(null, true);
+          else if (Number.isFinite(savedH) && savedH >= 150) applyPsDrawerSize(savedH, false);
+        } catch {}
+
+        expandBtn?.addEventListener('click', () => {
+          let curExp = false;
+          try { curExp = localStorage.getItem(PS_EXP_KEY) === '1'; } catch {}
+          const nextExp = !curExp;
+          try {
+            if (nextExp) localStorage.setItem(PS_EXP_KEY, '1');
+            else { localStorage.removeItem(PS_EXP_KEY); localStorage.removeItem(PS_H_KEY); }
+          } catch {}
+          applyPsDrawerSize(null, nextExp);
+        });
+
+        if (resizerEl) {
+          const topWin = (typeof getTopWin === 'function' ? getTopWin() : null) || window;
+          const getY = (ev) => (ev.touches && ev.touches[0] ? ev.touches[0].clientY : ev.clientY);
+          let dragging = false;
+          let startY = 0;
+          let startH = 0;
+          const onStart = (ev) => {
+            ev.stopPropagation();
+            if (ev.cancelable) ev.preventDefault();
+            dragging = true;
+            startY = getY(ev);
+            startH = drawerEl.getBoundingClientRect().height || 220;
+            resizerEl.classList.add('dragging');
+            try { localStorage.removeItem(PS_EXP_KEY); } catch {}
+            if (ev.pointerId !== undefined && resizerEl.setPointerCapture) {
+              try { resizerEl.setPointerCapture(ev.pointerId); } catch {}
+            }
+          };
+          const onMove = (ev) => {
+            if (!dragging) return;
+            ev.stopPropagation();
+            if (ev.cancelable) ev.preventDefault();
+            const maxH = Math.max(240, Math.round((window.innerHeight || 800) * 0.78));
+            const nextH = Math.min(maxH, Math.max(150, Math.round(startH + (getY(ev) - startY))));
+            applyPsDrawerSize(nextH, false);
+          };
+          const onEnd = () => {
+            if (!dragging) return;
+            dragging = false;
+            resizerEl.classList.remove('dragging');
+            const finalH = Math.round(drawerEl.getBoundingClientRect().height || 0);
+            if (finalH >= 150) {
+              try { localStorage.setItem(PS_H_KEY, String(finalH)); } catch {}
+            }
+          };
+          if (typeof topWin.PointerEvent !== 'undefined') {
+            resizerEl.addEventListener('pointerdown', onStart);
+            resizerEl.addEventListener('pointermove', onMove);
+            resizerEl.addEventListener('pointerup', onEnd);
+            resizerEl.addEventListener('pointercancel', onEnd);
+          } else {
+            resizerEl.addEventListener('touchstart', onStart, { passive: false });
+            resizerEl.addEventListener('touchmove', onMove, { passive: false });
+            resizerEl.addEventListener('touchend', onEnd);
+            resizerEl.addEventListener('mousedown', (ev) => {
+              onStart(ev);
+              const mm = (e) => onMove(e);
+              const mu = () => { onEnd(); topWin.removeEventListener('mousemove', mm); topWin.removeEventListener('mouseup', mu); };
+              topWin.addEventListener('mousemove', mm);
+              topWin.addEventListener('mouseup', mu);
+            });
+          }
+        }
+      })();
 
       const dismissAppliedBanner = () => {
         lastAppliedCanUndo = false;

@@ -14,7 +14,7 @@ const MKW_AutoDiagUi = (function () {
     skipAutoOnTextCard: '默认开启（优先级高于正文诊断）：切到纯文字卡时后台静默跳过自动诊断、不弹胶囊不发请求；需要时仍可手动点「诊本楼」。',
     autoApply: '仅对「后台自动诊断」生效：规则驱动的变量更新验证通过后直接应用（可在下方卡片点撤回）；手动点「诊本楼」、输入框发消息或点「重跑」永远不会自动应用，需手动确认。',
     writeBackToMsg: '应用变量更新时同步写回本楼正文；规则操作用 <UpdateVariable><JSONPatch> 表达删除/覆盖/重置，撤回变量时会一并还原正文。',
-    contextFloors: '发给诊断 AI 参考的最近聊天楼层数。默认 3 层（含上轮前情与排版参考 + 本轮待诊楼层），且已锁定不重复结算前情变量。',
+    contextFloors: '发给诊断 AI 参考的最近聊天轮次（1 轮 = 玩家 + AI 共 2 楼）。默认 2 轮（4 楼），且已锁定不重复结算前情变量。',
     retryOnFail: '默认关闭（严格只发 1 次请求）。开启后仅在空回复、超时或 JSON 解析失败时自动重跑 1 次。',
     pinNote: '按当前角色卡独立保存在本地（0 API 请求），每次诊断都会自动附带，适合写「不要改某某角色」「好感上限100」等长期规则。'
   };
@@ -735,14 +735,14 @@ const MKW_AutoDiagUi = (function () {
               <div class="mkw-ad-row-wrap">
                 <div class="mkw-ad-row">
                   <div class="mkw-ad-row-lbl">
-                    <span>附带上下文楼层</span>
+                    <span>附带上下文轮次</span>
                     <button type="button" class="mkw-ad-help-btn ${openHelpKey === 'contextFloors' ? 'is-open' : ''}" data-help="contextFloors" title="查看说明">?</button>
                   </div>
                   <select id="mkw_ad_ctx_floors" class="mkw-select" style="width:auto;padding:2px 6px;font-size:11.5px;">
-                    <option value="1" ${Number(s.contextFloors) === 1 ? 'selected' : ''}>1 层（仅本轮）</option>
-                    <option value="3" ${Number(s.contextFloors || 3) === 3 ? 'selected' : ''}>3 层（推荐）</option>
-                    <option value="5" ${Number(s.contextFloors) === 5 ? 'selected' : ''}>5 层（长连贯）</option>
-                    <option value="8" ${Number(s.contextFloors) === 8 ? 'selected' : ''}>8 层（深度）</option>
+                    <option value="2" ${[1, 2].includes(Number(s.contextFloors)) ? 'selected' : ''}>1 轮（2 楼 · 仅本轮）</option>
+                    <option value="4" ${!s.contextFloors || [3, 4].includes(Number(s.contextFloors)) ? 'selected' : ''}>2 轮（4 楼 · 推荐）</option>
+                    <option value="6" ${[5, 6].includes(Number(s.contextFloors)) ? 'selected' : ''}>3 轮（6 楼 · 长连贯）</option>
+                    <option value="8" ${Number(s.contextFloors) === 8 ? 'selected' : ''}>4 轮（8 楼 · 深度）</option>
                   </select>
                 </div>
                 <div class="mkw-ad-help-tip" data-help-tip="contextFloors" style="display:${openHelpKey === 'contextFloors' ? 'block' : 'none'};">${HELP_TIPS.contextFloors}</div>
@@ -1187,7 +1187,7 @@ const MKW_AutoDiagUi = (function () {
                 }
                 const mf = dr.messageFix || { needed: false, reason: '无异常', patches: [] };
                 const vf = dr.variableFix || { needed: false, reason: '无异常', patch: {} };
-                const pendingSugs = getPendingDiagnosticSuggestions(dr);
+                const pendingSugs = m.isAuto ? [] : getPendingDiagnosticSuggestions(dr);
                 const vfOps = Array.isArray(vf.ops) ? vf.ops : (Array.isArray(dr.variableOps) ? dr.variableOps : []);
                 const ruleAudit = Array.isArray(vf.ruleAudit) ? vf.ruleAudit : (Array.isArray(dr.ruleAudit) ? dr.ruleAudit : []);
                 const auditApplied = ruleAudit.filter((x) => x && x.status === 'applied').length;

@@ -1,9 +1,15 @@
 {
-  "version": "2.4.8",
-  "releasedAt": "2026-12-20T11:40:18.559Z",
-  "size": 3065034,
-  "sha256": "4135fa2e93965aa252968589d86d09ee10f6da0792f3b4da296c41bd5a0661e3",
+  "version": "2.7.0",
+  "releasedAt": "2026-12-23T12:24:49.634Z",
+  "size": 3484649,
+  "sha256": "7d341288844012af291660bcf6814a91f4462a6aea905ab31d45a98d0d03dee1",
   "changelog": [
+    "2.7.0：重磅上线「🌊 暗流 · 双视角群像导播」：支持长线卷轴/单轮即时、长期持久化账本与内置世界书，总开关及增强项默认关闭；支持按角色卡独立外挂暗流世界书（4按钮单行紧凑布局），新增「📋 思维链」通用模板一键复制并同步统筹/策划缝合；暗流「⚡生成」按钮与后台自动巡检悬浮胶囊均支持点击即时终止；省流巡检升级为 1.5N（有小数向上取整加一楼）；彻底修复质检自动诊断补状态栏/写回变量时抢跑删空、指纹误杀及整楼重绘吞掉 <undercurrent> 暗流卡片的问题；精简顶栏待发状态胶囊防挤压，优化 2.4.x–2.6.x 老版本在线热更新与扩展缓存兼容性，旧数据与配置完全兼容",
+    "2.6.3：灰区消息改为单次闲聊请求直接判定+回复（不再预发二分类请求）；闲聊模型判定工作仅输出 [MKW_ESCALATE_WORK]，调用方丢弃并静默转工作模型；移除闲聊回合多余的“已关闭工具降级”提示。",
+    "2.6.2：恢复原版分流提示词；修复灰区 hybrid 二判：提高输出额度/超时、兼容中英文与 JSON 判定解析、仅明确 work 才静默转工作模型，超时/空返回/异常回退本地闲聊，手动停止不再转成工作。",
+    "2.6.1：修复日常闲聊分流在“总开关已开但未配置专用闲聊端点 / 端点失效”时整条分流被跳过、『在干嘛』等纯日常话被判为工作的问题（开启即按本地规则分流，闲聊兜底走各模块默认模型）；同时避免 hybrid 二判无端点时强行判工作，并收紧二判提示词避免把日常问候误认成承接工作。",
+    "2.6.0：修复备份导入时 baseUrl 带 query 密钥导致端点失配并多建 _local 重复端点的问题（DESK-15b）；修复安全区计算忽略 TauriTavern 宿主 --tt-inset-* 变量的问题（TT-03）。",
+    "2.5.53：按 2.4.8 之后的功能源重建，保持模块顺序。",
     "2.4.8：修复酒馆在线更新后无入口问题——构建时为 index.js 模块导入注入版本号防缓存；调整启动顺序，先销毁旧实例再注入样式表，避免样式被旧 disposeWorkshop 删除；热启动失败增加 2 秒健康检查与自动回退；#extensionsMenu 挂载补充 APP_READY / EXTENSIONS_FIRST_LOAD 事件补挂。",
     "2.4.7：强化新增世界书条目定位：排除数据库/插件/元信息条目作锚点，支持 afterUid/beforeUid，自动按语义普通条目或普通条目末尾（数据库区块之前）插入并重排 displayIndex；修复 patch/update 元数据操作误放行与批量排序后顺序错乱；世界书每本独立加载更多/显示全部并支持全选含禁用；修复最近工作追问误判闲聊；按 nai.md 完成选角/统筹/策划 NAI 权重语法、4 段模板与本地校验兼容改造。",
     "2.4.6：修复策划文件篮预算徽章用错 cardKey 导致引用后仍显示基础 Token 的问题；修复文件篮抽屉仍按 12 份/16,000 字统计的遗留；世界书模块探测优先 /scripts/world-info.js 消除 404；质检增加规则审计覆盖检查，缺失规则时显示警告并暂停变量自动应用；补齐自动应用门控、重试上限、预算/抽屉 Token 与规则覆盖回归测试。",
@@ -15,12 +21,12 @@
     "2.4.0：修复质检变量修复 stat_data 补丁双层嵌套（stat_data.* / {stat_data:{...}} 解包后写入并统一写回）；修复双轨联合撤回时 rollbackVariableFix 用整段旧正文覆盖已撤回正文（改为按精确正文增量撤销变量写回副作用）；清理策划页永久隐藏的 #tr_act_diagnose 与死代码；收紧工具轮后的工作承接路由（弱应答不再强制进入工作流）；质检会话读取失败不再缓存空结果；脚本头部注释版本随构建自动同步。",
     "2.3.15：恢复并验证 2.3.15 基线。"
   ],
-  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.4.8",
-  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.4.8/moka-workshop.json",
+  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.7.0",
+  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.7.0/moka-workshop.json",
   "jsUrls": [
-    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.8/dist/moka-workshop.js",
-    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.8/dist/moka-workshop.js",
-    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.4.8/dist/moka-workshop.js",
-    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.4.8/dist/moka-workshop.js"
+    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.7.0/dist/moka-workshop.js",
+    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.7.0/dist/moka-workshop.js",
+    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.7.0/dist/moka-workshop.js",
+    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.7.0/dist/moka-workshop.js"
   ]
 }

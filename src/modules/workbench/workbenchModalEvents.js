@@ -184,4 +184,5 @@ function bindModalEvents(modal) {
   bindBackupAndCrashEvents(modal);
 
   bindReviewAndExpertEvents(modal);
+  try { if (typeof MKW_Undercurrent !== 'undefined') MKW_Undercurrent.bindModal?.(modal); } catch {}
 }

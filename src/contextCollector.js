@@ -409,7 +409,11 @@ async function collectFullContext(cfg) {
   // 4. 聊天上下文楼层
   const floorData = extractChatFloors(ctxCfg);
   if (floorData.count > 0) {
-    sections.push(`<当前聊天上下文楼层 楼层="${floorData.floors.join(',')}" 共="${floorData.count}层">\n${floorData.text.slice(0, 16000)}\n</当前聊天上下文楼层>`);
+    const MAX_CHAT_FLOOR_CHARS = 200000;
+    const safeFloorText = floorData.text.length > MAX_CHAT_FLOOR_CHARS
+      ? `…（更早楼层因超长已省略，以下保留最新 ${MAX_CHAT_FLOOR_CHARS} 字正文）\n${floorData.text.slice(-MAX_CHAT_FLOOR_CHARS)}`
+      : floorData.text;
+    sections.push(`<当前聊天上下文楼层 楼层="${floorData.floors.join(',')}" 共="${floorData.count}层" 优先级="动态实况高于静态世界书">\n${safeFloorText}\n</当前聊天上下文楼层>`);
   }
 
   const fullText = sections.join('\n\n');

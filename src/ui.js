@@ -42,22 +42,44 @@ async function runChatTurn(modal, userText, opts = {}) {
     } catch {}
 
     const activeModKey = 'card_mod';
-    const { modRoute, activePool, wbRouteDec, wbUseCasualRoute, validHistory } = await prepareChatHistoryForTurn({
-      userText, systemPrompt, chatHandoffCommitBlock, turnAttachments, curChatCardKey,
-      signal: reqAbortCtrl.signal, statusEl, activeModKey,
-    });
-
-    const { looksLikeChatWork, jbMsgs, summaryMsg, chatPersonaMemMsgs, messages, isLiveStream } = await buildChatTurnMessages({
-      chatHandoffCommitBlock, turnAttachments, userText, wbUseCasualRoute, activeModKey, modRoute, activePool,
-      curChatCardKey, curChatCardName, systemPrompt, validHistory, wbRouteDec,
-    });
-    const chatReq = await sendChatTurnRequest({
-      modal, userText, activeModKey, jbMsgs, messages, summaryMsg, chatPersonaMemMsgs, validHistory,
-      systemPrompt, wbUseCasualRoute, wbRouteDec, targetBook: fullCtx.targetBook, curChatCardKey, isLiveStream,
-      statusEl, reqAbortCtrl, reqClearSeq, reqOriginCardKey, reqStreamId, staleRequest,
-    });
-    if (chatReq.stale) return;
+    let forceWork = false;
+    let preparedTurn = null;
+    let builtTurn = null;
+    let chatReq = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      preparedTurn = await prepareChatHistoryForTurn({
+        userText, systemPrompt, chatHandoffCommitBlock, turnAttachments, curChatCardKey,
+        signal: reqAbortCtrl.signal, statusEl, activeModKey, forceWork,
+      });
+      const { modRoute, activePool, wbRouteDec, wbUseCasualRoute, validHistory } = preparedTurn;
+      builtTurn = await buildChatTurnMessages({
+        chatHandoffCommitBlock, turnAttachments, userText, wbUseCasualRoute, activeModKey, modRoute, activePool,
+        curChatCardKey, curChatCardName, systemPrompt, validHistory, wbRouteDec,
+      });
+      const { looksLikeChatWork, jbMsgs, summaryMsg, chatPersonaMemMsgs, messages, isLiveStream } = builtTurn;
+      chatReq = await sendChatTurnRequest({
+        modal, userText, activeModKey, jbMsgs, messages, summaryMsg, chatPersonaMemMsgs, validHistory,
+        systemPrompt, wbUseCasualRoute, wbRouteDec, targetBook: fullCtx.targetBook, curChatCardKey, isLiveStream,
+        statusEl, reqAbortCtrl, reqClearSeq, reqOriginCardKey, reqStreamId, staleRequest,
+      });
+      if (chatReq.stale) return;
+      if (chatReq.escalatedToWork && !forceWork) {
+        if (chatReq.streamMsgIdx >= 0) {
+          const escIdx = chatReq.streamMsgIdx;
+          if (chatHistory[escIdx] && chatHistory[escIdx]._streamReqId === reqStreamId) {
+            chatHistory.splice(escIdx, 1);
+            renderChatLog(modal);
+          }
+        }
+        forceWork = true;
+        continue;
+      }
+      break;
+    }
+    if (!chatReq) return;
     const { reply, escalatedToWork, streamMsgIdx, curChatSpeaker, toolTrace, apiRequestCount, toolFallbackNote } = chatReq;
+    const { looksLikeChatWork } = builtTurn || {};
+    const { wbUseCasualRoute, wbRouteDec } = preparedTurn;
     await finalizeChatTurnSuccess({
       modal, userText, reply, escalatedToWork, streamMsgIdx, curChatSpeaker,
       wbUseCasualRoute, wbRouteDec, looksLikeChatWork, curChatCardKey, curChatCardName,

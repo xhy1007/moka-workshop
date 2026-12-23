@@ -224,12 +224,12 @@ function renderCasualRoutingCard(modal) {
   if (!modal._casualDraft) {
     modal._casualDraft = typeof normalizeCasualChatRouting === 'function'
       ? normalizeCasualChatRouting(cfg.casualChatRouting)
-      : { enabled: false, api: '', routerMode: 'hybrid', supportsVision: true };
+      : { enabled: false, api: '', routerMode: 'local', supportsVision: true };
   }
   const draft = modal._casualDraft;
   const saved = typeof normalizeCasualChatRouting === 'function'
     ? normalizeCasualChatRouting(cfg.casualChatRouting)
-    : { enabled: false, api: '', routerMode: 'hybrid', supportsVision: true };
+    : { enabled: false, api: '', routerMode: 'local', supportsVision: true };
   enChk.checked = Boolean(draft.enabled);
   if (fieldsBox) fieldsBox.style.display = draft.enabled ? 'flex' : 'none';
 
@@ -242,7 +242,7 @@ function renderCasualRoutingCard(modal) {
   ];
   apiSel.innerHTML = opts.join('');
   apiSel.value = opts.some((o) => o.includes(`value="${esc(draft.api || '')}"`)) ? (draft.api || '') : '';
-  if (modeSel) modeSel.value = 'local';
+  if (modeSel) modeSel.value = draft.routerMode === 'hybrid' ? 'hybrid' : 'local';
   if (visChk) visChk.checked = draft.supportsVision !== false;
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
@@ -273,7 +273,7 @@ function refreshMergedMemCasualSummary(modal) {
 
   const casualSaved = typeof normalizeCasualChatRouting === 'function'
     ? normalizeCasualChatRouting(cfg.casualChatRouting)
-    : { enabled: false, api: '', routerMode: 'hybrid', supportsVision: true };
+    : { enabled: false, api: '', routerMode: 'local', supportsVision: true };
   const casualDraft = modal._casualDraft || casualSaved;
   const casualDirty = JSON.stringify(casualDraft) !== JSON.stringify(casualSaved);
 

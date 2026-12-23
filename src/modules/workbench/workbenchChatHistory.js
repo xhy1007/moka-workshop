@@ -1,7 +1,7 @@
 // ===== src/modules/workbench/workbenchChatHistory.js =====
 // 策划页聊天历史窗口/附件保活/分流与消息组装（重构批次10自 workbench/ui.js 拆出；提示词与分流逻辑逐字保持不变）
 
-async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCommitBlock, turnAttachments, curChatCardKey, signal, statusEl, activeModKey }) {
+async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCommitBlock, turnAttachments, curChatCardKey, signal, statusEl, activeModKey, forceWork = false }) {
     const modRoute = typeof resolveModuleRoute === 'function'
       ? resolveModuleRoute(cfg, activeModKey)
       : { apiMode: cfg.apiMode, endpoint: getActiveEndpoint(cfg), keepRounds: 6, memMode: 'ai' };
@@ -12,7 +12,9 @@ async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCo
 
     // 先分流，再按通道组装提示词（闲聊走轻装人设通道，剥离重型世界书/角色卡工程协议与历史附件原文）
     const lastWbAi = [...activePool].reverse().find((x) => x && x.role === 'assistant');
-    const wbRouteDec = typeof decideCasualOrWorkRoute === 'function'
+    const wbRouteDec = forceWork
+      ? { mode: 'work', via: 'escalated_work', reason: '闲聊模型判定工作，静默转工作模型', casualActive: true, route: null, gray: false }
+      : (typeof decideCasualOrWorkRoute === 'function'
       ? await decideCasualOrWorkRoute({
           cfg,
           moduleKey: 'card_mod',
@@ -25,7 +27,12 @@ async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCo
           recentMessages: activePool.slice(-6).map((m) => ({ role: m?.role || '', content: String(m?.content || '') })),
           signal,
         })
-      : { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false };
+      : { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false });
+    if (wbRouteDec?.aborted || signal?.aborted) {
+      const abErr = new Error('已取消本次请求');
+      abErr.name = 'AbortError';
+      throw abErr;
+    }
     const wbUseCasualRoute = wbRouteDec.mode === 'casual';
     if (activeModKey === 'card_mod' && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.selectHistoryWindowWithWorkReserve === 'function') {
       activePool = MKW_Personas.selectHistoryWindowWithWorkReserve(allActivePool, keepMsgLimit, { isCasualTurn: wbUseCasualRoute });
@@ -256,6 +263,7 @@ async function buildChatTurnMessages({ chatHandoffCommitBlock, turnAttachments, 
           recentMood,
           rhythmSeed,
           repeatNote,
+          grayEscalation: Boolean(wbRouteDec?.gray),
         })
       : '';
     const messages = [

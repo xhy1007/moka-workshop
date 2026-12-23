@@ -408,7 +408,7 @@ function bindSettingsEvents(modal) {
   });
   modal.querySelector('#tr_casual_mode_sel')?.addEventListener('change', (e) => {
     if (!modal._casualDraft) modal._syncCasualDraftFromCfg();
-    modal._casualDraft.routerMode = 'local';
+    modal._casualDraft.routerMode = e.target.value === 'hybrid' ? 'hybrid' : 'local';
     renderCasualRoutingCard(modal);
   });
   modal.querySelector('#tr_casual_vision')?.addEventListener('change', (e) => {

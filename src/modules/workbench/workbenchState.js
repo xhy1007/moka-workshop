@@ -37,6 +37,8 @@ const autoSealedAvatars = new Set();
 const autoSealingAvatars = new Set();
 
 let autoCompressingMem = false;
+let chatMemCompressCooldownUntil = 0;
+let workbenchSlimbarObserver = null;
 let wbToolsDrawerOpen = false;
 let wbToolConfirmStep = 0;
 const wbToolsDrawerFoldState = { tools_rec: true, tools_opt: false };

@@ -74,20 +74,21 @@ function ensureModalMounted() {
             <summary><span>📑 统筹 · 预设编修与文件缝合</span></summary>
             <div class="tr-about-guide-body">
               • 选定目标预设或从「文件篮」上传预设 JSON，让 AI 精确增删改条目、调整顺序与正则，改完可点「🔍 查看改动对比」核验并下载。<br/>
-              • 可读取近期「策划 / 质检」的后台台账摘要，方便跨部门对齐。
+              • 支持将「暗流通用思维链」缝合进任意主预设，并可读取近期「策划 / 质检」后台台账摘要，方便跨部门对齐。
             </div>
           </details>
           <details class="tr-about-guide">
             <summary><span>🛠️ 策划 · 角色卡与世界书改造</span></summary>
             <div class="tr-about-guide-body">
               • 勾选要修改或参考的世界书（已勾选自动置顶），按需附带聊天楼层；改动先审核再点「✅ 校验并应用」，随时可「↩️ 撤回」。<br/>
+              • 内置「🌊 暗流」双视角群像导播：支持 3 幕长线卷轴 / 单轮即时、1.5N 省流巡检、按卡独立外挂暗流世界书、通用思维链一键复制，以及生成/巡检胶囊随时终止（默认关闭，按需开启）。<br/>
               • 每张角色卡独立保留策划对话与专属同事，切卡不串台。
             </div>
           </details>
           <details class="tr-about-guide">
             <summary><span>🩺 质检 · 变量与楼层自动诊断</span></summary>
             <div class="tr-about-guide-body">
-              • 开启自动诊断后，下次进酒馆不开面板也会在后台按设定频率核查变量与状态栏；也可随时手动展开配置深入排查。
+              • 开启自动诊断后，下次进酒馆不开面板也会在后台自动核查变量、状态栏与楼层格式，已全面兼容暗流 &lt;undercurrent&gt; 折叠卡；也可随时手动展开配置深入排查。
             </div>
           </details>
           <details class="tr-about-guide">
@@ -221,10 +222,13 @@ function ensureModalMounted() {
         <div class="mkw-wb-shell" id="tr_wb_shell">
           <div class="mkw-wb-slimbar" id="tr_wb_slimbar">
             <span id="tr_wb_slim_summary" class="mkw-wb-slim-stats">📊 世界书 · 技术资产</span>
-            <button type="button" id="tr_wb_panel_toggle" class="mkw-wb-panel-btn" aria-expanded="false">
-              <span class="mkw-wb-dot"></span>
-              <span id="tr_wb_panel_lbl">▾ 面板</span>
-            </button>
+            <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
+              <button type="button" id="tr_wb_panel_expand" class="tr-btn xs sec" title="一键放大或还原策划面板（适用世界书/聊天/技术/文件篮/暗流）" style="height:22px;min-height:22px;line-height:20px;padding:0 7px;font-size:10.5px;border-radius:999px;display:none;align-items:center;gap:2px;white-space:nowrap;flex-shrink:0;">⤢ 放大</button>
+              <button type="button" id="tr_wb_panel_toggle" class="mkw-wb-panel-btn" aria-expanded="false">
+                <span class="mkw-wb-dot"></span>
+                <span id="tr_wb_panel_lbl">▾ 面板</span>
+              </button>
+            </div>
           </div>
           <div class="mkw-wb-panel" id="tr_wb_panel">
             <div class="mkw-wb-nav-row" role="tablist" aria-label="策划上下文配置">
@@ -232,7 +236,9 @@ function ensureModalMounted() {
               <button type="button" class="mkw-wb-nav-btn" data-wb-tab="chat">💬 聊天 <span id="tr_wb_tab_chat_cnt" class="mkw-wb-cnt"></span></button>
               <button type="button" class="mkw-wb-nav-btn" data-wb-tab="tech">⚙️ 技术 <span id="tr_wb_tab_tech_cnt" class="mkw-wb-cnt"></span></button>
               <button id="tr_wb_refs_btn" class="mkw-wb-nav-btn" type="button" title="文件篮：与统筹共用共享文件库，策划本卡独立勾选/休眠，互不打扰">📎 文件篮 <span id="tr_wb_tab_refs_cnt" class="mkw-wb-cnt"></span></button>
+              <button type="button" class="mkw-wb-nav-btn" data-wb-tab="undercurrent" title="暗流·双视角群像导播与长期账本">🌊 暗流 <span id="tr_wb_tab_uc_cnt" class="mkw-wb-cnt"></span></button>
             </div>
+            <div id="tr_wb_panel_body" class="mkw-wb-panel-body">
             <div class="tr-mini-bar">
           <details id="tr_wb_card" class="tr-mini-fold">
             <summary id="tr_wb_summary">📚 世界书勾选与新建</summary>
@@ -294,9 +300,17 @@ function ensureModalMounted() {
             </div>
           </details>
 
+          <details id="tr_wb_uc_card" class="tr-mini-fold mkw-uc-fold-panel">
+            <summary>🌊 暗流 · 双视角群像导播</summary>
+            <div class="tr-mini-fold-body">
+              <div id="tr_wb_uc_body">加载中…</div>
+            </div>
+          </details>
+
         </div>
             <div id="tr_wb_refs_drawer_host" style="display:none;"></div>
             <div id="tr_wb_tools_drawer_host" style="display:none;"></div>
+            </div>
             <div class="ws-chat-tools mkw-wb-foot-row">
               <button id="tr_wb_tools_btn" class="tr-btn xs sec" type="button" style="flex-shrink:0;" title="策划专属只读/校验/预演工具（与统筹独立，默认关闭）">🔧 工具</button>
               <span id="tr_chat_persona_slot"></span>
@@ -304,6 +318,7 @@ function ensureModalMounted() {
               <button id="tr_clear_chat_btn" class="tr-btn xs sec" type="button" style="flex-shrink:0;">清空</button>
             </div>
             <span id="tr_ctx_mem_stat" class="tr-muted mkw-wb-mem-line"></span>
+            <div id="tr_wb_panel_resizer" class="mkw-panel-resizer" title="上下拖动调节策划面板高度" aria-label="上下拖动调节策划面板高度"><span></span></div>
           </div>
         </div>
 
@@ -573,6 +588,7 @@ function ensureModalMounted() {
                 <label class="tr-label">2. 工作 / 闲聊自动判别方式
                   <select id="tr_casual_mode_sel" class="tr-select" style="font-size:12px;">
                     <option value="local">⚡ 本地规则直通（严格单次请求 · 0额外延迟）</option>
+                    <option value="hybrid">🧠 本地快筛 + AI 兜底判定（无感防口语误判）</option>
                   </select>
                 </label>
                 <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;cursor:pointer;">

@@ -294,6 +294,7 @@ async function wipeAllWorkshopLocalData({ keepApi = true, _fromRemoteTombstone =
     _suppressCloudPublish = prevSuppress;
   }
 
+  try { if (typeof MKW_Undercurrent !== 'undefined' && typeof MKW_Undercurrent.resetMemoryCache === 'function') MKW_Undercurrent.resetMemoryCache(); } catch {}
   return { ok: true, keepApi: Boolean(keepApi), removedLsKeys, deletedDbs: dbNames };
 }
 

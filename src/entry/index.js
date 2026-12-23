@@ -272,6 +272,7 @@ function disposeWorkshop() {
   try { document.removeEventListener('visibilitychange', onWorkshopVisibilityChange); } catch {}
   try { document.removeEventListener('DOMContentLoaded', boot); } catch {}
   if (bootObs) { try { bootObs.disconnect(); } catch {} bootObs = null; }
+  if (workbenchSlimbarObserver) { try { workbenchSlimbarObserver.disconnect(); } catch {} workbenchSlimbarObserver = null; }
   while (hostCleanupFns.length > 0) {
     const fn = hostCleanupFns.pop();
     try { fn(); } catch {}
@@ -290,6 +291,7 @@ function disposeWorkshop() {
   try { if (typeof MKW_WorkbenchPrewarm !== 'undefined') MKW_WorkbenchPrewarm.dispose?.(); } catch {}
   try { if (typeof MKW_AutoDiag !== 'undefined') { MKW_AutoDiag.dispose?.(); MKW_AutoDiag.cancelOrAbort?.({ silent: true }); MKW_AutoDiag.restoreMvuButtons?.(); } } catch {}
   try { if (typeof MKW_AutoDiagPill !== 'undefined') MKW_AutoDiagPill.destroy?.(); } catch {}
+  try { if (typeof MKW_Undercurrent !== 'undefined') MKW_Undercurrent.dispose?.(); } catch {}
   try {
     const topDoc = getTopWin().document;
     for (const id of [BACKDROP_ID, TOAST_ID, MENU_ITEM_ID, INPUT_BTN_ID, FLOAT_ORB_ID, 'mkw_ad_float_pill', 'trtp_wn_inline_style']) {
@@ -586,6 +588,7 @@ function finishBoot() {
   try { if (typeof loadConfigFromIDB === 'function') loadConfigFromIDB().catch(() => {}); } catch {}
   try { if (typeof registerDiagAssistantPlugin === 'function') registerDiagAssistantPlugin(); } catch (e) { console.warn(e); }
   try { if (typeof MKW_AutoDiag !== 'undefined') MKW_AutoDiag.bindAutoListener?.(); } catch (e) { console.warn(e); }
+  try { if (typeof MKW_Undercurrent !== 'undefined') MKW_Undercurrent.init?.(); } catch (e) { console.warn(e); }
   try { if (typeof MKW_WorkbenchPrewarm !== 'undefined') MKW_WorkbenchPrewarm.init?.(); } catch (e) { console.warn(e); }
   try {
     if (typeof syncAllCloudStateFromHost === 'function') {

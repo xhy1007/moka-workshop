@@ -41,6 +41,7 @@ async function autoCompressChatMemoryIfNeeded(modal) {
   }
 
   // mode === 'ai': 满 x 轮工作对话后走「记忆压缩」专用线路，不强行关流式以兼容假流式中转
+  if (Date.now() < chatMemCompressCooldownUntil) return;
   autoCompressingMem = true;
   const cardKeyAtStart = activeChatCardKey;
   try {
@@ -51,10 +52,9 @@ async function autoCompressChatMemoryIfNeeded(modal) {
           { role: 'system', content: '你是角色卡工坊工作交接备忘录提炼助手。请将已有备忘与早期工作记录融合重写为高密度中文分点备忘，保留每条记录的 [时间 · 经手人] 标签，后轮覆盖前轮冲突决定。' },
           { role: 'user', content: `${chatSummary ? `【此前已有备忘】\n${chatSummary}\n\n` : ''}【需要压缩归档的早期工作记录】\n${transcript}` },
         ];
-    const sender = typeof sendModuleChatCompletion === 'function'
-      ? (c, msgs, ov) => sendModuleChatCompletion(c, 'card_mod', msgs, ov)
-      : sendChatCompletion;
-    const nextMemo = await sender(cfg, sumPrompt, { source: '静默压缩策划工作记忆' });
+    const nextMemo = typeof sendWithModuleJailbreak === 'function'
+      ? await sendWithModuleJailbreak(cfg, 'card_mod', sumPrompt, { source: '静默压缩策划工作记忆', jbFlow: 'memory', cleanJbWrappers: true })
+      : await sendModuleChatCompletion(cfg, 'card_mod', sumPrompt, { source: '静默压缩策划工作记忆' });
     if (activeChatCardKey !== cardKeyAtStart) return;
     if (nextMemo && String(nextMemo).trim()) {
       chatSummary = String(nextMemo).trim();
@@ -68,8 +68,19 @@ async function autoCompressChatMemoryIfNeeded(modal) {
       schedulePersistChatSession();
       if (modal) renderChatLog(modal);
     }
-  } catch {
-    // 后台静默压缩失败不打扰用户
+  } catch (err) {
+    chatMemCompressCooldownUntil = Date.now() + 5 * 60 * 1000;
+    const msg = err?.message || String(err || '未知错误');
+    console.warn('[幕后工坊·策划] 静默压缩策划工作记忆失败，进入5分钟冷却:', msg);
+    try {
+      if (typeof pushApiDiagLog === 'function') {
+        pushApiDiagLog({
+          ok: false,
+          source: '静默压缩策划工作记忆',
+          diagnosis: `压缩失败（5分钟冷却）: ${msg}`,
+        });
+      }
+    } catch {}
   } finally {
     autoCompressingMem = false;
   }

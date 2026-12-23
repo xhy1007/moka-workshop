@@ -540,6 +540,7 @@ const MKW_Updater = (() => {
       onProgress?.(90, '3/3 正在原子替换缓存并保留旧版回滚...');
       const newRec = {
         version: info.remoteVersion,
+        scriptId: 'st-waneng-assistant-137',
         code: downloaded,
         sha256: expectedSha,
         savedAt: Date.now(),
@@ -568,18 +569,49 @@ const MKW_Updater = (() => {
     try {
       const host = typeof getTopWin === 'function' ? getTopWin() : window;
       if (host.__MKW_HOT_BOOT_ACTIVE__) return false;
-      const active = await idbGetBundle('active');
-      if (!active || !active.code || !active.version) {
+      let hotBootDisabled = Boolean(host && host.__MKW_DISABLE_HOT_BOOT__ === true);
+      if (!hotBootDisabled) {
+        try { hotBootDisabled = localStorage.getItem('mkw_disable_hot_boot') === '1'; } catch {}
+      }
+      if (hotBootDisabled) {
         writeHotBootHint('');
         return false;
       }
-      if (compareSemver(active.version, EXT_VERSION) <= 0) {
+      const active = await idbGetBundle('active');
+      const activeVersion = typeof active?.version === 'string' ? active.version.trim() : '';
+      const activeCode = typeof active?.code === 'string' ? active.code : '';
+      const activeScriptId = typeof active?.scriptId === 'string'
+        ? active.scriptId.trim()
+        : (typeof active?.id === 'string' ? active.id.trim() : '');
+      const hasValidSemver = /^\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.]+)?$/.test(activeVersion);
+      if (!activeCode || !activeVersion || !hasValidSemver) {
+        writeHotBootHint('');
+        return false;
+      }
+      if (activeScriptId && activeScriptId !== 'st-waneng-assistant-137') {
+        console.warn('[幕后工坊] 缓存新版脚本标识不匹配，已拒绝热启动并清理:', activeScriptId);
+        await idbDeleteBundle('active');
+        writeHotBootHint('');
+        return false;
+      }
+      if (compareSemver(activeVersion, EXT_VERSION) <= 0) {
+        writeHotBootHint('');
+        return false;
+      }
+      if (
+        activeCode.length < 20000
+        || !activeCode.includes('__trtpWanengDispose')
+        || !activeCode.includes('st-waneng-assistant-137')
+        || /^\s*<!doctype\s+html/i.test(activeCode)
+      ) {
+        console.warn('[幕后工坊] 缓存新版内容特征校验未通过，已拒绝热启动并清理');
+        await idbDeleteBundle('active');
         writeHotBootHint('');
         return false;
       }
 
       const activeExpectedSha = typeof active.sha256 === 'string' ? active.sha256.trim().toLowerCase() : '';
-      const activeActualSha = isValidSha256Hex(activeExpectedSha) ? (await computeSha256Hex(active.code)) : '';
+      const activeActualSha = isValidSha256Hex(activeExpectedSha) ? (await computeSha256Hex(activeCode)) : '';
       if (!activeActualSha || activeActualSha.toLowerCase() !== activeExpectedSha) {
         console.warn('[幕后工坊] 缓存新版缺少有效 SHA-256 或完整性校验失败，已自动回滚旧版');
         const prev = await idbGetBundle('prev');

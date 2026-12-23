@@ -80,6 +80,7 @@ export const JS_MODULE_ORDER = [
   "src/modules/workbench/workbenchChatTurnLifecycle.js",
   "src/modules/workbench/workbenchPrewarm.js",
   "src/ui.js",
+  "src/modules/undercurrent/undercurrentEngine.js",
   "src/entry/index.js"
 ];
 

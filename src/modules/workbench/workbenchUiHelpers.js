@@ -187,19 +187,33 @@ function getViewportMetrics() {
 let insetCache;
 function getSafeAreaInsetsPx() {
   try {
-    const topDoc = getTopWin().document;
-    const cacheKey = [topDoc.documentElement.clientWidth, topDoc.documentElement.clientHeight, getTopWin().screen?.orientation?.angle].join('/');
+    const topWin = getTopWin();
+    const topDoc = topWin.document;
+    const rootCs = topWin.getComputedStyle?.(topDoc.documentElement) || null;
+    const readTtInset = (name) => parseFloat(rootCs?.getPropertyValue?.(name)) || 0;
+    const ttTop = readTtInset('--tt-inset-top');
+    const ttBottom = readTtInset('--tt-inset-bottom');
+    const ttLeft = readTtInset('--tt-inset-left');
+    const ttRight = readTtInset('--tt-inset-right');
+    const cacheKey = [topDoc.documentElement.clientWidth, topDoc.documentElement.clientHeight, topWin.screen?.orientation?.angle, ttTop, ttBottom, ttLeft, ttRight].join('/');
     if (insetCache?.key === cacheKey) return insetCache.value;
     const probe = topDoc.createElement('div');
     probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);visibility:hidden;pointer-events:none;';
     topDoc.body.appendChild(probe);
-    const cs = getTopWin().getComputedStyle(probe);
-    const safeTop = parseFloat(cs.paddingTop) || 0;
-    const safeBottom = parseFloat(cs.paddingBottom) || 0;
-    const safeLeft = parseFloat(cs.paddingLeft) || 0;
-    const safeRight = parseFloat(cs.paddingRight) || 0;
+    const cs = topWin.getComputedStyle(probe);
+    const envTop = parseFloat(cs.paddingTop) || 0;
+    const envBottom = parseFloat(cs.paddingBottom) || 0;
+    const envLeft = parseFloat(cs.paddingLeft) || 0;
+    const envRight = parseFloat(cs.paddingRight) || 0;
     probe.remove();
-    const value = { safeTop: Math.min(64, safeTop), safeBottom: Math.min(48, safeBottom), safeLeft, safeRight };
+    // TauriTavern 在部分安卓 WebView 下 env(safe-area-inset-*) 为 0，但宿主会提供 --tt-inset-* 变量；
+    // 与悬浮球使用同一口径，统一在安全区源里取最大值，保证主弹窗/钳制/悬浮球一致。
+    const value = {
+      safeTop: Math.min(64, Math.max(envTop, ttTop)),
+      safeBottom: Math.min(48, Math.max(envBottom, ttBottom)),
+      safeLeft: Math.max(envLeft, ttLeft),
+      safeRight: Math.max(envRight, ttRight),
+    };
     insetCache = { key: cacheKey, value };
     return value;
   } catch {
@@ -669,6 +683,7 @@ function bindWorkbenchToolsEvents(modal) {
   try { bindWorkbenchRefsEvents(modal); } catch {}
 }
 let wbRefsDrawerOpen = false;
+let wbLastOpenedTab = 'lore';
 
 function getPlannerRefCardKey() {
   try {
@@ -1065,6 +1080,8 @@ function syncWorkbenchShellSummary(modal) {
       toggleBtn.classList.toggle('is-open', isOpen);
       toggleBtn.setAttribute('aria-expanded', String(isOpen));
     }
+    const wbExpBtn = modal.querySelector('#tr_wb_panel_expand');
+    if (wbExpBtn) wbExpBtn.style.display = isOpen ? 'inline-flex' : 'none';
     const cardKey = getPlannerRefCardKey();
     const sel = getPlannerTechSelection(cardKey);
     const techCnt = (Array.isArray(sel.preset) ? sel.preset.length : 0) + (Array.isArray(sel.regex) ? sel.regex.length : 0) + (Array.isArray(sel.scripts) ? sel.scripts.length : 0);
@@ -1077,6 +1094,9 @@ function syncWorkbenchShellSummary(modal) {
     const techCntEl = modal.querySelector('#tr_wb_tab_tech_cnt');
     const refsCntEl = modal.querySelector('#tr_wb_tab_refs_cnt');
     const chatCntEl = modal.querySelector('#tr_wb_tab_chat_cnt');
+    const ucCntEl = modal.querySelector('#tr_wb_tab_uc_cnt');
+    const ucStat = (typeof MKW_Undercurrent !== 'undefined' && typeof MKW_Undercurrent.getStatusSummary === 'function') ? MKW_Undercurrent.getStatusSummary() : null;
+    if (ucCntEl) ucCntEl.textContent = ucStat?.badgeText || '';
     if (loreCntEl) {
       const bm = wbTxt.match(/已选\s*(\d+)\s*本/);
       loreCntEl.textContent = bm ? bm[1] : '';
@@ -1091,15 +1111,17 @@ function syncWorkbenchShellSummary(modal) {
       const parts = [];
       if (wbTxt && !wbTxt.includes('世界书勾选与新建')) parts.push('世界书 ' + wbTxt.split('·')[0].trim());
       if (techCnt > 0) parts.push('技术 ' + techCnt + '项');
+      if (ucStat?.enabled) parts.push('暗流 ' + (ucStat.badgeText || '开'));
       if (memTxt) parts.push(memTxt);
       sumEl.textContent = '📊 ' + (parts.length ? parts.join(' | ') : '世界书 · 技术资产');
     }
     const wbCard = modal.querySelector('#tr_wb_card');
     const ctxCard = modal.querySelector('#tr_ctx_opt_card');
     const techCard = modal.querySelector('#tr_wb_tech_assets');
+    const ucCard = modal.querySelector('#tr_wb_uc_card');
     modal.querySelectorAll('.mkw-wb-nav-btn[data-wb-tab]').forEach((b) => {
       const tab = b.getAttribute('data-wb-tab');
-      const active = (tab === 'lore' && wbCard?.open) || (tab === 'chat' && ctxCard?.open) || (tab === 'tech' && techCard?.open);
+      const active = (tab === 'lore' && wbCard?.open) || (tab === 'chat' && ctxCard?.open) || (tab === 'tech' && techCard?.open) || (tab === 'undercurrent' && ucCard?.open);
       b.classList.toggle('active', Boolean(active));
     });
     modal.querySelector('#tr_wb_refs_btn')?.classList.toggle('active', Boolean(wbRefsDrawerOpen));
@@ -1110,6 +1132,7 @@ function bindWorkbenchRefsEvents(modal) {
   const wbCard = modal.querySelector('#tr_wb_card');
   const ctxCard = modal.querySelector('#tr_ctx_opt_card');
   const techCard = modal.querySelector('#tr_wb_tech_assets');
+  const ucCard = modal.querySelector('#tr_wb_uc_card');
   const panelEl = modal.querySelector('#tr_wb_panel');
   const toggleBtn = modal.querySelector('#tr_wb_panel_toggle');
 
@@ -1117,6 +1140,7 @@ function bindWorkbenchRefsEvents(modal) {
     if (except !== 'lore' && wbCard) wbCard.open = false;
     if (except !== 'chat' && ctxCard) ctxCard.open = false;
     if (except !== 'tech' && techCard) techCard.open = false;
+    if (except !== 'undercurrent' && ucCard) ucCard.open = false;
     if (except !== 'refs' && wbRefsDrawerOpen) {
       wbRefsDrawerOpen = false;
       const rh = modal.querySelector('#tr_wb_refs_drawer_host');
@@ -1129,21 +1153,49 @@ function bindWorkbenchRefsEvents(modal) {
     }
   };
 
-  toggleBtn?.addEventListener('click', () => {
+  const openWbSubTab = async (tab) => {
+    const validTab = ['lore', 'chat', 'tech', 'refs', 'undercurrent'].includes(tab) ? tab : 'lore';
+    wbLastOpenedTab = validTab;
+    closeAllSubs(validTab);
+    if (validTab === 'refs') {
+      wbRefsDrawerOpen = true;
+      await refreshWorkbenchRefsDrawer(modal);
+      renderWorkbenchTechAssets(modal);
+    } else {
+      const target = validTab === 'lore' ? wbCard : (validTab === 'chat' ? ctxCard : (validTab === 'undercurrent' ? ucCard : techCard));
+      if (target) target.open = true;
+      if (validTab === 'tech') renderWorkbenchTechAssets(modal);
+      if (validTab === 'undercurrent' && typeof MKW_Undercurrent !== 'undefined') MKW_Undercurrent.renderPanel(modal);
+    }
+    syncWorkbenchShellSummary(modal);
+  };
+
+  toggleBtn?.addEventListener('click', async () => {
     const next = !panelEl?.classList.contains('is-open');
     panelEl?.classList.toggle('is-open', next);
-    if (!next) closeAllSubs(null);
-    syncWorkbenchShellSummary(modal);
+    if (!next) {
+      closeAllSubs(null);
+      syncWorkbenchShellSummary(modal);
+    } else {
+      const anyOpen = Boolean(wbCard?.open || ctxCard?.open || techCard?.open || ucCard?.open || wbRefsDrawerOpen);
+      if (!anyOpen) {
+        await openWbSubTab(wbLastOpenedTab || 'lore');
+      } else {
+        syncWorkbenchShellSummary(modal);
+      }
+    }
   });
 
   modal.querySelectorAll('.mkw-wb-nav-btn[data-wb-tab]').forEach((navBtn) => {
     navBtn.addEventListener('click', () => {
       const tab = navBtn.getAttribute('data-wb-tab');
-      const target = tab === 'lore' ? wbCard : (tab === 'chat' ? ctxCard : techCard);
+      const target = tab === 'lore' ? wbCard : (tab === 'chat' ? ctxCard : (tab === 'undercurrent' ? ucCard : techCard));
       const willOpen = !(target && target.open);
+      if (willOpen) wbLastOpenedTab = tab;
       closeAllSubs(willOpen ? tab : null);
       if (target) target.open = willOpen;
       if (willOpen && tab === 'tech') renderWorkbenchTechAssets(modal);
+      if (willOpen && tab === 'undercurrent' && typeof MKW_Undercurrent !== 'undefined') MKW_Undercurrent.renderPanel(modal);
       syncWorkbenchShellSummary(modal);
     });
   });
@@ -1151,6 +1203,7 @@ function bindWorkbenchRefsEvents(modal) {
   const btn = modal.querySelector('#tr_wb_refs_btn');
   btn?.addEventListener('click', async () => {
     const willOpen = !wbRefsDrawerOpen;
+    if (willOpen) wbLastOpenedTab = 'refs';
     closeAllSubs(willOpen ? 'refs' : null);
     wbRefsDrawerOpen = willOpen;
     await refreshWorkbenchRefsDrawer(modal);
@@ -1168,6 +1221,10 @@ function bindWorkbenchRefsEvents(modal) {
 
   // Observe summary / memStat text updates so slimbar stays synced automatically
   try {
+    if (workbenchSlimbarObserver) {
+      try { workbenchSlimbarObserver.disconnect(); } catch {}
+      workbenchSlimbarObserver = null;
+    }
     const mo = new MutationObserver(() => syncWorkbenchShellSummary(modal));
     const s1 = modal.querySelector('#tr_wb_summary');
     const s2 = modal.querySelector('#tr_ctx_mem_stat');
@@ -1175,6 +1232,7 @@ function bindWorkbenchRefsEvents(modal) {
     if (s1) mo.observe(s1, { childList: true, characterData: true, subtree: true });
     if (s2) mo.observe(s2, { childList: true, characterData: true, subtree: true });
     if (s3) mo.observe(s3, { childList: true, subtree: true });
+    workbenchSlimbarObserver = mo;
   } catch {}
 
   renderWorkbenchTechAssets(modal);

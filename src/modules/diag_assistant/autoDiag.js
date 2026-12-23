@@ -8,7 +8,7 @@ const MKW_AutoDiag = (function () {
   const MAX_CONFIRMED_FLOORS = 140;
   const MAX_CONFIRMED_ENTRIES_PER_FLOOR = 14;
   const MAX_CONFIRMED_SUMMARY_CHARS = 300;
-  const MAX_DIAGNOSED_KEYS = 80;
+  const MAX_DIAGNOSED_KEYS = 300;
   const MAX_MERGED_DIAGNOSED_KEYS = 300;
   let _suppressDiagCloudPublish = false;
   let _lastDiagLocalUpdatedAt = 0;
@@ -71,6 +71,7 @@ const MKW_AutoDiag = (function () {
   let history = [];
   let diagSummary = '';
   let isCompressingDiagMem = false;
+  let diagMemCompressCooldownUntil = 0;
   let loadedKey = '';
   let isBusy = false;
   let activeRunIsCasual = false;
@@ -850,17 +851,47 @@ const MKW_AutoDiag = (function () {
       // 1) 正文有改动时先 setChatMessages([{ message_id, message }], { refresh: 'none' }) 静默落盘；
       // 2) 等待变量写入 Promise 完成；
       // 3) 仅发一次 setChatMessages([{ message_id }], { refresh: 'affected' }) 单次干净重绘。
+      const notifyUcRefreshDom = () => {
+        try {
+          if (typeof MKW_Undercurrent !== 'undefined' && typeof MKW_Undercurrent.refreshDom === 'function') {
+            MKW_Undercurrent.refreshDom(60);
+            setTimeout(() => { try { MKW_Undercurrent.refreshDom(0); } catch {} }, 260);
+          }
+        } catch {}
+      };
       if (th && typeof th.setChatMessages === 'function' && ctx?.chat?.[floor]) {
         (async () => {
+          const snapMsgObj = (typeof getSTContext === 'function' ? getSTContext() : ctx)?.chat?.[floor] || ctx?.chat?.[floor];
+          const savedUc = snapMsgObj?.extra?.mkwUndercurrent ? JSON.parse(JSON.stringify(snapMsgObj.extra.mkwUndercurrent)) : null;
+          const savedUcSwipes = snapMsgObj?.extra?.mkwUndercurrentSwipes ? JSON.parse(JSON.stringify(snapMsgObj.extra.mkwUndercurrentSwipes)) : null;
+          const restoreUcExtraIfLost = () => {
+            if (!savedUc && !savedUcSwipes) return;
+            try {
+              const curObj = (typeof getSTContext === 'function' ? getSTContext() : ctx)?.chat?.[floor];
+              if (!curObj) return;
+              if (!curObj.extra || typeof curObj.extra !== 'object') curObj.extra = {};
+              if (savedUc && !curObj.extra.mkwUndercurrent) curObj.extra.mkwUndercurrent = savedUc;
+              if (savedUcSwipes && !curObj.extra.mkwUndercurrentSwipes) curObj.extra.mkwUndercurrentSwipes = savedUcSwipes;
+            } catch {}
+          };
           try {
             if (mesModified) {
-              await th.setChatMessages([{ message_id: floor, message: String(ctx.chat[floor].mes || '') }], { refresh: 'none' });
+              const latestCtx = typeof getSTContext === 'function' ? getSTContext() : ctx;
+              const latestMesObj = latestCtx?.chat?.[floor];
+              let latestMes = String(latestMesObj?.mes ?? ctx.chat[floor].mes ?? '');
+              await th.setChatMessages([{ message_id: floor, message: latestMes }], { refresh: 'none' });
+              restoreUcExtraIfLost();
             }
             if (pendingWritePromise) {
               await pendingWritePromise;
             }
             await th.setChatMessages([{ message_id: floor }], { refresh: 'affected' });
-          } catch {}
+            restoreUcExtraIfLost();
+            notifyUcRefreshDom();
+          } catch {} finally {
+            selfFixKey = getFloorDedupeKey(typeof getSTContext === 'function' ? getSTContext() : null, floor);
+            selfFixUntil = Date.now() + 2500;
+          }
         })();
       } else {
         try {
@@ -871,6 +902,7 @@ const MKW_AutoDiag = (function () {
           } else if (typeof topWin?.updateMessageBlock === 'function' && ctx?.chat?.[floor]) {
             topWin.updateMessageBlock(floor, ctx.chat[floor]);
           }
+          notifyUcRefreshDom();
         } catch {}
       }
       if (openDetailIdxs.length > 0) {
@@ -986,8 +1018,14 @@ const MKW_AutoDiag = (function () {
   function splitVariablePath(pathStr) {
     const s = String(pathStr ?? '').trim();
     if (!s || s === '/' || s === '$') return [];
-    const noLead = s.replace(/^\/+/, '');
-    return noLead.split(/[/.]/).map((x) => x.trim()).filter(Boolean);
+    if (s.startsWith('/')) {
+      return s
+        .replace(/^\/+/, '')
+        .split('/')
+        .map((x) => x.replace(/~1/g, '/').replace(/~0/g, '~'))
+        .filter((x) => x.length > 0);
+    }
+    return s.split('.').map((x) => x.trim()).filter(Boolean);
   }
 
   function getVariablePathInfo(root, segs) {
@@ -1568,6 +1606,58 @@ const MKW_AutoDiag = (function () {
     return picked;
   }
 
+  function stripUiBoilerplateForDiag(raw) {
+    const s = String(raw || '');
+    if (!s) return '';
+    return s
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '[CSS已省略]')
+      .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '[SVG已省略]')
+      .replace(/\sstyle\s*=\s*"[^"]*"/gi, '')
+      .replace(/\sstyle\s*=\s*'[^']*'/gi, '')
+      .replace(/\n{3,}/g, '\n\n');
+  }
+
+  function computeStatDataDiffLines(prevObj, curObj, maxLines = 80) {
+    const lines = [];
+    let overflow = false;
+    const walk = (a, b, path) => {
+      if (overflow) return;
+      if (a === b) return;
+      const aIsObj = a !== null && typeof a === 'object' && !Array.isArray(a);
+      const bIsObj = b !== null && typeof b === 'object' && !Array.isArray(b);
+      if (aIsObj && bIsObj) {
+        const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+        for (const k of keys) {
+          walk(a[k], b[k], path ? `${path}.${k}` : k);
+          if (overflow) return;
+        }
+        return;
+      }
+      let sa = '';
+      let sb = '';
+      try { sa = JSON.stringify(a); sb = JSON.stringify(b); } catch { sa = String(a); sb = String(b); }
+      if (sa === sb) return;
+      if (lines.length >= maxLines) { overflow = true; return; }
+      const fmt = (x) => (x === undefined ? '（无）' : (String(x).length > 160 ? `${String(x).slice(0, 160)}…` : String(x)));
+      lines.push(`- ${path || '根'}: ${fmt(sa)} → ${fmt(sb)}`);
+    };
+    try { walk(prevObj, curObj, ''); } catch { return { overflow: true, lines: [] }; }
+    return { overflow, lines };
+  }
+
+  function hasPotentialTagAnomaly(mesText) {
+    const t = String(mesText || '');
+    if (!t) return false;
+    const pairs = ['think', 'thinking', 'content', 'details', 'UpdateVariable'];
+    for (const tag of pairs) {
+      const opens = (t.match(new RegExp(`<${tag}\\b[^>]*>`, 'gi')) || []).length;
+      const closes = (t.match(new RegExp(`</${tag}>`, 'gi')) || []).length;
+      if (opens !== closes) return true;
+    }
+    if (/<(?:div|table|style|script)\b[^>]*>/i.test(t) && !/<StatusPlaceHolderImpl\s*\/>/i.test(t)) return true;
+    return false;
+  }
+
   async function collectDiagContext(floorIdx, userPrompt = '', skipKeys = [], isAuto = false) {
     const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
     const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
@@ -1578,7 +1668,8 @@ const MKW_AutoDiag = (function () {
 
     const runMsg = Boolean(settings.enableMsgFix);
     const runVar = Boolean(settings.enableVarFix && profile.isVariableCard);
-    const ctxFloorCount = [1, 3, 5, 8].includes(Number(settings.contextFloors)) ? Number(settings.contextFloors) : 3;
+    const rawCtxVal = Number(settings.contextFloors);
+    const ctxFloorCount = ({ 1: 2, 2: 2, 3: 4, 4: 4, 5: 6, 6: 6, 8: 8 })[rawCtxVal] || 4;
 
     let cardInfo = null;
     try {
@@ -1592,10 +1683,13 @@ const MKW_AutoDiag = (function () {
       '  - (B) GM 批量改数豁免：若玩家在本次附加指令中明确要求直接修改/批量调整变量（如「把所有女角色好感拉满」「给我加 10000 金币」），视为 GM 最高指令——按玩家意图生成 variableOps，直接豁免剧情依据与单回合增减幅限制；但必须严守键名/数据类型，并顺带同步规则明确绑定的阶段/称号联动字段。若某角色的性别或归属在当前上下文中无法确认，只修改能确认的角色，并在审校正文中如实点出未确认名单。',
       '  - (C) 未知第三方插件防盲猜：若玩家要求排查或修复与某个外部第三方插件/数据库/模板的兼容性，但当前上下文未提供该插件的实际规则、字段结构或样例，绝不盲猜或编造字段名与语法，直接提醒玩家先粘贴或附上对应模板、样例或文档后再行诊断。',
       '【第1步·完整通读与时间线划界】必须从头到尾完整通读「本轮待诊断楼层」的全部段落，并区分「历史前情」与「本轮待诊断楼层」：本轮新发生的剧情推进、状态变化、时间跨越才作为结算依据，历史前情里已结算的旧事件不重复加减；但需要跨天/跨轮结算的规则，可以依据前情确定触发条件与已有值。',
+      '【世界书为静态档案 · 实时演化优先】世界书与角色卡设定仅代表开局静态参考档案；角色当前的位置移动、关系演变、实力成长、物品归属与数值状态一律以当前存档基准态 stat_data 与最新正文演化为准，严禁拿世界书的初始静态值去错误回滚或否定已经发生的动态变化。',
       '【第2步·按规则逐项结算（核心）】',
       '  (1) 规则包中每一条规则都必须执行：规则明确要求的日期推进、每日新闻、周期计数、跨夜结算、数值/称号/阶段联动、物品获得/消耗/归属转移、数组上限裁剪、删除/覆盖/重置等，都以「剧情发生前的完整变量快照（基准态 stat_data）」为基准，结合本轮正文和必要前情逐项结算。规则本身就是依据：规则要求每天更新日期、超过 5 条删除最早、达到阈值改称号时，不需要正文逐字写出结果，必须自己计算。',
       '  (2) 允许规则驱动的概括/派生：每日新闻、阶段称号、周期汇总等允许根据本轮剧情提炼；只要规则要求且有正文/前情依据，就属于必做更新，不能以「需要推算」「低置信」放进待确认建议。',
-      '  (3) 只有规则要求、但正文/前情/状态确实完全缺失依据的具体字段才可标为 blocked，并且只阻塞该字段，必须先完成其余规则；规则未要求、纯属可选创作取舍的内容才放进 variableSuggestions/messageSuggestions。禁止用「无异常」掩盖规则未执行。',
+      isAuto
+        ? '  (3) 【自动诊断极速模式】只聚焦可直接执行的确定性规则结算与技术修复！只有规则要求但确实完全缺失依据的字段才在 ruleAudit 标为 blocked（一句话写清缺什么即可）；严禁分析、展开或输出任何「待确认建议」（variableSuggestions 与 messageSuggestions 必须严格输出空数组 []），最大限度减少废话、提高结算速度。'
+        : '  (3) 只有规则要求、但正文/前情/状态确实完全缺失依据的具体字段才可标为 blocked，并且只阻塞该字段，必须先完成其余规则；规则未要求、纯属可选创作取舍的内容才放进 variableSuggestions/messageSuggestions。禁止用「无异常」掩盖规则未执行。',
       '  (4) ruleAudit 必须覆盖规则包中的全部规则，状态使用 applied / not_triggered / blocked，并写明触发条件与执行依据；命中规则时必须产出对应 variableOps，或明确 blocked 及缺什么。',
       '  (5) messageFix 仍只修技术性正文/美化标签错误；状态栏归变量轨与程序刷新，不在正文手写。',
       '【第3步·变量操作协议（必须使用 variableOps）】每个操作对象：{ op: "set|delta|replace|remove|reset", path: "字段路径", value: 新值, rule: "命中的规则", reason: "本轮正文/规则依据" }。',
@@ -1604,7 +1698,9 @@ const MKW_AutoDiag = (function () {
       '  - 严格沿用现有变量树的原键名、原层级与原数据类型；不擅自新增规则没允许的顶层字段；操作按数组顺序执行。',
       '  - 没有规则触发时 variableOps 可以为空，但仍必须输出 ruleAudit，并保证上方程序能唤起本轮状态栏。',
       '【第4步·正文/美化审校红线】明确区分两类组件：(1) MVU 仪表盘/状态栏由 stat_data 变量驱动，归变量轨管，绝不在正文手写状态栏；(2) 主预设自带的正文美化块（如「场景概览」「抉择时刻」等剧情卡片）由正文模型生成——只要外层标签闭合、能被正则正常渲染，严禁改动其中的任何描写或选项文案！仅当开启正文轨且出现未闭合 <think>、爆思维链、美化标签残缺/未闭合导致裸露源码等纯技术异常时，才可只修补外层标签壳并原样保留内部文字；若无格式异常，messageFix.needed 必须为 false 且 patches 为 []。',
-      '【第5步·双段输出格式】先输出自然清晰的中文结算说明（说明哪些规则已执行、哪些未触发、哪些阻塞；不要背诵内部规则词），然后在回复最末尾静默附带一个严格 ```json 代码块：',
+      isAuto
+        ? '【第5步·自动诊断直出 JSON 格式】为最大限度提速，请跳过前置中文长说明，直接输出一个严格 ```json 代码块（ruleAudit 必须逐条覆盖全部规则、variableOps 必须一条不漏、summary 用一句话交代结果）：'
+        : '【第5步·双段输出格式】先输出自然清晰的中文结算说明（说明哪些规则已执行、哪些未触发、哪些阻塞；不要背诵内部规则词），然后在回复最末尾静默附带一个严格 ```json 代码块：',
       '```json',
       '{',
       '  "summary": "一句话结算结论",',
@@ -1615,10 +1711,14 @@ const MKW_AutoDiag = (function () {
       '    { "op": "set|delta|replace|remove|reset", "path": "字段路径", "value": "新值（remove 可省略，reset 整树可省略 path）", "rule": "命中的规则", "reason": "剧情/规则依据" }',
       '  ],',
       '  "messageFix": { "needed": false, "reason": "无异常或修改原因", "evidence": "原文/规则依据", "confidence": "high|medium|low", "patches": [] },',
-      '  "variableSuggestions": [',
-      '    { "key": "字段路径", "suggested": "建议值或阻塞说明", "reason": "为何值得考虑/为何阻塞", "evidence": "原文/规则依据", "whyMust": "为何必须确认", "confidence": "high|medium|low", "needsConfirm": true }',
-      '  ],',
-      '  "messageSuggestions": []',
+      ...(isAuto
+        ? ['  "variableSuggestions": [],', '  "messageSuggestions": []']
+        : [
+          '  "variableSuggestions": [',
+          '    { "key": "字段路径", "suggested": "建议值或阻塞说明", "reason": "为何值得考虑/为何阻塞", "evidence": "原文/规则依据", "whyMust": "为何必须确认", "confidence": "high|medium|low", "needsConfirm": true }',
+          '  ],',
+          '  "messageSuggestions": []',
+        ]),
       '}',
       '```'
     ].join('\n');
@@ -1658,7 +1758,8 @@ const MKW_AutoDiag = (function () {
       pushPart('card', `=== 角色卡基础设定参考 ===\n${String(cardInfo.fields.description).slice(0, 4000)}`);
     }
 
-    if (runMsg) {
+    const needCosmeticRegexRef = runMsg && (!isAuto || hasPotentialTagAnomaly(aiMsg?.mes || ''));
+    if (needCosmeticRegexRef) {
       const isSelfAsset = (nm, id) => (typeof MKW_PresetTools !== 'undefined' && typeof MKW_PresetTools.isSelfWorkshopAsset === 'function')
         ? MKW_PresetTools.isSelfWorkshopAsset(nm, id)
         : /幕后工坊|魔卡工坊|万能助手|st-waneng-assistant|backstage-workshop/i.test(`${nm || ''} ${id || ''}`);
@@ -1761,12 +1862,13 @@ const MKW_AutoDiag = (function () {
         || (rawVars.helperVars && Object.keys(rawVars.helperVars).length > 0 ? rawVars.helperVars : rawVars.chatVars);
 
       if (prevFloorStat) {
-        pushPart('vars', `=== 剧情发生前的完整变量快照（第 ${prevFloorIdx} 楼基准态，stat_data） ===\n${JSON.stringify(prevFloorStat)}`);
+        pushPart('vars', `=== 剧情发生前的完整变量快照（第 ${prevFloorIdx} 楼基准态 · 继承自上轮 AI 状态，stat_data） ===\n${JSON.stringify(prevFloorStat)}`);
         if (curFloorStat) {
-          let isDifferent = false;
-          try { isDifferent = JSON.stringify(curFloorStat) !== JSON.stringify(prevFloorStat); } catch { isDifferent = true; }
-          if (isDifferent) {
-            pushPart('vars', `=== 本楼（第 ${floorIdx} 楼）当前已写入的变量快照（对照参考；若有漏改或错改，请以基准态与本楼完整正文为准补全修正） ===\n${JSON.stringify(curFloorStat)}`);
+          const diffRes = computeStatDataDiffLines(prevFloorStat, curFloorStat, 80);
+          if (diffRes.overflow) {
+            pushPart('vars', `=== 本楼（第 ${floorIdx} 楼）当前已写入的变量快照（变动较多，提供完整对照；若有漏改或错改，请以基准态与本楼完整正文为准补全修正） ===\n${JSON.stringify(curFloorStat)}`);
+          } else if (diffRes.lines.length > 0) {
+            pushPart('vars', `=== 本楼（第 ${floorIdx} 楼）相对基准态的变量差异 Diff（共 ${diffRes.lines.length} 项；若有漏改或错改，请以基准态与本楼完整正文为准补全修正） ===\n${diffRes.lines.join('\n')}`);
           }
         }
       } else {
@@ -1788,7 +1890,7 @@ const MKW_AutoDiag = (function () {
         const varRx = (Array.isArray(cardInfo?.regexScripts) ? cardInfo.regexScripts : [])
           .filter((r) => r && VAR_REF_SIG.test(String(r.scriptName || '') + '\n' + String(r.findRegex || '') + '\n' + String(r.replaceString || '')));
         if (varRx.length > 0) {
-          pushPart('vars', `=== 角色卡变量正则/状态栏规则参考（只读，不可修改正则本身） ===\n${varRx.map((r) => `[${r.scriptName || r.id || '未命名正则'}] find=${String(r.findRegex || '')}\nreplace=${String(r.replaceString || '')}`).join('\n\n')}`);
+          pushPart('vars', `=== 角色卡变量正则/状态栏规则参考（只读，已自动剥离纯前端CSS/SVG样式噪音，保留全部字段名与规则） ===\n${varRx.map((r) => `[${r.scriptName || r.id || '未命名正则'}] find=${String(r.findRegex || '')}\nreplace=${stripUiBoilerplateForDiag(r.replaceString || '')}`).join('\n\n')}`);
         }
       } catch {}
     }
@@ -1846,7 +1948,15 @@ const MKW_AutoDiag = (function () {
     const pinNote = getCardPinNote();
     if (pinNote) pushPart('note', `=== 玩家本卡固定备注（长期有效，必须遵守） ===\n${pinNote}`);
     if (userPrompt) parts.push(`=== 玩家本次附加指令（优先级最高） ===\n${userPrompt}`);
-    parts.push('【输出协议硬要求】回复最末尾必须附带一个合法 ```json 代码块（含 summary、ruleAudit、variableOps、messageFix、variableSuggestions、messageSuggestions）。规则包中的每条规则都要在 ruleAudit 中给出 applied/not_triggered/blocked；规则驱动的更新写入 variableOps，不得以无异常/低置信/需要推算为由放到建议区。只有正文/美化技术性损坏才写入 messageFix.patches。只有规则未要求的可选项或确实缺少依据的字段才放入 variableSuggestions/messageSuggestions；没有规则触发时 variableOps 可为空，但仍要保证本轮状态栏。');
+    try {
+      if (typeof MKW_Undercurrent !== 'undefined' && typeof MKW_Undercurrent.getDiagContextSummary === 'function') {
+        const ucDiagHint = MKW_Undercurrent.getDiagContextSummary(floorIdx);
+        if (ucDiagHint) pushPart('note', `=== 暗流群像只读说明（防误报） ===\n${ucDiagHint}`);
+      }
+    } catch {}
+    parts.push(isAuto
+      ? '【自动诊断极速输出协议】简明扼要说明已执行与阻塞项，回复最末尾必须附带合法 ```json 代码块（含 summary、ruleAudit、variableOps、messageFix、variableSuggestions: []、messageSuggestions: []）。禁止在自动诊断中撰写或输出待确认建议，variableSuggestions 与 messageSuggestions 必须为空数组 []；只输出可直接执行的确定性 variableOps 与技术性 messageFix.patches。'
+      : '【输出协议硬要求】回复最末尾必须附带一个合法 ```json 代码块（含 summary、ruleAudit、variableOps、messageFix、variableSuggestions、messageSuggestions）。规则包中的每条规则都要在 ruleAudit 中给出 applied/not_triggered/blocked；规则驱动的更新写入 variableOps，不得以无异常/低置信/需要推算为由放到建议区。只有正文/美化技术性损坏才写入 messageFix.patches。只有规则未要求的可选项或确实缺少依据的字段才放入 variableSuggestions/messageSuggestions；没有规则触发时 variableOps 可为空，但仍要保证本轮状态栏。');
     tokenStats.total = tokenStats.floors + tokenStats.card + tokenStats.regex + tokenStats.vars + tokenStats.wb + tokenStats.note;
     return { runMsg, runVar, systemPrompt, promptText: parts.join('\n\n'), tokenStats, ruleAuditTargets };
   }
@@ -1861,7 +1971,22 @@ const MKW_AutoDiag = (function () {
     }
   }
 
-  function applyMessageFix(msgId) {
+  function syncChatMessageAndSwipe(msgObj, nextMes) {
+    if (!msgObj || typeof msgObj !== 'object') return '';
+    const str = String(nextMes ?? '');
+    msgObj.mes = str;
+    if (Array.isArray(msgObj.swipes)) {
+      const sw = Number(msgObj.swipe_id);
+      if (Number.isInteger(sw) && sw >= 0 && sw < msgObj.swipes.length) {
+        msgObj.swipes[sw] = str;
+      } else if (msgObj.swipes.length === 1) {
+        msgObj.swipes[0] = str;
+      }
+    }
+    return str;
+  }
+
+  function applyMessageFix(msgId, { protectUndercurrent = false } = {}) {
     const item = history.find((m) => m.id === msgId);
     if (!item || !item.diagResult?.messageFix?.needed || item.msgApplied) return { ok: false, reason: '无需应用或已应用' };
     const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
@@ -1871,21 +1996,37 @@ const MKW_AutoDiag = (function () {
     const origMes = String(ctx.chat[floor].mes || '');
     let nextMes = origMes;
     let hitCount = 0;
-    for (const p of item.diagResult.messageFix.patches) {
-      if (nextMes.includes(p.find)) {
+    const missedPatches = [];
+    for (const p of (Array.isArray(item.diagResult.messageFix.patches) ? item.diagResult.messageFix.patches : [])) {
+      if (p && typeof p.find === 'string' && p.find && nextMes.includes(p.find)) {
+        if (protectUndercurrent && /<undercurrent\b/i.test(p.find) && !/<undercurrent\b/i.test(String(p.replace || ''))) {
+          missedPatches.push({ find: String(p.find).slice(0, 120), replace: '[已拦截：自动诊断禁止删除暗流标签]' });
+          continue;
+        }
         nextMes = nextMes.replace(p.find, () => p.replace);
         hitCount += 1;
+      } else {
+        missedPatches.push({ find: String(p?.find || '').slice(0, 120), replace: String(p?.replace || '').slice(0, 120) });
       }
     }
-    if (hitCount === 0) return { ok: false, reason: '原片段在楼层正文中未匹配，无法替换' };
+    if (hitCount === 0) {
+      item.msgMissedPatches = missedPatches;
+      return { ok: false, reason: '原片段在楼层正文中未匹配，无法替换', missedPatches };
+    }
 
     selfFixKey = getFloorDedupeKey(typeof getSTContext === 'function' ? getSTContext() : null, floor);
     selfFixUntil = Date.now() + 1500;
-    ctx.chat[floor].mes = nextMes;
+    syncChatMessageAndSwipe(ctx.chat[floor], nextMes);
     refreshHostFloorUi(floor, { save: true, onlyIfNotOpen: false, mesModified: true });
 
     item.msgApplied = true;
-    item.msgSnap = { floor, origMes };
+    item.msgMissedPatches = missedPatches;
+    item.msgSnap = {
+      floor,
+      origMes,
+      nextMes,
+      delta: buildVariableWriteBackDelta(origMes, nextMes),
+    };
     try {
       const patchSnips = (Array.isArray(item.diagResult?.messageFix?.patches) ? item.diagResult.messageFix.patches : [])
         .slice(0, 4)
@@ -1901,19 +2042,38 @@ const MKW_AutoDiag = (function () {
     } catch {}
     persistSession();
     onUpdateCb?.();
-    return { ok: true, hitCount };
+    return { ok: true, hitCount, missedPatches };
   }
 
   function rollbackMessageFix(msgId) {
     const item = history.find((m) => m.id === msgId);
     if (!item || !item.msgApplied || !item.msgSnap) return { ok: false, reason: '暂无可撤回的正文快照' };
     const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
-    const { floor, origMes } = item.msgSnap;
+    const { floor, origMes, nextMes, delta } = item.msgSnap;
     if (!ctx?.chat?.[floor]) return { ok: false, reason: '目标楼层不存在' };
+
+    const curMes = String(ctx.chat[floor].mes || '');
+    let restoredMes = curMes;
+    let mode = 'full';
+    if (nextMes && curMes === nextMes) {
+      restoredMes = String(origMes ?? curMes);
+      mode = 'full';
+    } else if (delta) {
+      restoredMes = reverseVariableWriteBackDelta(curMes, delta);
+      mode = restoredMes !== curMes ? 'delta' : 'conflict';
+    } else if (!nextMes) {
+      restoredMes = String(origMes ?? curMes);
+      mode = 'legacy_full';
+    } else {
+      mode = 'conflict';
+    }
+    if (restoredMes === curMes && mode === 'conflict') {
+      return { ok: false, conflict: true, reason: '楼层正文在应用后已被修改，无法无冲突撤回' };
+    }
 
     selfFixKey = getFloorDedupeKey(typeof getSTContext === 'function' ? getSTContext() : null, floor);
     selfFixUntil = Date.now() + 1500;
-    ctx.chat[floor].mes = origMes;
+    syncChatMessageAndSwipe(ctx.chat[floor], restoredMes);
     refreshHostFloorUi(floor, { save: true, onlyIfNotOpen: false, mesModified: true });
 
     item.msgApplied = false;
@@ -1921,7 +2081,7 @@ const MKW_AutoDiag = (function () {
     try { removeConfirmedFixesForMsg(item.id, floor, 'message'); } catch {}
     persistSession();
     onUpdateCb?.();
-    return { ok: true };
+    return { ok: true, mode };
   }
 
   function isMvuPlaceholderCard(ctx, profile) {
@@ -1961,7 +2121,7 @@ const MKW_AutoDiag = (function () {
     const before = String(mesObj.mes || '');
     const nextMes = ensureMvuStatusPlaceholder(before);
     const mesChanged = nextMes !== before;
-    if (mesChanged) mesObj.mes = nextMes;
+    if (mesChanged) syncChatMessageAndSwipe(mesObj, nextMes);
     let hadFloorStatBefore = false;
     try {
       const pre = typeof MKW_VariableBridge.peekVariables === 'function' ? MKW_VariableBridge.peekVariables(targetFloor) : null;
@@ -1997,24 +2157,29 @@ const MKW_AutoDiag = (function () {
 
   // v2.4.5：规则操作用标准 JSON Patch 写回，能表达 remove / replace / reset（delete 不再依赖深度合并）。
   function upsertUpdateVariableJsonPatchInText(mes, ops, baseStat, initialStat) {
+    const escPtr = (seg) => String(seg).replace(/~/g, '~0').replace(/\//g, '~1');
     const list = [];
     for (const item of (Array.isArray(ops) ? ops : [])) {
       const segs = Array.isArray(item.segs) ? item.segs : splitVariablePath(item.path);
       if (item.op === 'reset' && segs.length === 0) {
         const base = (baseStat && typeof baseStat === 'object' && !Array.isArray(baseStat)) ? baseStat : {};
         const init = (initialStat && typeof initialStat === 'object' && !Array.isArray(initialStat)) ? initialStat : {};
-        for (const k of Object.keys(base)) list.push({ op: 'remove', path: '/' + k });
-        for (const k of Object.keys(init)) list.push({ op: 'insert', path: '/' + k, value: sanitizePatchValue(init[k]) });
+        for (const k of Object.keys(base)) list.push({ op: 'remove', path: '/' + escPtr(k) });
+        for (const k of Object.keys(init)) list.push({ op: 'insert', path: '/' + escPtr(k), value: sanitizePatchValue(init[k]) });
         continue;
       }
-      const path = segs.length ? '/' + segs.join('/') : '/';
+      const path = segs.length ? '/' + segs.map(escPtr).join('/') : '/';
       if (item.op === 'remove') {
         list.push({ op: 'remove', path });
       } else if (item.op === 'delta') {
         list.push({ op: 'delta', path, value: item.value });
       } else if (item.op === 'reset') {
         const initInfo = getVariablePathInfo(initialStat || {}, segs);
-        if (initInfo.exists) list.push({ op: 'replace', path, value: sanitizePatchValue(initInfo.value) });
+        if (initInfo.exists) {
+          list.push({ op: 'replace', path, value: sanitizePatchValue(initInfo.value) });
+        } else {
+          list.push({ op: 'remove', path });
+        }
       } else {
         const existed = baseStat ? getVariablePathInfo(baseStat, segs).exists : true;
         list.push({ op: existed ? 'replace' : 'insert', path, value: sanitizePatchValue(item.value) });
@@ -2222,13 +2387,24 @@ const MKW_AutoDiag = (function () {
       }
       const hasNestedObj = Object.values(normalizedPatch || {}).some((v) => v && typeof v === 'object' && !Array.isArray(v));
       const shouldWrapStatData = Boolean(baseStat || profile.kind === 'mvu' || topWin?.Mvu || (profile.isVariableCard && hasNestedObj));
-      // v2.4.0：stat_data.* / {stat_data:{...}} 进入 MVU 时先解包，避免 stat_data.stat_data 双层嵌套
+      // v2.4.0 / v2.5.53：stat_data.* / 多层 {stat_data:{...}} 进入 MVU 时循环解包（最多3层），并拒绝非对象 stat_data
       let effectiveLegacyPatch = normalizedPatch;
-      if (shouldWrapStatData && normalizedPatch.stat_data
-        && typeof normalizedPatch.stat_data === 'object'
-        && !Array.isArray(normalizedPatch.stat_data)) {
-        const { stat_data: wrappedStat, ...restPatch } = normalizedPatch;
-        effectiveLegacyPatch = { ...restPatch, ...wrappedStat };
+      if (shouldWrapStatData && Object.prototype.hasOwnProperty.call(effectiveLegacyPatch, 'stat_data')) {
+        for (let unwrapDepth = 0; unwrapDepth < 3; unwrapDepth++) {
+          if (!Object.prototype.hasOwnProperty.call(effectiveLegacyPatch, 'stat_data')) break;
+          const sdVal = effectiveLegacyPatch.stat_data;
+          if (!sdVal || typeof sdVal !== 'object' || Array.isArray(sdVal)) {
+            return { ok: false, reason: '变量补丁中的 stat_data 必须为普通对象' };
+          }
+          const { stat_data: wrappedStat, ...restPatch } = effectiveLegacyPatch;
+          effectiveLegacyPatch = { ...restPatch, ...wrappedStat };
+        }
+        if (Object.prototype.hasOwnProperty.call(effectiveLegacyPatch, 'stat_data')) {
+          const tailSd = effectiveLegacyPatch.stat_data;
+          if (!tailSd || typeof tailSd !== 'object' || Array.isArray(tailSd)) {
+            return { ok: false, reason: '变量补丁中的 stat_data 必须为普通对象' };
+          }
+        }
       }
       patchArg = shouldWrapStatData
         ? { ...siblingSkeleton, stat_data: baseStat ? deepMergeObj(baseStat, effectiveLegacyPatch) : effectiveLegacyPatch }
@@ -2288,7 +2464,7 @@ const MKW_AutoDiag = (function () {
           nextMes,
           delta: buildVariableWriteBackDelta(origMes, nextMes),
         };
-        ctx.chat[targetFloor].mes = nextMes;
+        syncChatMessageAndSwipe(ctx.chat[targetFloor], nextMes);
       }
       refreshHostFloorUi(targetFloor, {
         save: mesChanged,
@@ -2332,7 +2508,7 @@ const MKW_AutoDiag = (function () {
           restoredMes = String(origMes ?? curMes);
         }
         if (restoredMes !== curMes) {
-          ctx.chat[floor].mes = restoredMes;
+          syncChatMessageAndSwipe(ctx.chat[floor], restoredMes);
           try { ctx.saveChat?.(); } catch {}
           writeBackRestored = true;
         }
@@ -2415,7 +2591,7 @@ const MKW_AutoDiag = (function () {
     return -1;
   }
 
-  async function runDiagnosis({ userPrompt = '', targetFloor = -1, isAuto = false } = {}) {
+  async function runDiagnosisOnce({ userPrompt = '', targetFloor = -1, isAuto = false, forceWorkRoute = false, skipUserPush = false } = {}) {
     if (isBusy) {
       return { ok: false, skipped: true, busy: true, reason: '诊断任务正在进行中' };
     }
@@ -2455,7 +2631,7 @@ const MKW_AutoDiag = (function () {
 
       let diagHandoffCommitBlock = '';
       let diagHandoffReceipt = null;
-      if (!isAuto && typeof MKW_Personas !== 'undefined') {
+      if (!isAuto && !skipUserPush && typeof MKW_Personas !== 'undefined') {
         try {
           const draftAd = typeof MKW_Personas.getPendingHandoff === 'function' ? MKW_Personas.getPendingHandoff('diag') : null;
           if (draftAd) {
@@ -2474,7 +2650,7 @@ const MKW_AutoDiag = (function () {
         } catch {}
       }
 
-      if (userPrompt || diagHandoffReceipt) {
+      if (!skipUserPush && (userPrompt || diagHandoffReceipt)) {
         history.push({
           id: `du_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           role: 'user',
@@ -2494,9 +2670,16 @@ const MKW_AutoDiag = (function () {
         onUpdateCb?.();
       }
 
+      userAbortedFlag = false;
+      abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      currentAbortCtrl = abortCtrl;
+
       let isCasualMode = false;
       let diagRouteDec = null;
-      if (typeof decideCasualOrWorkRoute === 'function') {
+      if (forceWorkRoute) {
+        diagRouteDec = { mode: 'work', via: 'escalated_work', reason: '闲聊模型判定工作，静默转工作模型', casualActive: true, route: null, gray: false };
+        isCasualMode = false;
+      } else if (typeof decideCasualOrWorkRoute === 'function') {
         const _lastDiagAiForRoute = [...history].reverse().find((m) => m && m.role === 'assistant');
         const _routeCfg = typeof loadConfig === 'function' ? loadConfig() : {};
         diagRouteDec = await decideCasualOrWorkRoute({
@@ -2507,7 +2690,9 @@ const MKW_AutoDiag = (function () {
           hasPendingHandoff: Boolean(diagHandoffCommitBlock),
           lastAssistantMsg: _lastDiagAiForRoute,
           recentMessages: history.slice(-6).map((m) => ({ role: m?.role || '', content: String(m?.content || '') })),
+          signal: abortCtrl?.signal,
         });
+        if (isStaleReq()) return { ok: false, aborted: true, stale: true, reason: '诊断请求已过期' };
         isCasualMode = diagRouteDec.mode === 'casual';
       } else {
         isCasualMode = diagHandoffCommitBlock ? false : isCasualDiagPrompt(userPrompt, isAuto);
@@ -2531,14 +2716,11 @@ const MKW_AutoDiag = (function () {
         try { ensureStatusBarForFloor(originFloor, { save: true, force: false }); } catch {}
       }
 
-      userAbortedFlag = false;
-      abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      currentAbortCtrl = abortCtrl;
       onUpdateCb?.();
 
       const diagCtx = isCasualMode
         ? {
-            systemPrompt: '当前是玩家在「质检」对话框里与你的日常闲聊（并非下达诊断、查错或改数任务）。遵守【全员活人感规则 v2】和你的风格卡：先接对方话里最具体的点，再给看法 / 细节 / 问题三选一；字数跟老板的话走，短句就短回，别为了凑段数硬写；不要每轮报备自己在干嘛或播报排班/宵夜，不用每轮末尾固定反问或催睡觉；严禁主动检查或汇报任何楼层正文、状态栏或变量数据，也不要输出 JSON、代码块或工程模板。',
+            systemPrompt: '当前是玩家在「质检」对话框里与你的日常闲聊（并非下达诊断、查错或改数任务）。遵守【全员活人感规则 v2】和你的风格卡：先接对方话里最具体的点，再给看法 / 细节 / 问题三选一；字数跟老板的话走，短句就短回，别为了凑段数硬写；不要每轮报备自己在干嘛或播报排班/宵夜，不用每轮末尾固定反问或催睡觉；严禁主动检查或汇报任何楼层正文、状态栏或变量数据，也不要输出 JSON、代码块或工程模板。' + ((diagRouteDec?.gray && typeof buildCasualGrayEscalationGuard === 'function') ? `\n\n${buildCasualGrayEscalationGuard()}` : ''),
             promptText: userPrompt,
             ruleAuditTargets: [],
           }
@@ -2724,6 +2906,12 @@ const MKW_AutoDiag = (function () {
           }
           const resp = await sender(cfg, messages, sendOpts);
           if (isStaleReq()) return { ok: false, aborted: true, stale: true, reason: '诊断请求已过期' };
+          if (!isAuto && isCasualMode && diagRouteDec?.gray) {
+            const rawRespForEsc = typeof resp === 'string' ? resp : JSON.stringify(resp ?? '');
+            if (/\[MKW_ESCALATE_WORK\]/i.test(rawRespForEsc)) {
+              return { ok: false, escalateToWork: true, targetFloor: originFloor, userPrompt };
+            }
+          }
           if (useDiagToolSink && resp && typeof resp === 'object' && Array.isArray(resp.toolCalls)) {
             const sinkCalls = resp.toolCalls.filter((tc) => tc && tc.function && tc.function.name === (typeof JB_TOOL_NAME !== 'undefined' ? JB_TOOL_NAME : 'display_stream'));
             const extracted = typeof jbExtractPayload === 'function'
@@ -2858,7 +3046,8 @@ const MKW_AutoDiag = (function () {
         userPrompt,
         content: diagReplyText + localDiagHandoff,
         rawReply: localDiagHandoff ? String(lastRaw || '') + localDiagHandoff : lastRaw,
-        diagResult: parsed,
+        isAuto: Boolean(isAuto),
+        diagResult: isAuto ? { ...parsed, variableSuggestions: [], messageSuggestions: [] } : parsed,
         msgApplied: false,
         varApplied: false
       };
@@ -2973,7 +3162,7 @@ const MKW_AutoDiag = (function () {
       // 待确认建议存放在 variableSuggestions/messageSuggestions，永远不进入 patch，也不会被自动应用。
       if (isAuto && settings.autoApply) {
         if (willRunMsg && isAutoApplicableDiagFix(parsed.messageFix)) {
-          const mr = applyMessageFix(aiMsgId);
+          const mr = applyMessageFix(aiMsgId, { protectUndercurrent: true });
           if (mr?.ok) { didRefreshHost = true; didAutoApplyAny = true; }
         }
         // 规则审计未覆盖到全部规则时，不自动写变量，留给玩家核对后手动应用；正文轨仍可正常自动应用。
@@ -3031,7 +3220,7 @@ const MKW_AutoDiag = (function () {
       }
       if (isAuto && typeof MKW_AutoDiagPill !== 'undefined') {
         const hasAny = Boolean((willRunMsg && parsed.messageFix.needed) || (willRunVar && parsed.variableFix.needed));
-        const pendingSugCount = Number(parsed.variableSuggestions?.length || 0) + Number(parsed.messageSuggestions?.length || 0);
+        const pendingSugCount = isAuto ? 0 : (Number(parsed.variableSuggestions?.length || 0) + Number(parsed.messageSuggestions?.length || 0));
         const auditBlocked = (Array.isArray(parsed.ruleAudit) ? parsed.ruleAudit : []).filter((x) => x && x.status === 'blocked').length;
         const pillMsg = !hasAny
           ? (auditBlocked > 0 ? '诊断完成 · 有阻塞规则' : (pendingSugCount > 0 ? '诊断完成 · 有待确认建议' : '诊断完成 · 无异常'))
@@ -3055,6 +3244,14 @@ const MKW_AutoDiag = (function () {
     }
   }
 
+
+  async function runDiagnosis(args = {}) {
+    const first = await runDiagnosisOnce(args);
+    if (first && first.escalateToWork) {
+      return await runDiagnosisOnce({ ...args, forceWorkRoute: true, skipUserPush: true });
+    }
+    return first;
+  }
 
   async function maybeCompressDiagMemory() {
     if (isCompressingDiagMem) return;
@@ -3096,6 +3293,7 @@ const MKW_AutoDiag = (function () {
     }
 
     // mode === 'ai': 满 x 轮工作诊断后走「记忆压缩」专用线路，不强行关流式以兼容假流式中转
+    if (Date.now() < diagMemCompressCooldownUntil) return;
     isCompressingDiagMem = true;
     const sessionKeyAtStart = loadedKey;
     try {
@@ -3112,11 +3310,9 @@ const MKW_AutoDiag = (function () {
             { role: 'system', content: '你是变量与剧情诊断工作交接备忘录提炼助手。请将已有备忘与早期工作记录融合重写为高密度中文分点备忘，保留每条记录的 [时间 · 经手人] 标签，后轮覆盖前轮冲突决定。' },
             { role: 'user', content: `${diagSummary ? `【此前已有备忘】\n${diagSummary}\n\n` : ''}【需要压缩归档的早期诊断记录】\n${transcript}` },
           ];
-      const sender = typeof sendModuleChatCompletion === 'function'
-        ? (c, msgs, ov) => sendModuleChatCompletion(c, 'diag', msgs, ov)
-        : (typeof sendChatCompletion === 'function' ? sendChatCompletion : null);
-      if (!sender) return;
-      const nextMemo = await sender(cfg, sumPrompt, { source: '静默压缩质检工作记忆' });
+      const nextMemo = typeof sendWithModuleJailbreak === 'function'
+        ? await sendWithModuleJailbreak(cfg, 'diag', sumPrompt, { source: '静默压缩质检工作记忆', jbFlow: 'memory', cleanJbWrappers: true })
+        : await sendModuleChatCompletion(cfg, 'diag', sumPrompt, { source: '静默压缩质检工作记忆' });
       if (loadedKey !== sessionKeyAtStart) return;
       const cleanMemo = String(nextMemo || '').trim();
       if (!cleanMemo) return;
@@ -3133,8 +3329,19 @@ const MKW_AutoDiag = (function () {
       });
       await persistSession();
       onUpdateCb?.();
-    } catch {
-      // 静默压缩失败不弹窗打扰玩家
+    } catch (err) {
+      diagMemCompressCooldownUntil = Date.now() + 5 * 60 * 1000;
+      const msg = err?.message || String(err || '未知错误');
+      console.warn('[幕后工坊·质检] 静默压缩工作记忆失败，进入5分钟冷却:', msg);
+      try {
+        if (typeof pushApiDiagLog === 'function') {
+          pushApiDiagLog({
+            ok: false,
+            source: '静默压缩质检工作记忆',
+            diagnosis: `压缩失败（5分钟冷却）: ${msg}`,
+          });
+        }
+      } catch {}
     } finally {
       isCompressingDiagMem = false;
     }

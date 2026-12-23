@@ -53,6 +53,7 @@ async function sendChatTurnRequest({
     let apiRequestCount = 0;
     let toolFallbackNote = '';
     const onWbStreamChunk = (partial) => {
+      if (wbRouteDec?.gray && /\[MKW_ESCALATE_WORK\]/i.test(String(partial || ''))) return;
       if (wbChatClearSeq !== reqClearSeq || activeChatCardKey !== reqOriginCardKey) return;
       if (streamMsgIdx >= 0 && chatHistory[streamMsgIdx]?._streamReqId === reqStreamId) {
         chatHistory[streamMsgIdx].content = partial;
@@ -72,10 +73,8 @@ async function sendChatTurnRequest({
     const cardBizDefs = (!wbUseCasualRoute && cardToolCfg.enabled && typeof MKW_PresetTools !== 'undefined')
       ? MKW_PresetTools.getToolDefinitions(cardToolCfg.selected, 'card_mod')
       : [];
-    if (cardToolCfg.enabled) {
-      if (wbUseCasualRoute) {
-        toolFallbackNote = '本轮命中闲聊分流，已自动关闭策划工具并降级为单轮回复';
-      } else if (cardBizDefs.length === 0) {
+    if (cardToolCfg.enabled && !wbUseCasualRoute) {
+      if (cardBizDefs.length === 0) {
         toolFallbackNote = '策划工具已开启但未勾选任何工具，本轮以单轮回复运行';
       }
     }
@@ -211,5 +210,10 @@ async function sendChatTurnRequest({
         reply = String(resObj?.content || '');
       }
     }
+  if (wbRouteDec?.gray && typeof extractEscalateWorkDirective === 'function') {
+    const esc = extractEscalateWorkDirective(typeof reply === 'string' ? reply : String(reply?.content || ''));
+    reply = esc.cleanText;
+    if (esc.escalated) escalatedToWork = true;
+  }
   return { stale: false, reply, escalatedToWork, streamMsgIdx, curChatSpeaker, toolTrace, apiRequestCount, toolFallbackNote };
 }

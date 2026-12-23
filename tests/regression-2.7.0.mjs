@@ -10,9 +10,9 @@ const llmSrc = fs.readFileSync(path.join(ROOT, 'src/llmClient.js'), 'utf8');
 
 // ---------- 静态检查 ----------
 const constantsSrc = fs.readFileSync(path.join(ROOT, 'src/constants.js'), 'utf8');
-assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.4\.8'/);
-const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.4.8.js'), 'utf8');
-assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.4.8'), '构建产物头部版本必须为 2.4.8');
+assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.7\.0'/);
+const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.7.0.js'), 'utf8');
+assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.7.0'), '构建产物头部版本必须为 2.7.0');
 assert.ok(!builtJs.includes('tr_act_diagnose'), '策划页隐藏诊断按钮应已移除');
 assert.ok(!builtJs.includes('syncWorkModeUi'), '隐藏诊断按钮的同步逻辑应已移除');
 assert.ok(!llmSrc.includes('tr_act_diagnose'));
@@ -181,10 +181,10 @@ assert.equal(ADT.getHistory()[0].id, 'loaded-1');
 
 // P07：工具轮结束后，短弱应答走闲聊；明确继续/有待办时才回工作
 const llmLines = llmSrc.split('\n');
-const routeStart = llmLines.findIndex((l) => l.includes('function normalizeCasualChatRouting'));
+const routeStart = llmLines.findIndex((l) => l.includes('const MKW_ESCALATE_WORK_TOKEN'));
 const routeEnd = llmLines.findIndex((l) => l.includes('v1.8.6 全员个人长期记忆三层自动压缩引擎'));
 assert.ok(routeStart > 0 && routeEnd > routeStart, '分流引擎分段标记应存在');
-const routingSrc = llmLines.slice(routeStart, routeEnd).join('\n') + "\nglobalThis.__ROUTE__ = { decideCasualOrWorkRoute };";
+const routingSrc = llmLines.slice(routeStart, routeEnd).join('\n') + "\nglobalThis.__ROUTE__ = { decideCasualOrWorkRoute, buildCasualSystemPrompt, buildCasualGrayEscalationGuard, extractEscalateWorkDirective };";
 const routeSandbox = {
   console, Date, setTimeout, clearTimeout, structuredClone,
   getSTContext: () => ({ name2: '', characters: [] }),
@@ -239,6 +239,97 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.equal(withCtx.mode, 'work', '最近对话中的人物/数值上下文应能解析「他们」');
   const noCtx = await route.decideCasualOrWorkRoute({ cfg, moduleKey: 'diag', userText: '那你算算他们多久没见' });
   assert.equal(noCtx.mode, 'casual', '没有任何上下文时不应强行判工作');
+}
+
+// 2.7.0：总开关已开但未配端点/端点失效时，纯日常话仍应走闲聊，不得懒判工作
+{
+  const emptyEndpointCfg = { casualChatRouting: { enabled: true, api: '', supportsVision: true, routerMode: 'local' }, endpoints: [] };
+  for (const mk of ['preset', 'card_mod', 'diag']) {
+    for (const text of ['在干嘛', '干嘛呢', '在吗', '吃了吗']) {
+      const res = await route.decideCasualOrWorkRoute({ cfg: emptyEndpointCfg, moduleKey: mk, userText: text });
+      assert.equal(res.mode, 'casual', '总开关开但未配端点仍应判闲聊：' + mk + ' / ' + text);
+      assert.equal(res.casualActive, true, '只要总开关开启 casualActive 应为 true：' + mk + ' / ' + text);
+    }
+    const workRes = await route.decideCasualOrWorkRoute({ cfg: emptyEndpointCfg, moduleKey: mk, userText: '帮我把预设改一下' });
+    assert.equal(workRes.mode, 'work', '未配端点时工作指令仍应判工作：' + mk);
+  }
+  const invalidEndpointCfg = { casualChatRouting: { enabled: true, api: 'ep:missing', supportsVision: true, routerMode: 'local' }, endpoints: [] };
+  const invalidRes = await route.decideCasualOrWorkRoute({ cfg: invalidEndpointCfg, moduleKey: 'diag', userText: '在干嘛' });
+  assert.equal(invalidRes.mode, 'casual', '端点失效时应兜底本地分流判闲聊');
+  const hybridNoEndpointCfg = { casualChatRouting: { enabled: true, api: '', supportsVision: true, routerMode: 'hybrid' }, endpoints: [] };
+  const hybridRes = await route.decideCasualOrWorkRoute({ cfg: hybridNoEndpointCfg, moduleKey: 'card_mod', userText: '在干嘛' });
+  assert.equal(hybridRes.mode, 'casual', 'hybrid 无可用端点时应直接走闲聊而非判工作');
+  assert.equal(hybridRes.via, 'hybrid_gray');
+  assert.equal(hybridRes.gray, true);
+  const offCfg = { casualChatRouting: { enabled: false, api: '' }, endpoints: [] };
+  const offRes = await route.decideCasualOrWorkRoute({ cfg: offCfg, moduleKey: 'preset', userText: '在干嘛' });
+  assert.equal(offRes.mode, 'work', '总开关关闭仍按原行为走工作');
+  assert.equal(offRes.casualActive, false);
+  const handoffRes = await route.decideCasualOrWorkRoute({ cfg: emptyEndpointCfg, moduleKey: 'diag', userText: '在干嘛', hasPendingHandoff: true });
+  assert.equal(handoffRes.mode, 'work', '携带跨部门交接单仍应优先走工作');
+  const llmSrcNow = fs.readFileSync(path.join(ROOT, 'src/llmClient.js'), 'utf8');
+  assert.ok(llmSrcNow.includes('if (!cr.enabled)'), '分流总开关判断不得再用专用端点 active 代替 enabled');
+  assert.ok(llmSrcNow.includes("via: 'hybrid_gray'"), '灰区应走单次闲聊判定模式');
+}
+
+// 2.7.0：灰区单次调用——不再预发二分类请求，只有模型输出工作标记才静默转工作模型
+{
+  const hybridCfg = {
+    casualChatRouting: { enabled: true, api: 'ep:e1', supportsVision: true, routerMode: 'hybrid' },
+    endpoints: [{ id: 'e1', name: '闲聊端点', supportsVision: true }],
+  };
+  let classifierCalls = 0;
+  routeSandbox.sendChatCompletion = async () => {
+    classifierCalls += 1;
+    throw new Error('灰区不应再预发二分类请求');
+  };
+  const gray = await route.decideCasualOrWorkRoute({ cfg: hybridCfg, moduleKey: 'preset', userText: '在干嘛' });
+  assert.equal(gray.mode, 'casual', '灰区先按闲聊通道执行');
+  assert.equal(gray.via, 'hybrid_gray');
+  assert.equal(gray.gray, true, '灰区标记必须存在，供调用方检查工作回执');
+  assert.equal(classifierCalls, 0, '灰区分流不得预发独立二分类请求');
+  // 灰区闲聊提示词必须带工作标记约定；非灰区保持原样
+  const grayPrompt = route.buildCasualSystemPrompt({ dept: 'preset', grayEscalation: true });
+  assert.ok(grayPrompt.includes('[MKW_ESCALATE_WORK]'), '灰区闲聊提示词应包含工作标记约定');
+  assert.ok(!grayPrompt.includes('不要输出任何分流标记'), '灰区不得再禁止输出工作标记');
+  const normalPrompt = route.buildCasualSystemPrompt({ dept: 'preset' });
+  assert.ok(normalPrompt.includes('不要输出任何分流标记') && !normalPrompt.includes('[MKW_ESCALATE_WORK]'), '非灰区闲聊提示词保持原样');
+  const escHit = route.extractEscalateWorkDirective('【灰区】[MKW_ESCALATE_WORK]');
+  assert.equal(escHit.escalated, true, '工作标记应能被识别');
+  assert.equal(escHit.cleanText, '【灰区】');
+  const escMiss = route.extractEscalateWorkDirective('哈哈哈哈');
+  assert.equal(escMiss.escalated, false);
+  assert.equal(escMiss.cleanText, '哈哈哈哈');
+  // 本地明确工作/闲聊都不进入灰区
+  const localWork = await route.decideCasualOrWorkRoute({ cfg: hybridCfg, moduleKey: 'preset', userText: '帮我把预设改一下' });
+  assert.equal(localWork.mode, 'work');
+  assert.ok(!localWork.gray, '本地明确工作不应进入灰区');
+  const localCasual = await route.decideCasualOrWorkRoute({ cfg: hybridCfg, moduleKey: 'preset', userText: '今天好累' });
+  assert.equal(localCasual.mode, 'casual');
+  assert.ok(!localCasual.gray, '本地明确闲聊不应进入灰区');
+  // 取消信号立即中止
+  const aborted = await route.decideCasualOrWorkRoute({ cfg: hybridCfg, moduleKey: 'preset', userText: '在干嘛', signal: { aborted: true } });
+  assert.equal(aborted.mode, 'aborted');
+  assert.equal(aborted.aborted, true);
+  // 静态接线检查：三部门都支持工作标记静默转工作
+  const readSrc = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const llmSrc263 = readSrc('src/llmClient.js');
+  assert.ok(!llmSrc263.includes("source: '[分流] 静默二判'"), '不得再存在独立二分类请求');
+  assert.ok(llmSrc263.includes('buildCasualGrayEscalationGuard') && llmSrc263.includes("via: 'hybrid_gray'"), '应存在灰区单次判定与提示词约定');
+  const presetSrc = readSrc('src/modules/preset_studio/presetAi.js');
+  assert.ok(presetSrc.includes('runPresetAiTurnOnce') && presetSrc.includes('__escalateToWork') && presetSrc.includes('forceWorkRoute: true'), '统筹应支持工作标记静默重试');
+  assert.ok(presetSrc.includes('grayEscalation: Boolean(routeDec?.gray)'), '统筹灰区提示词应带约定');
+  assert.ok(!presetSrc.includes('本轮命中闲聊分流，已自动关闭统筹工具'), '统筹闲聊回合不得显示多余工具降级提示');
+  const wbHistSrc = readSrc('src/modules/workbench/workbenchChatHistory.js');
+  const wbReqSrc = readSrc('src/modules/workbench/workbenchChatRequest.js');
+  const uiRootSrc = readSrc('src/ui.js');
+  assert.ok(wbHistSrc.includes('forceWork') && wbHistSrc.includes('grayEscalation: Boolean(wbRouteDec?.gray)'), '策划应支持强制工作与灰区提示词约定');
+  assert.ok(wbReqSrc.includes('extractEscalateWorkDirective') && wbReqSrc.includes('escalatedToWork = true'), '策划应识别工作标记');
+  assert.ok(!wbReqSrc.includes('本轮命中闲聊分流，已自动关闭策划工具'), '策划闲聊回合不得显示多余工具降级提示');
+  assert.ok(uiRootSrc.includes('chatReq.escalatedToWork && !forceWork') && uiRootSrc.includes('forceWork = true'), '策划应具备工作标记静默重试循环');
+  const diagSrc = readSrc('src/modules/diag_assistant/autoDiag.js');
+  assert.ok(diagSrc.includes('runDiagnosisOnce') && diagSrc.includes('escalateToWork: true') && diagSrc.includes('forceWorkRoute: true'), '质检应支持工作标记静默重试');
+  assert.ok(diagSrc.includes('buildCasualGrayEscalationGuard'), '质检灰区提示词应带约定');
 }
 
 // 2.4.1 集成静态检查：策划工具明细持久化、选角校验拦截、后台上下文一次性消费
@@ -623,7 +714,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
     && lorebookSrc.indexOf('../../../../scripts/world-info.js') < lorebookSrc.indexOf('../../../world-info.js'), '世界书探测应优先 scripts/world-info.js');
 }
 
-// 2.4.8：最近工作追问兜底，不能因为少了“哪里改错了”就误判闲聊
+// 2.7.0：最近工作追问兜底，不能因为少了“哪里改错了”就误判闲聊
 {
   const recentWorkTurn = { role: 'assistant', ts: Date.now(), routeKind: 'work' };
   for (const text of ['怎么比之前还乱了，先解释一下', '怎么比之前还乱了，先解释一下，是哪里改错了']) {
@@ -634,7 +725,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.equal(casual.mode, 'casual', '普通解释请求仍需保持闲聊');
 }
 
-// 2.4.8：新增世界书条目定位（数据库尾部排除、显式锚点、相似锚点、兜底）
+// 2.7.0：新增世界书条目定位（数据库尾部排除、显式锚点、相似锚点、兜底）
 {
   const lorebookSrc = fs.readFileSync(path.join(ROOT, 'src/lorebookService.js'), 'utf8');
   const sortFn = (lorebookSrc.match(/function sortEntriesInHostOrder[\s\S]*?\n}\n/) || [''])[0];
@@ -686,7 +777,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.equal(sim.built.displayIndex, 1.5, '相似普通条目应作为锚点');
 }
 
-// 2.4.8：元数据 patch 自动改判 update + NAI 权重校验兼容
+// 2.7.0：元数据 patch 自动改判 update + NAI 权重校验兼容
 {
   const pvSrc = fs.readFileSync(path.join(ROOT, 'src/patchValidator.js'), 'utf8');
   const entries = { '1': { uid: 1, comment: '角色甲', content: '旧正文', order: 100, position: 1, displayIndex: 1 } };
@@ -730,7 +821,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.ok(naiBad[0]._warnings.some((w) => w.includes('中文权重')), '中文权重/全角冒号应给出非阻断警告');
 }
 
-// 2.4.8：UI、上下文与 NAI 静态护栏
+// 2.7.0：UI、上下文与 NAI 静态护栏
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const wbUi = read('src/modules/workbench/workbenchWorldbookUi.js');
@@ -758,11 +849,11 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   }
 }
 
-// 2.4.8：在线更新后无入口修复（入口版本参数、先销毁旧实例再注入样式、热启动兜底、事件补挂）
+// 2.7.0：在线更新后无入口修复（入口版本参数、先销毁旧实例再注入样式、热启动兜底、事件补挂）
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const entrySrc = read('index.js');
-  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.4.8';"), '扩展入口必须带版本号防缓存参数');
+  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.7.0';"), '扩展入口必须带版本号防缓存参数');
   const buildSrc = read('scripts/build.mjs');
   assert.ok(buildSrc.includes('v=${VERSION}') && buildSrc.includes('index.js'), '构建脚本应自动重写入口版本参数');
   const idxTopDispose = builtJs.indexOf('topWin.__trtpWanengDispose');
@@ -772,4 +863,137 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.ok(builtJs.includes('APP_READY') && builtJs.includes('EXTENSIONS_FIRST_LOAD'), '首屏事件应触发挂载重试');
 }
 
-console.log('PASS 2.4.8 regression: sourceFromFile + QA rules/coverage/status + budget key + existing regressions');
+
+// 2.7.0：P1 备份导入 baseUrl query 密钥 / P2 TauriTavern --tt-inset-* 安全区
+{
+  const storageSrcP1 = fs.readFileSync(path.join(ROOT, 'src/core/storagePersonaMemory.js'), 'utf8');
+  const uiSrcP2 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchUiHelpers.js'), 'utf8');
+// ---------- P1: 备份导入 baseUrl query 密钥 ----------
+const p1Start = storageSrcP1.indexOf('const BACKUP_SECRET_QUERY_PARAM_RE');
+const p1End = storageSrcP1.indexOf('async function exportWorkshopBackup');
+const impStart = storageSrcP1.indexOf('function validateWorkshopBackup');
+const impEnd = storageSrcP1.indexOf('async function loadPersonaBondsFromIDB');
+assert.ok(p1Start >= 0 && p1End > p1Start && impStart >= 0 && impEnd > impStart, 'P1 源码段落应可定位');
+const p1Src = storageSrcP1.slice(p1Start, p1End) + '\n' + storageSrcP1.slice(impStart, impEnd);
+
+let storedConfig = {
+  llmPresets: [],
+  endpoints: [{ id: 'main', baseUrl: 'https://old.example/v1/chat/completions?key=sk-old-secret&group=default', apiKey: 'sk-local-key', model: 'gpt-x' }],
+};
+let savedConfig = null;
+const p1Sandbox = {
+  URL,
+  URLSearchParams,
+  console,
+  ALL_PERSONA_IDS_STORAGE: [],
+  _lastConfigIdbSavePromise: null,
+  _idbConfigHydrated: true,
+  _localStorageSaveFailed: false,
+  SYNC_FIELD_GROUPS: { workbench: true },
+  loadConfig: () => storedConfig,
+  loadConfigFromIDB: async () => {},
+  deepMergeConfig: (clean) => JSON.parse(JSON.stringify(clean)),
+  nextMonotonicUpdatedAt: () => 123456,
+  updateConfig: (fn) => { savedConfig = fn(); return savedConfig; },
+  importAllPersonaMemoryBundle: async () => ({ count: 0 }),
+};
+vm.runInNewContext(p1Src + '\nglobalThis.__P1__ = { backupConfigWithoutSecrets, importWorkshopBackup, hasBackupUrlSecret, backupEndpointUrlKey };', p1Sandbox, { filename: 'workshopBackup.test.js' });
+const P1 = p1Sandbox.__P1__;
+
+const exported = P1.backupConfigWithoutSecrets(storedConfig);
+const exportedUrl = exported.endpoints[0].baseUrl;
+assert.ok(!exportedUrl.includes('sk-old-secret'), '导出的 baseUrl 不应包含 query 密钥');
+assert.equal(exported.endpoints[0].apiKey, '', '导出的 apiKey 应被清空');
+assert.equal(P1.hasBackupUrlSecret(storedConfig.endpoints[0].baseUrl), true);
+assert.equal(P1.hasBackupUrlSecret(exportedUrl), false);
+assert.equal(P1.backupEndpointUrlKey(storedConfig.endpoints[0].baseUrl), P1.backupEndpointUrlKey(exportedUrl), '脱敏前后的 baseUrl 归一化键必须一致');
+
+const importRes = await P1.importWorkshopBackup({
+  type: 'mkw-backup',
+  version: 2,
+  config: exported,
+  memory: undefined,
+});
+assert.ok(importRes && importRes.cfg, '导入应返回配置');
+assert.equal(savedConfig.endpoints.length, 1, '同端点导入不应出现 _local 重复端点');
+assert.equal(savedConfig.endpoints[0].id, 'main');
+assert.equal(savedConfig.endpoints[0].baseUrl, storedConfig.endpoints[0].baseUrl, '应保留本机原 baseUrl（含 query 密钥）');
+assert.equal(savedConfig.endpoints[0].apiKey, 'sk-local-key', '应保留本机 apiKey');
+assert.ok(!savedConfig.endpoints.some((ep) => ep.id.endsWith('_local')), '不应生成 _local 端点');
+
+// query 密钥但无 apiKey 时也应保留本机 URL
+storedConfig = { llmPresets: [], endpoints: [{ id: 'query-only', baseUrl: 'https://q.example/v1?token=tok-local&x=1', apiKey: '' }] };
+const exported2 = P1.backupConfigWithoutSecrets(storedConfig);
+await P1.importWorkshopBackup({ type: 'mkw-backup', version: 2, config: exported2, memory: undefined });
+assert.equal(savedConfig.endpoints.length, 1, '仅 query 密钥的端点也不应重复');
+assert.equal(savedConfig.endpoints[0].baseUrl, 'https://q.example/v1?token=tok-local&x=1');
+assert.ok(!savedConfig.endpoints.some((ep) => ep.id.endsWith('_local')));
+
+// 真正不同的端点仍应保留 _local
+storedConfig = { llmPresets: [], endpoints: [{ id: 'main', baseUrl: 'https://local-only.example/v1', apiKey: 'sk-local-key' }] };
+const remoteDifferent = { llmPresets: [], endpoints: [{ id: 'main', baseUrl: 'https://remote.example/v1', apiKey: '' }] };
+await P1.importWorkshopBackup({ type: 'mkw-backup', version: 2, config: remoteDifferent, memory: undefined });
+assert.equal(savedConfig.endpoints.length, 2, '不同端点仍应保留本机端点');
+assert.ok(savedConfig.endpoints.some((ep) => ep.id === 'main_local'), '不同端点应生成 _local');
+assert.ok(!savedConfig.endpoints.find((ep) => ep.id === 'main').apiKey, '不应把本机密钥发往新地址');
+
+// ---------- P2: TauriTavern --tt-inset-* 安全区 ----------
+const p2Start = uiSrcP2.indexOf('let insetCache;');
+const p2End = uiSrcP2.indexOf('function clampRect');
+assert.ok(p2Start >= 0 && p2End > p2Start, 'P2 源码段落应可定位');
+const p2Src = uiSrcP2.slice(p2Start, p2End);
+const ttVars = { '--tt-inset-top': '0px', '--tt-inset-bottom': '0px', '--tt-inset-left': '0px', '--tt-inset-right': '0px' };
+const env = { top: 0, bottom: 0, left: 0, right: 0 };
+const rootEl = { clientWidth: 390, clientHeight: 844 };
+const fakeDoc = {
+  documentElement: rootEl,
+  body: { appendChild() {} },
+  createElement() {
+    return { style: {}, remove() {} };
+  },
+};
+const fakeWin = {
+  document: fakeDoc,
+  screen: { orientation: { angle: 0 } },
+  getComputedStyle(el) {
+    if (el === rootEl) return { getPropertyValue: (n) => ttVars[n] || '' };
+    return { paddingTop: env.top + 'px', paddingBottom: env.bottom + 'px', paddingLeft: env.left + 'px', paddingRight: env.right + 'px' };
+  },
+};
+const p2Sandbox = { parseFloat, console, getTopWin: () => fakeWin };
+vm.runInNewContext(p2Src + '\nglobalThis.__P2__ = { getSafeAreaInsetsPx };', p2Sandbox, { filename: 'safeArea.test.js' });
+const getInsets = p2Sandbox.__P2__.getSafeAreaInsetsPx;
+
+ttVars['--tt-inset-top'] = '24px';
+ttVars['--tt-inset-bottom'] = '12px';
+let ins = getInsets();
+assert.equal(ins.safeTop, 24, 'env 为 0 时应读取 --tt-inset-top');
+assert.equal(ins.safeBottom, 12, 'env 为 0 时应读取 --tt-inset-bottom');
+
+// 修改 TT 变量后缓存应失效并重新读数
+ttVars['--tt-inset-top'] = '36px';
+ins = getInsets();
+assert.equal(ins.safeTop, 36, 'TT 变量变化后应重新计算');
+assert.equal(ins.safeBottom, 12);
+
+// env 与 TT 取最大值，且仍受上限约束
+env.top = 10;
+env.bottom = 30;
+ttVars['--tt-inset-top'] = '60px';
+ins = getInsets();
+assert.equal(ins.safeTop, 60, 'env 与 TT 应取最大值');
+assert.equal(ins.safeBottom, 30);
+ttVars['--tt-inset-top'] = '999px';
+ttVars['--tt-inset-bottom'] = '999px';
+ins = getInsets();
+assert.equal(ins.safeTop, 64, 'safeTop 仍应受 64 上限约束');
+assert.equal(ins.safeBottom, 48, 'safeBottom 仍应受 48 上限约束');
+
+// 构建产物确实包含修复标记
+assert.ok(builtJs.includes('backupEndpointUrlKey'), '构建产物应包含 P1 备份 URL 归一化修复');
+assert.ok(builtJs.includes('--tt-inset-top'), '构建产物应包含 P2 TT 安全区读取');
+assert.ok(builtJs.includes("EXT_VERSION = '2.7.0'"), '构建产物应为 2.7.0');
+  console.log('PASS 2.7.0 fixes: P1 DESK-15b / P2 TT-03');
+}
+
+console.log('PASS 2.7.0 regression: sourceFromFile + QA rules/coverage/status + budget key + existing regressions');

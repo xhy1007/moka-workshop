@@ -181,12 +181,12 @@ const MKW_VariableBridge = (function () {
     return true;
   }
 
-  function patchVariables(patch = {}, { createSnapshot = true, floor = -1, replaceStatData = false, replaceAll = false, removedRootKeys = [], skipMessageUpdated = false, writeChatVars = true, skipGlobalBroadcast = undefined } = {}) {
+  function patchVariables(patch = {}, { createSnapshot = true, floor = -1, replaceStatData = false, replaceAll = false, removedRootKeys = [], skipMessageUpdated = false, writeChatVars = undefined, skipGlobalBroadcast = undefined } = {}) {
     if (!patch || typeof patch !== 'object') return { ok: false, reason: '无效的变量补丁对象' };
     const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
     const th = getHelper();
     const targetFloor = resolveTargetFloor(floor);
-    const shouldWriteChat = Boolean(writeChatVars) || targetFloor < 0;
+    const shouldWriteChat = writeChatVars === undefined ? (targetFloor < 0) : (Boolean(writeChatVars) || targetFloor < 0);
     const snapshotId = createSnapshot ? saveSnapshot('变量补丁前', targetFloor, { writeChatVars: shouldWriteChat }) : null;
     const removedKeys = Array.isArray(removedRootKeys)
       ? removedRootKeys.filter((k) => typeof k === 'string' && !Object.prototype.hasOwnProperty.call(patch, k))
@@ -238,11 +238,23 @@ const MKW_VariableBridge = (function () {
       notifyMvuDataUpdated(targetFloor, null, { emitMessageUpdated: !skipMessageUpdated, skipGlobalBroadcast: effectiveSkipGlobal });
     }
 
+    const settledWritePromise = writePromises.length > 0
+      ? Promise.allSettled(writePromises).then((results) => {
+          const rejected = results.filter((r) => r.status === 'rejected');
+          if (rejected.length > 0) {
+            try {
+              console.warn('[MKW_VariableBridge] patchVariables write rejected:', rejected.map((r) => r.reason));
+            } catch {}
+          }
+          return results;
+        })
+      : null;
+
     return {
       ok: true,
       floor: targetFloor,
       snapshotId,
-      writePromise: writePromises.length > 0 ? Promise.allSettled(writePromises) : null,
+      writePromise: settledWritePromise,
       rollback: () => (snapshotId ? rollback(snapshotId) : false)
     };
   }
@@ -282,6 +294,24 @@ const MKW_VariableBridge = (function () {
       for (const k of ['initialized_lorebooks', 'display_data', 'delta_data', 'schema']) {
         if (inheritedOwner[k] !== undefined && inheritedOwner[k] !== null && cur.messageVars?.[k] === undefined) {
           inheritedPatch[k] = safeClone(inheritedOwner[k]);
+        }
+      }
+    }
+    for (const k of ['initialized_lorebooks', 'schema']) {
+      if (inheritedPatch[k] !== undefined || cur.messageVars?.[k] !== undefined) continue;
+      const helperVal = cur.helperVars?.[k];
+      const chatVal = cur.chatVars?.[k];
+      if (helperVal !== undefined && helperVal !== null) {
+        inheritedPatch[k] = safeClone(helperVal);
+      } else if (chatVal !== undefined && chatVal !== null) {
+        inheritedPatch[k] = safeClone(chatVal);
+      } else {
+        for (let i = targetFloor - 1; i >= 0; i--) {
+          const prevMv = readMessageVarsAtFloor(i);
+          if (prevMv?.[k] !== undefined && prevMv?.[k] !== null) {
+            inheritedPatch[k] = safeClone(prevMv[k]);
+            break;
+          }
         }
       }
     }
@@ -345,7 +375,7 @@ const MKW_VariableBridge = (function () {
       if (th && typeof th.getCharWorldbookNames === 'function') {
         const namesObj = th.getCharWorldbookNames('current');
         if (namesObj && typeof namesObj.then !== 'function') {
-          return [namesObj?.primary, ...(Array.isArray(namesObj?.additional) ? namesObj.additional : [])].filter(Boolean);
+          return [namesObj?.primary, ...(Array.isArray(namesObj?.additional) ? namesObj.additional : [])].filter((n) => n && !isUndercurrentMirrorWorldbook(n));
         }
       }
     } catch (err) { storageWarning('collectCharWorldbookNamesSync', err); }
@@ -474,9 +504,18 @@ const MKW_VariableBridge = (function () {
     const ext = charObj?.data?.extensions || {};
     const hsArr = Array.isArray(ext.tavern_helper?.scripts) ? ext.tavern_helper.scripts : (Array.isArray(ext.tavern_helper) ? ext.tavern_helper : []);
     const rxArr = Array.isArray(ext.regex_scripts) ? ext.regex_scripts : [];
-    const descStr = String(charObj?.data?.description ?? charObj?.description ?? '');
+    const dMeta = charObj?.data || {};
+    const descStr = String(dMeta.description ?? charObj?.description ?? '');
     const descSig = descStr.length > 20000 ? String(descStr.length) : _mkwFastStrHash(descStr);
-    const cacheKey = charObj ? `${charKey}::${chatIdKey}::${hsArr.length}::${rxArr.length}::${descStr.length}:${descSig}` : '';
+    const hsMetaSig = hsArr.map((s) => `${s?.disabled ? '0' : '1'}:${s?.id || ''}:${s?.name || ''}`).join('|');
+    const rxMetaSig = rxArr.map((r) => `${r?.disabled ? '0' : '1'}:${r?.id || ''}:${r?.scriptName || r?.name || ''}`).join('|');
+    const fieldLens = [
+      String(dMeta.personality ?? charObj?.personality ?? '').length,
+      String(dMeta.scenario ?? charObj?.scenario ?? '').length,
+      String(dMeta.first_mes ?? charObj?.first_mes ?? '').length,
+      String(dMeta.system_prompt ?? '').length,
+    ].join(',');
+    const cacheKey = charObj ? `${charKey}::${chatIdKey}::${hsArr.length}:${_mkwFastStrHash(hsMetaSig)}::${rxArr.length}:${_mkwFastStrHash(rxMetaSig)}::${descStr.length}:${descSig}::${fieldLens}` : '';
     const nowMs = Date.now();
     if (cacheKey && _cardVarProfileCache.key === cacheKey && _cardVarProfileCache.profile && (nowMs - _cardVarProfileCache.ts) < 300000) {
       return _cardVarProfileCache.profile;
@@ -543,11 +582,16 @@ const MKW_VariableBridge = (function () {
     });
   }
 
+  function invalidateProfileCache() {
+    _cardVarProfileCache = { key: '', ts: 0, profile: null };
+  }
+
   return {
     peekVariables,
     readVariables,
     readMessageVarsAtFloor,
     detectCardVariableProfile,
+    invalidateProfileCache,
     saveSnapshot,
     rollback,
     patchVariables,

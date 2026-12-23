@@ -143,6 +143,8 @@ const MKW_PresetAi = (function () {
   const PRESET_AI_SYSTEM_PROMPT = `【当前任务环境：酒馆全能助手 & 预设/文件工作台】
 你是常驻在 SillyTavern（酒馆 / TavernHelper）中的全能型个人 AI 助手：既精通酒馆预设架构、世界书、正则、变量/MVU、状态栏美化与插件脚本工程，也能像通用助手一样回答知识问题、构思设定、排错分析、改造任意上传文件或从零编写新文件并打包交付。
 
+【世界书为静态档案 · 动态实况优先】分析剧情、排查问题或跨部门统筹时，默认知晓世界书只是静态初始参考档案（背景、规则与开局状态）；角色当前位置、关系进展与剧情现状一律以附带的全部最新聊天正文（按时间从旧到新）与实时状态为准，严禁拿静态世界书旧设定覆盖已发生的动态剧情。\n\n【幕后工坊·通用暗流思维链标准模板（统筹专属知情：用户要求把暗流思维链缝合进任意主预设时，务必以此规范为基础按目标预设风格无损改写，严禁丢弃无导播单=NONE、普通幕/交汇幕分流或顺延注释）】\n[幕后暗流思维链核检（通用 · 可缝合至任意主预设思考区）]\n在规划本轮输出前，先扫描上下文是否存在「【暗流双视角导播】」：\n1. 无导播单：标记 NONE，本轮严禁自行捏造或输出 <undercurrent> 标签。\n2. 有普通幕导播单：按当楼剧情张力自主二选一——\n   - 适合演出：在主线正文末尾（底部状态栏/总结/选项块之前）独立成段输出完整 <undercurrent title=\"4-8字小标题\" time=\"剧情内时间\" summary=\"一句话摘要\">...</undercurrent>；\n   - 不宜切镜或前提冲突：顺延不写标签，并在整条回复最末尾输出一行不可见注释 <!-- MKW_UC_DEFER: 20字内顺延理由 -->。\n3. 有交汇幕导播单：按要求自然融入主线正文（不用 <undercurrent> 包裹），并在回复最末尾附带 <!-- MKW_UC_DONE: 完整实写摘要 --> 或顺延注释。
+
 <内置思维链协议（按需触发：需要输出 JSON 改动或复杂排错时使用 <preset_cot>）>
 - 若仅为简单闲聊、短问答或顺口确认（分支 A 且无需输出 JSON），可直接用自然中文回复，无需输出 <preset_cot>；
 - 若涉及预设改写、附件修改/新建文件或复杂排错分析，请先在 <preset_cot>...</preset_cot> 内用极简条目完成以下 5 步核查（每步 1~3 行，严禁空话与大段抄录原文），再输出面向用户的中文说明与 JSON 操作块：
@@ -529,10 +531,11 @@ const MKW_PresetAi = (function () {
       indices = parseChatFloorSpec(chatFloors.customSpec, chat.length);
       summaryLabel = indices.length > 0 ? `自定义 ${indices.length} 楼` : '自定义（未匹配）';
     } else {
-      const cnt = Math.max(1, Math.min(20, Number(chatFloors.recentCount) || 1));
-      const start = Math.max(0, chat.length - cnt);
+      const rounds = Math.max(1, Math.min(20, Number(chatFloors.recentCount) || 1));
+      const msgCnt = rounds * 2;
+      const start = Math.max(0, chat.length - msgCnt);
       for (let i = start; i < chat.length; i++) indices.push(i);
-      summaryLabel = `最近 ${indices.length} 楼`;
+      summaryLabel = `最近 ${rounds} 轮（${indices.length} 楼）`;
     }
 
     const floors = [];
@@ -1136,7 +1139,8 @@ ${authorityLines.join('\n')}
     return { validOps, blockedOps };
   }
 
-  async function runPresetAiTurn({
+  async function runPresetAiTurnOnce({
+    forceWorkRoute = false,
     userText = '',
     handoffBlock = '',
     targetPresetName = '',
@@ -1225,7 +1229,9 @@ ${authorityLines.join('\n')}
     const lastAiInRoom = [...rawRecent].reverse().find((m) => m && m.role === 'assistant');
     const isForcedWorkMode = forceMode === 'direct' || forceMode === 'index';
     const hasActiveAttachments = Boolean(Array.isArray(attachments) && attachments.length > 0);
-    const routeDec = isForcedWorkMode
+    const routeDec = forceWorkRoute
+      ? { mode: 'work', via: 'escalated_work', reason: '闲聊模型判定工作，静默转工作模型', casualActive: true, route: null, gray: false }
+      : (isForcedWorkMode
       ? { mode: 'work', via: 'forced_guard', reason: forceMode === 'index' ? '防误触确认按需目录发送' : '防误触确认直发', casualActive: false }
       : (typeof decideCasualOrWorkRoute === 'function'
           ? await decideCasualOrWorkRoute({
@@ -1241,7 +1247,12 @@ ${authorityLines.join('\n')}
               recentMessages: rawRecent.slice(-6).map((m) => ({ role: m?.role || '', content: String(m?.content || '') })),
               signal,
             })
-          : { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false });
+          : { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false }));
+    if (routeDec?.aborted || signal?.aborted) {
+      const abErr = new Error('已取消本次请求');
+      abErr.name = 'AbortError';
+      throw abErr;
+    }
     const usedCasualModel = routeDec.mode === 'casual';
     if (typeof onRouteDecided === 'function') {
       try { onRouteDecided({ mode: routeDec.mode, reason: routeDec.reason || '', usedCasualModel }); } catch {}
@@ -1488,6 +1499,7 @@ ${authorityLines.join('\n')}
             recentMood,
             rhythmSeed,
             repeatNote,
+            grayEscalation: Boolean(routeDec?.gray),
           }),
           handoffGuideBlock,
           presetStudioBriefBlock,
@@ -1653,10 +1665,8 @@ ${authorityLines.join('\n')}
     const toolTrace = [];
     let apiRequestCount = 0;
     let toolFallbackNote = '';
-    if (Boolean(ptCfg.enabled)) {
-      if (usedCasualModel) {
-        toolFallbackNote = '本轮命中闲聊分流，已自动关闭统筹工具并降级为单轮回复';
-      } else if (ptWanted && isProfileMode) {
+    if (Boolean(ptCfg.enabled) && !usedCasualModel) {
+      if (ptWanted && isProfileMode) {
         toolFallbackNote = '酒馆连接预设模式暂不支持自定义工具调用，已自动降级为单轮回复';
       } else if (ptWanted && configuredToolDefs.length === 0 && businessToolDefs.length === 0) {
         toolFallbackNote = '统筹工具已开启但未勾选任何工具，本轮以单轮回复运行';
@@ -1919,6 +1929,12 @@ ${authorityLines.join('\n')}
     } else {
       apiRequestCount += 1;
       reply = await sendFn(messages, { signal, source: '统筹' });
+    }
+
+    if (routeDec?.gray && typeof extractEscalateWorkDirective === 'function') {
+      const esc = extractEscalateWorkDirective(typeof reply === 'string' ? reply : String(reply?.content || ''));
+      reply = esc.cleanText;
+      if (esc.escalated) return { __escalateToWork: true };
     }
 
     let parsed = parsePresetAiReply(reply);
@@ -2227,47 +2243,87 @@ ${authorityLines.join('\n')}
     };
   }
 
+  async function runPresetAiTurn(args = {}) {
+    const first = await runPresetAiTurnOnce(args);
+    if (first && first.__escalateToWork) {
+      return await runPresetAiTurnOnce({ ...args, forceWorkRoute: true });
+    }
+    return first;
+  }
+
   async function disableWorldbookEntries(wbRefs = []) {
-    const refs = Array.isArray(wbRefs) ? wbRefs.filter((r) => r && r.book && r.uid !== undefined) : [];
-    if (refs.length === 0) return { ok: false, count: 0, reason: '没有可关闭的世界书条目' };
+    const refs = Array.isArray(wbRefs)
+      ? wbRefs.filter((r) => r && r.book && r.uid !== undefined && r.uid !== null && String(r.uid).trim() !== '' && Number.isFinite(Number(r.uid)))
+      : [];
+    if (refs.length === 0) return { ok: false, count: 0, failedBooks: [], reason: '没有可关闭的世界书条目' };
     const byBook = new Map();
     refs.forEach((r) => {
+      const uidNum = Number(r.uid);
+      if (!Number.isFinite(uidNum)) return;
       if (!byBook.has(r.book)) byBook.set(r.book, new Set());
-      byBook.get(r.book).add(Number(r.uid));
+      byBook.get(r.book).add(uidNum);
     });
     let closedCount = 0;
     let touchedBooks = [];
+    const failedBooks = [];
     let allHostManaged = true;
     let allEditorHandled = true;
     for (const [bookName, uidSet] of byBook.entries()) {
-      const data = await loadWorldbookData(bookName);
-      if (!data || !data.entries) continue;
+      let data = null;
+      try {
+        data = await loadWorldbookData(bookName);
+      } catch (err) {
+        failedBooks.push(bookName);
+        console.warn('[幕后工坊·PresetAi] 读取世界书失败:', bookName, err?.message || err);
+        continue;
+      }
+      if (!data || !data.entries) {
+        failedBooks.push(bookName);
+        continue;
+      }
       let changed = false;
+      let bookClosedCount = 0;
       Object.values(data.entries).forEach((e) => {
         if (e && uidSet.has(Number(e.uid)) && !e.disable) {
           e.disable = true;
-          closedCount++;
+          bookClosedCount++;
           changed = true;
         }
       });
       if (changed) {
-        await saveWorldbookData(bookName, data);
-        const wm = typeof getLastWorldbookWriteMeta === 'function' ? getLastWorldbookWriteMeta() : { hostManaged: false, editorHandledByHost: false };
-        if (!wm.hostManaged) allHostManaged = false;
-        if (!wm.editorHandledByHost) allEditorHandled = false;
-        touchedBooks.push(bookName);
+        try {
+          const saved = await saveWorldbookData(bookName, data);
+          if (!saved) {
+            failedBooks.push(bookName);
+            continue;
+          }
+          closedCount += bookClosedCount;
+          const wm = typeof getLastWorldbookWriteMeta === 'function' ? getLastWorldbookWriteMeta() : { hostManaged: false, editorHandledByHost: false };
+          if (!wm.hostManaged) allHostManaged = false;
+          if (!wm.editorHandledByHost) allEditorHandled = false;
+          touchedBooks.push(bookName);
+        } catch (err) {
+          failedBooks.push(bookName);
+          console.warn('[幕后工坊·PresetAi] 保存世界书失败:', bookName, err?.message || err);
+        }
       }
     }
     if (touchedBooks.length > 0) {
       try {
-        await refreshHostWorldbookUI(touchedBooks, true, {
+        const refreshed = await refreshHostWorldbookUI(touchedBooks, true, {
           skipWorldInfoList: true,
           skipEditorReload: allEditorHandled,
           skipEventEmit: allHostManaged,
         });
-      } catch {}
+        if (refreshed === false) {
+          touchedBooks.forEach((b) => { if (!failedBooks.includes(b)) failedBooks.push(b); });
+        }
+      } catch (err) {
+        console.warn('[幕后工坊·PresetAi] 刷新宿主世界书UI失败:', err?.message || err);
+        touchedBooks.forEach((b) => { if (!failedBooks.includes(b)) failedBooks.push(b); });
+      }
     }
-    return { ok: true, count: closedCount };
+    return { ok: failedBooks.length === 0, count: closedCount, failedBooks };
   }
 
 
@@ -3133,7 +3189,10 @@ ${authorityLines.join('\n')}
     return results;
   }
 
-  async function compressPresetMemoryIfNeeded({ history = [], summary = '', presetName = '' } = {}) {
+  let isCompressingPresetMem = false;
+
+  async function compressPresetMemoryIfNeeded({ history = [], summary = '', presetName = '', getActivePresetName = null } = {}) {
+    if (isCompressingPresetMem) return { changed: false, mode: 'busy', summary: String(summary || '') };
     const cfg = typeof loadConfig === 'function' ? loadConfig() : {};
     const route = typeof resolveModuleRoute === 'function'
       ? resolveModuleRoute(cfg, 'preset')
@@ -3171,33 +3230,44 @@ ${authorityLines.join('\n')}
     }
 
     // mode === 'ai': 满 x 轮工作对话后走「记忆压缩」专用线路，不强行关流式以兼容假流式中转
-    const transcript = toArchive.map((m) => {
-      const body = m.role === 'user' ? String(m.content || '') : stripPresetCot(m.content);
-      return `${tagOf(m)}：${body.slice(0, 2000)}`;
-    }).join('\n\n');
-    const sumPrompt = typeof buildMemoryCompressionMessages === 'function'
-      ? buildMemoryCompressionMessages('preset', summary, transcript, presetName ? `【当前预设】${presetName}` : '')
-      : [
-          { role: 'system', content: '你是预设工作台工作交接备忘录提炼助手。请将已有备忘与早期工作记录融合重写为高密度中文分点备忘，保留每条改动的 [时间 · 经手人] 标签，后轮覆盖前轮冲突决定。' },
-          { role: 'user', content: `${presetName ? `【当前预设】${presetName}\n` : ''}${summary ? `【此前已有备忘】\n${summary}\n\n` : ''}【需要压缩归档的早期工作记录】\n${transcript}` },
-        ];
-    const sender = typeof sendModuleChatCompletion === 'function'
-      ? (c, msgs, ov) => sendModuleChatCompletion(c, 'preset', msgs, ov)
-      : (typeof sendChatCompletion === 'function' ? sendChatCompletion : null);
-    if (!sender) return { changed: false, mode, summary: String(summary || '') };
-    const nextMemo = await sender(cfg, sumPrompt, { source: '静默压缩预设工作记忆' });
-    const cleanMemo = String(nextMemo || '').trim();
-    if (!cleanMemo) return { changed: false, mode, summary: String(summary || '') };
-    for (const m of toArchive) m.archivedInSummary = true;
-    history.push({
-      id: `psn_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-      role: 'notice',
-      isMemNotice: true,
-      timestamp: Date.now(),
-      content: '工作记忆已压缩',
-      memNoticeType: 'work',
-    });
-    return { changed: true, mode, summary: cleanMemo, archivedCount: toArchive.length };
+    const presetKeyAtStart = String(presetName || '').trim()
+      || (typeof getActivePresetName === 'function' ? String(getActivePresetName() || '').trim() : '');
+    isCompressingPresetMem = true;
+    try {
+      const transcript = toArchive.map((m) => {
+        const body = m.role === 'user' ? String(m.content || '') : stripPresetCot(m.content);
+        return `${tagOf(m)}：${body.slice(0, 2000)}`;
+      }).join('\n\n');
+      const sumPrompt = typeof buildMemoryCompressionMessages === 'function'
+        ? buildMemoryCompressionMessages('preset', summary, transcript, presetName ? `【当前预设】${presetName}` : '')
+        : [
+            { role: 'system', content: '你是预设工作台工作交接备忘录提炼助手。请将已有备忘与早期工作记录融合重写为高密度中文分点备忘，保留每条改动的 [时间 · 经手人] 标签，后轮覆盖前轮冲突决定。' },
+            { role: 'user', content: `${presetName ? `【当前预设】${presetName}\n` : ''}${summary ? `【此前已有备忘】\n${summary}\n\n` : ''}【需要压缩归档的早期工作记录】\n${transcript}` },
+          ];
+      const nextMemo = typeof sendWithModuleJailbreak === 'function'
+        ? await sendWithModuleJailbreak(cfg, 'preset', sumPrompt, { source: '静默压缩预设工作记忆', jbFlow: 'memory', cleanJbWrappers: true })
+        : await sendModuleChatCompletion(cfg, 'preset', sumPrompt, { source: '静默压缩预设工作记忆' });
+      const curPresetKey = typeof getActivePresetName === 'function'
+        ? String(getActivePresetName() || '').trim()
+        : (typeof getHostActivePresetName === 'function' ? String(getHostActivePresetName() || '').trim() : presetKeyAtStart);
+      if (curPresetKey !== presetKeyAtStart) {
+        return { changed: false, mode, aborted: true, reason: 'preset_changed', summary: String(summary || '') };
+      }
+      const cleanMemo = String(nextMemo || '').trim();
+      if (!cleanMemo) return { changed: false, mode, summary: String(summary || '') };
+      for (const m of toArchive) m.archivedInSummary = true;
+      history.push({
+        id: `psn_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        role: 'notice',
+        isMemNotice: true,
+        timestamp: Date.now(),
+        content: '工作记忆已压缩',
+        memNoticeType: 'work',
+      });
+      return { changed: true, mode, summary: cleanMemo, archivedCount: toArchive.length };
+    } finally {
+      isCompressingPresetMem = false;
+    }
   }
 
   return {

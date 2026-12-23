@@ -256,6 +256,12 @@ function isTaopiWorldbook(bookName, data) {
   return entries.some((e) => e && isTaopiSystemEntry(e));
 }
 
+const UC_MIRROR_WB_SUFFIX = '_暗流事实底表';
+function isUndercurrentMirrorWorldbook(bookName) {
+  const clean = sanitizeBookName(bookName);
+  return Boolean(clean && clean.endsWith(UC_MIRROR_WB_SUFFIX));
+}
+
 let _cachedTaopiSysTemplate = null;
 function _getTaopiSysTemplate() {
   if (!_cachedTaopiSysTemplate) _cachedTaopiSysTemplate = buildInitialTaopiWorldbookData().entries;

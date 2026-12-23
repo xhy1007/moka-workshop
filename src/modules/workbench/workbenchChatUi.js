@@ -301,6 +301,7 @@ function _buildWbChatMsgHtmlUncached(m, idx, { busy, aliveImgSet }) {
         <div class="tr-msg-ext-ops">
           ${tsBadgeHtml}
           <div class="tr-msg-ext-btns">
+            ${(!isErr && !m.isStreaming && typeof MKW_Undercurrent !== 'undefined' && typeof MKW_Undercurrent.hasApplicableUndercurrentProposal === 'function' && MKW_Undercurrent.hasApplicableUndercurrentProposal(m)) ? `<button type="button" class="tr-msg-mini-btn tr-msg-uc-apply-btn" data-msg-idx="${idx}" title="将策划写好的暗流方案一键应用到暗流">🌊 应用到暗流</button>` : ''}
             <button type="button" class="tr-msg-mini-btn tr-msg-retry-ai-btn" data-msg-idx="${idx}" ${busy ? 'disabled' : ''}>重试</button>
             <button type="button" class="tr-msg-mini-btn tr-msg-copy-btn" data-msg-idx="${idx}">复制</button>
             <button type="button" class="tr-msg-mini-btn tr-msg-del-btn" data-msg-idx="${idx}" ${busy ? 'disabled' : ''}>删除</button>
@@ -598,6 +599,18 @@ function bindWbChatMsgHandlers(rootEl, modal) {
         targetPresetName: String(item.parsedOps.targetPresetName || (typeof MKW_PresetManager !== 'undefined' && MKW_PresetManager.getActivePresetName ? MKW_PresetManager.getActivePresetName() : '') || '').trim(),
       };
       openReviewModal(modal);
+    });
+  });
+
+  // 策划对话框讨论剧情一键应用到暗流
+  rootEl.querySelectorAll('.tr-msg-uc-apply-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const msgIdx = Number(btn.getAttribute('data-msg-idx'));
+      const item = Number.isInteger(msgIdx) ? chatHistory[msgIdx] : null;
+      if (!item) return;
+      if (typeof MKW_Undercurrent !== 'undefined' && typeof MKW_Undercurrent.openApplyFromPlannerModal === 'function') {
+        MKW_Undercurrent.openApplyFromPlannerModal(modal, item);
+      }
     });
   });
 }

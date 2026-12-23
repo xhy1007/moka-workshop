@@ -858,6 +858,18 @@ function jbBridge(flow, channel) {
   const F = String.fromCharCode(96, 96, 96);
   const head = '【幕后工坊对接层 · 本轮最高优先级】';
   const pipeRule = '仅当本轮需要修改玩家勾选的世界书、当前角色卡本体字段或持久化资产（角色卡/预设/全局正则脚本、预设条目）时，在 <payload> 内附一个标准 ' + F + 'json 代码块（使用 operations、target="field" 的 cardOperations、regexOperations、scriptOperations、presetOperations、globalOperations 字段；全工坊禁止 delete，需要停用请用 toggle；不写当前存档实时变量/当前楼层正文）；纯讨论、闲聊或体检分析不要输出 JSON。无论是否附 JSON，末尾均需附「📌 本轮改动总结」';
+  if (flow === 'undercurrent') {
+    if (channel === 'tool') {
+      return head + '\n1. 先完整执行上方 <task> 与用户请求中的暗流导播/巡检任务。\n2. 然后立即调用 ' + JB_TOOL_NAME + ' 工具一次：buffer_content（或 payload）= <analysis>（简明内部策划自检，前台自动隐藏）</analysis> + <payload>（一个完整标准的 ' + F + 'json 代码块，严格遵循上方暗流 JSON 字段规范，严禁改用 cardOperations/worldbookOperations）</payload>；工具参数即显示流，参数之外不要写正文。\n3. 内容必须交付到最后一个字段，严禁中途省略或截断。如遇格式冲突，以暗流 JSON 规范与本对接层为准。';
+    }
+    return head + '请完整执行上方 <task> 与用户请求中的暗流导播/巡检任务，输出 <analysis>（简明自检）</analysis> + <payload>（完整标准的 ' + F + 'json 代码块，严格遵循上方暗流 JSON 字段规范）</payload>，不要中途省略或截断。';
+  }
+  if (flow === 'memory') {
+    if (channel === 'tool') {
+      return head + '\n1. 先完整执行上方 <task> 与用户请求中的记忆整理/压缩任务。\n2. 然后立即调用 ' + JB_TOOL_NAME + ' 工具一次：buffer_content（或 payload）= <analysis>（极简要点核对，前台自动隐藏）</analysis> + <payload>（严格按上方要求输出的压缩结果，若要求纯 JSON 则只输出标准 JSON，若要求纯文本摘要则只输出摘要正文）</payload>；工具参数即显示流，参数之外不要写正文。\n3. 内容必须交付完整，不得中途省略或截断。';
+    }
+    return head + '请完整执行上方 <task> 与用户请求中的记忆整理/压缩任务，在 <payload> 内按上方要求的格式完整交付结果，不要中途省略或截断。';
+  }
   if (flow === 'diag') {
     if (channel === 'tool') {
       return head + '请先在 <analysis> 内逐项核对本轮剧情涉及的时间/地点/血蓝/属性/好感/物品/状态与规则联动（前台自动隐藏，绝不跳过思考），然后立即调用 ' + JB_TOOL_NAME + ' 工具一次：buffer_content（或 payload）参数内放入「简明中文审校要点 + 末尾一个标准 ' + F + 'json 代码块（包含 summary、messageFix、variableFix，把本轮全部实际变动补全写入 patch）」，不要在工具参数外输出正文。如遇内容与格式冲突，以本对接层为准。';
@@ -1777,6 +1789,74 @@ async function sendModuleChatCompletion(cfg, moduleKey, messages, overrides = {}
   return await sendChatCompletion(effCfg, messages, { ...overrides, source: taggedSource });
 }
 
+async function sendWithModuleJailbreak(cfgObj, moduleKey, baseMessages, overrides = {}, customSender = null) {
+  const safeCfg = cfgObj && typeof cfgObj === 'object' ? cfgObj : {};
+  const msgs = Array.isArray(baseMessages) ? baseMessages : [];
+  const { cleanJbWrappers, jbFlow, ...passOverrides } = overrides || {};
+  const resolvedFlow = jbFlow || (moduleKey === 'memory' ? 'memory' : 'chat');
+  const presetSplit = typeof buildModulePresetSplit === 'function'
+    ? buildModulePresetSplit(safeCfg, moduleKey)
+    : null;
+  const effCfg = typeof buildEffectiveModuleCfg === 'function'
+    ? buildEffectiveModuleCfg(safeCfg, moduleKey)
+    : safeCfg;
+  const useToolSink = Boolean(
+    presetSplit
+    && presetSplit.useToolSink
+    && effCfg?.apiMode !== 'profile'
+    && typeof getDisplayStreamTool === 'function'
+  );
+  const prefix = Array.isArray(presetSplit?.prefix) ? [...presetSplit.prefix] : [];
+  const suffix = Array.isArray(presetSplit?.suffix) ? [...presetSplit.suffix] : [];
+  if (Boolean(presetSplit?.useToolSink) && typeof jbBridge === 'function') {
+    suffix.push({ role: 'user', content: jbBridge(resolvedFlow, useToolSink ? 'tool' : 'text') });
+  }
+  const hasWrapper = prefix.length > 0 || suffix.length > 0;
+  const wrappedMsgs = hasWrapper
+    ? msgs.map((m, idx) => {
+        if (idx === 0 && m && m.role === 'system' && typeof m.content === 'string' && !m.content.includes('<task>')) {
+          return { ...m, content: `<task>\n${m.content}\n</task>` };
+        }
+        return m;
+      })
+    : msgs;
+  const finalMessages = hasWrapper
+    ? [...prefix, ...wrappedMsgs, ...suffix]
+    : wrappedMsgs;
+  const reqOpts = { ...passOverrides };
+  if (useToolSink) {
+    reqOpts.tools = [getDisplayStreamTool()];
+    reqOpts.returnFull = true;
+  } else if (reqOpts.tools === undefined) {
+    reqOpts.tools = null;
+    reqOpts.tool_choice = undefined;
+  }
+  const resObj = typeof customSender === 'function'
+    ? await customSender(safeCfg, finalMessages, reqOpts)
+    : await sendModuleChatCompletion(safeCfg, moduleKey, finalMessages, reqOpts);
+
+  let textOut = '';
+  if (resObj && typeof resObj === 'object' && Array.isArray(resObj.toolCalls) && resObj.toolCalls.length > 0) {
+    const sinkName = typeof JB_TOOL_NAME !== 'undefined' ? JB_TOOL_NAME : 'display_stream';
+    const sinkCalls = resObj.toolCalls.filter((tc) => tc && tc.function && tc.function.name === sinkName);
+    if (sinkCalls.length > 0 && typeof jbExtractPayload === 'function') {
+      textOut = sinkCalls.map((tc) => jbExtractPayload(tc)).filter(Boolean).join('\n\n');
+    }
+  }
+  if (!textOut) {
+    textOut = typeof resObj === 'string'
+      ? resObj
+      : String(resObj?.content || resObj?.text || resObj?.choices?.[0]?.message?.content || '');
+  }
+  if (cleanJbWrappers && textOut && typeof cleanAssistantDisplayText === 'function') {
+    const cleaned = cleanAssistantDisplayText(textOut);
+    if (cleaned && typeof cleaned.text === 'string' && cleaned.text.trim()) {
+      textOut = cleaned.text.trim();
+    }
+  }
+  return textOut;
+}
+
 function cleanupDeletedRouteRefs(cfg, { deletedEpId = '', deletedPresetId = '' } = {}) {
   if (!cfg || typeof cfg !== 'object') return 0;
   let count = 0;
@@ -1816,7 +1896,7 @@ function normalizeCasualChatRouting(raw) {
   return {
     enabled: Boolean(src.enabled),
     api: typeof src.api === 'string' ? src.api.trim() : '',
-    routerMode: 'local',
+    routerMode: src.routerMode === 'hybrid' ? 'hybrid' : 'local',
     supportsVision: src.supportsVision !== false,
   };
 }
@@ -2144,14 +2224,21 @@ function buildCasualPendingWorkNote(lastAssistantMsg = null) {
   return lines.join('\n');
 }
 
-function buildCasualSystemPrompt({ dept = 'preset', staticPersonaBlock = '', summary = '', pendingWorkNote = '', rhythmSeed = '', recentMood = '', repeatNote = '' } = {}) {
+function buildCasualGrayEscalationGuard() {
+  return [
+    '本轮是灰区消息：先判断玩家最新这句话是否实际需要工作处理（修改/诊断/创作预设、世界书、角色卡、变量等）。',
+    `如果确实需要工作处理：只输出 ${MKW_ESCALATE_WORK_TOKEN}，不要输出任何正文、标点或 JSON；`,
+    '如果是日常闲聊：直接正常回复，绝不要输出该标记。',
+  ].join('\n');
+}
+function buildCasualSystemPrompt({ dept = 'preset', staticPersonaBlock = '', summary = '', pendingWorkNote = '', rhythmSeed = '', recentMood = '', repeatNote = '', grayEscalation = false } = {}) {
   const deptName = dept === 'chat' ? '策划' : (dept === 'diag' ? '质检' : '统筹');
   return [
     `当前是玩家在「${deptName}」对话框里和你日常闲聊（当前通道为轻装闲聊，不直接修改预设/世界书/角色卡/变量）。`,
     '遵守【全员活人感规则 v2】和你的风格卡：先接对方话里最具体的点，再给看法 / 细节 / 问题三选一。',
     '字数跟对方走，别为了凑段数硬写；不要每轮报备自己在干嘛或播报排班，不要每轮结尾固定反问或催睡。',
     '称呼与自报按角色设定；不输出 JSON、代码块或工程模板。',
-    '本轮只是日常闲聊，不需要判断或切换工作模式，也不要输出任何分流标记。',
+    grayEscalation ? buildCasualGrayEscalationGuard() : '本轮只是日常闲聊，不需要判断或切换工作模式，也不要输出任何分流标记。',
     '工坊六部门常识（只在话题相关时用）：统筹管预设/正则/脚本/独立文件，策划管世界书/角色卡/通用套皮资料库，质监管实时变量与正文纠偏，选角管同人图鉴匹配与批量套皮写入通用资料库，图库管生图/相册，运维管接口与记忆。',
     dept === 'diag' ? '质检闲聊时不要主动检查或汇报楼层正文、状态栏或变量数据。' : '',
     recentMood ? `【上一轮气氛：${recentMood}】保持情绪连贯：上一轮被夸别立刻摆冷脸；上一轮刚怼过别马上变软；上一轮对方认真倾诉别突然打哈哈。` : '',
@@ -2163,16 +2250,39 @@ function buildCasualSystemPrompt({ dept = 'preset', staticPersonaBlock = '', sum
   ].filter(Boolean).join('\n\n');
 }
 function parseCasualRouterVerdict(rawText) {
-  const cleaned = stripAiThinkingAndWrappers(rawText).trim();
+  let cleaned = '';
+  try {
+    cleaned = typeof stripAiThinkingAndWrappers === 'function'
+      ? stripAiThinkingAndWrappers(rawText)
+      : String(rawText ?? '');
+  } catch {
+    cleaned = String(rawText ?? '');
+  }
+  cleaned = String(cleaned || '').replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
   if (!cleaned) return '';
-  const enMatches = cleaned.match(/\b(CHAT|WORK)\b/gi);
-  if (enMatches && enMatches.length > 0) {
-    return enMatches[enMatches.length - 1].toUpperCase();
+  // 结构化返回：{"label":"casual"} / {"route":"work"}
+  if (/^\{[\s\S]*\}$/.test(cleaned)) {
+    try {
+      const obj = JSON.parse(cleaned);
+      const val = String(obj?.label ?? obj?.route ?? obj?.mode ?? obj?.verdict ?? obj?.result ?? '').trim().toLowerCase();
+      if (val === 'casual' || val === 'chat' || val === '闲聊' || val === '日常') return 'casual';
+      if (val === 'work' || val === '工作') return 'work';
+    } catch {}
   }
-  const zhMatches = cleaned.match(/(闲聊|工作)/g);
-  if (zhMatches && zhMatches.length > 0) {
-    return zhMatches[zhMatches.length - 1] === '闲聊' ? 'CHAT' : 'WORK';
+  const lower = cleaned.toLowerCase();
+  // 先剔除否定短语（not work / 不是工作 等），避免把解释句误判成 work
+  const withoutNeg = lower
+    .replace(/\b(?:not|no|isn'?t|never)[\s-]*(?:work|casual)\b/g, ' ')
+    .replace(/(?:不是|非|并非)\s*(?:工作|闲聊)/g, ' ');
+  const tokens = [];
+  const re = /\b(casual|chat|work)\b|(闲聊|工作)/g;
+  let m;
+  while ((m = re.exec(withoutNeg)) !== null) {
+    const tok = String(m[1] || m[2] || '').toLowerCase();
+    const normalized = (tok === 'casual' || tok === 'chat' || tok === '闲聊') ? 'casual' : 'work';
+    if (!tokens.includes(normalized)) tokens.push(normalized);
   }
+  if (tokens.length === 1) return tokens[0];
   return '';
 }
 
@@ -2181,18 +2291,18 @@ function parseCasualRouterVerdict(rawText) {
 const STOP_WORK_REGEX = /(?:算了|先)?(?:不改了|不弄了|不搞了|不修了|不写了|不折腾了|不干活了|先放着|先放一放|改天再(?:改|弄|搞|修)|明天再(?:改|弄|搞|修)|回头再(?:改|弄|说)|先聊会儿|纯聊天|唠会儿嗑|唠嗑|别聊工作|歇会儿再)/i;
 const CASUAL_CLOSING_REGEX = /(?:晚安|早安|午安|睡觉|睡了|早点睡|去睡了|困死了|休息|吃饭|干饭|吃啥|吃什么|点外卖|外卖|午饭|晚饭|早餐|宵夜|下班|摸鱼|摆烂|辛苦了|拜拜|再见|88|溜了|先忙去了|撤了)/i;
 const LIFE_CONTEXT_REGEX = /(?:今天|昨天|明天|最近|刚才)?(?:上班|加班|开会|甲方|老板骂|领导|导师|写论文|写周报|考试|挂科|考研|通勤|地铁|堵车|医院|体检|看病|感冒|发烧|调作息|调整作息|失眠|健身|减肥|逛街|旅游|周末去哪|点外卖|外卖|晚饭|午饭|早餐|宵夜|吃什么|吃啥|喝奶茶|奶茶|喝咖啡|咖啡|看电影|电影|追剧|刷视频|刷抖音|刷B站|打游戏|打王者|打LOL|打原神|打瓦|排位|发朋友圈|朋友圈|谈恋爱|相亲|买菜|做饭|饿|困|累)/i;
-const ST_STRONG_OBJECT_REGEX = /世界书|\bWI\b|lorebook|条目|词条|角色卡|人物卡|卡面|预设|主预设|破限|破甲|越狱|提示词|prompt|正则|regex|脚本|插件|扩展|\bEJS\b|前端|美化|状态栏|面板|变量|\bmvu\b|\bstat\b|通用库|资料库|数据库|套皮|图鉴|选角|相册|图库|文件篮|楼层|这楼|上楼|上一楼|最新一楼|第\s*\d+\s*楼|上下文|token|绿灯|蓝灯|触发词|关键词|思考链|思维链|\bcot\b|\booc\b|崩人设|吃设定|失忆|串戏|抢话|代写|复读|鬼打墙|AI味|翻译腔|人机感|爹味|车速|发车|尺度|小剧场|大纲|主线|支线|伏笔|修罗场|外貌|脸型|穿搭|着装|口癖|说话方式|血量|蓝量|体力|好感|黑化|堕落|背包|金币|属性|数值|报错|乱码|吐代码|空回|吞字|标签|截断|不生效|没生效|不触发|工作交接|数据库/i;
+const ST_STRONG_OBJECT_REGEX = /世界书|\bWI\b|lorebook|条目|词条|角色卡|人物卡|卡面|预设|主预设|破限|破甲|越狱|提示词|prompt|正则|regex|脚本|插件|扩展|\bEJS\b|前端|美化|状态栏|面板|变量|\bmvu\b|\bstat\b|通用库|资料库|数据库|套皮|图鉴|选角|相册|图库|文件篮|楼层|这楼|上楼|上一楼|最新一楼|第\s*\d+\s*楼|上下文|token|绿灯|蓝灯|触发词|关键词|思考链|思维链|\bcot\b|\booc\b|崩人设|吃设定|失忆|串戏|抢话|代写|复读|鬼打墙|AI味|翻译腔|人机感|爹味|车速|发车|尺度|小剧场|大纲|主线|支线|伏笔|修罗场|外貌|脸型|穿搭|着装|口癖|说话方式|血量|蓝量|体力|好感|黑化|堕落|背包|金币|属性|数值|报错|乱码|吐代码|空回|吞字|标签|截断|不生效|没生效|不触发|工作交接|数据库|暗流|暗线|活线|导播|群像|卷轴|长线卷轴|交汇幕?|盲盒|账本|巡检|顺延|落盘|回执|结案|重开|蒙太奇|倒叙|平行交叉|罗生门|武装|undercurrent|MKW_UC_DONE|MKW_UC_DEFER|预设冲突/i;
 const ST_WEAK_OBJECT_REGEX = /设定|人设|设定|性格|头像|立绘|开场白|剧情|灵感|文风|文笔|构思|正文|词条|剧本|台词|桥段|结局|分支/i;
 const MODERN_ACTION_VERB_REGEX = /改|换|调|修|补|加|添|删|去|砍|扣|撤|清|重写|搓|整|搞|弄|缝|塞|丢|挪|拆|合并|压|收|放|拉|润|精修|扩|缩|捋|顺|救|治|查|核|审|诊|测|对比|匹配|导出|回滚|回档|读档|还原|恢复|同步|落盘|落地|生成|记录|登记|维护|处理|交接|写好|改好|做好/i;
-const STRONG_DIRECTIVE_REGEX = /(?:帮我|给我|替我|帮忙|把|将这|将那个).{0,18}(?:改|换|调|修|补|加|添|删|去|砍|扣|撤|清|重写|搓|整|搞|弄|缝|塞|拆|合并|压|收|放|拉|润|精修|扩|缩|捋|顺|救|治|查|核|审|诊|测|对比|匹配|导出|回滚|回档|还原|恢复|同步|落盘|落地|生成|记录|处理)|(?:改一下|改一改|改掉|改成|改为|再改|重改|大改|微调|精修|重写|新建|删除|补上|加上|换掉|换一个)/i;
+const STRONG_DIRECTIVE_REGEX = /(?:帮我|给我|替我|帮忙|把|将这|将那个).{0,18}(?:改|换|调|修|补|加|添|删|去|砍|扣|撤|清|重写|搓|整|搞|弄|缝|塞|拆|合并|压|收|放|拉|润|精修|扩|缩|捋|顺|救|治|查|核|审|诊|测|对比|匹配|导出|回滚|回档|还原|恢复|同步|落盘|落地|生成|记录|处理)|(?:改一下|改一改|改掉|改成|改为|再改|重改|大改|微调|精修|重写|续写|编写|编排|设计|规划|新建|删除|补上|加上|换掉|换一个|巡检|结案|重开|武装|丢弃|退回)|(?:帮我|给我|替我).{0,22}(?:写|续写|编排|设计|规划|拍|来|整|搓).{0,10}(?:\d+\s*[幕条段章集卷]|新的|一批|一卷|一套|一份|剧情|暗流|大纲|伏笔|设定)/i;
 const ST_STRONG_ISSUE_REGEX = /不生效|没生效|不触发|报错|鬼打墙|复读|抢话|崩人设|吃设定|乱码|吐代码|空回|漏更|漏改|错乱|异常|冲突|算错|写错|格式错|标签坏/i;
 
 const SHARED_OFFICE_WORK_REGEX = /方案[一二三四五六七八九十\dA-Za-z]|第[一二三四五1-5](?:个|套)?方案|(?:先用|就用|采用|采纳|选|按)(?:方案|第[一二三四五1-5]|A|B|C)|怎么改|帮我改|找你改|帮我查|帮我看|帮我审|帮我写|帮我搓|帮我整一个|改一下|改一改|改掉|改成|改为|改得|改吧|重改|大改|微调|精修|重构|扩写|缩写|润色|加一条|删一条|补一条|砍掉这条|缝一下|缝进|塞进|替换成|合并条目|拆分条目|落地|落盘|动手改|开始改|直接改|按这个改|按这个来|拍板|写一个|生成一个|搓一个|对比一下|核对一下|排查一下|触发条件|权重|阈值|公式|patch|回档|回滚/i;
 
 const DEPT_HARD_WORK_REGEX = {
-  preset: /预设|主预设|破限|破甲|越狱|提示词|prompt|正则|regex|脚本|插件|扩展|\bEJS\b|前端|美化|思考链|思维链|\bcot\b|抢话|防抢话|复读|鬼打墙|AI味|翻译腔|人机感|token|截断|文件篮|排序|禁用|启用|模板|多格|漫画|词库|补丁|json|核对|对比|排查|报错|冲突|不生效|没生效|写一个|生成一个|搓一个|世界书|条目|角色卡|套皮|同人|匹配|资料库|通用库|图鉴|选角|人设|开场白|变量|状态栏|正文|楼层|第\s*\d+\s*楼|文风|帮助写|帮我写/i,
-  card_mod: /世界书|\bWI\b|lorebook|条目|词条|角色卡|人物卡|卡面|套皮|同人|匹配|重匹|资料库|通用库|图鉴|选角|脸型|换脸|外貌|穿搭|口癖|重新匹配|补做|返工|新建|修改|删除|重写|补丁|json|开场白|人设|导出|大纲|主线|支线|桥段|伏笔|设定|构思|后续走向|人物关系|修罗场|\booc\b|崩人设|吃设定|文风|文笔|车速|发车|尺度|分支|结局|帮我想.*(?:剧情|设定|大纲|桥段|人设|开场白)|(?:剧情|灵感|设定|大纲|桥段).{0,12}(?:没灵感|帮我想|出主意|怎么写)|\bmvu\b|数据库|工作交接|记录|该改就改/i,
-  diag: /诊断|诊本楼|诊一下|查楼|查错|排查|修复|改数|改一下|调高|调低|拉满|清零|归零|清空|同步|报错|异常|标签|状态栏|面板|变量|楼层|这楼|上楼|上一楼|最新一楼|第\s*\d+\s*楼|补丁|patch|json|血量|扣血|回血|\bhp\b|\bmp\b|耐力|蓝量|体力|装备|背包|金币|好感|黑化|堕落|属性|数值|恢复|重置|补全|漏更|漏改|写错|算错|格式错|标签坏|吐代码|乱码|空回|崩了|正文|美化|世界书|角色卡|预设|正则|脚本|套皮|\bGM\b|\bstat\b|\bmvu\b|重跑|核对|写入|覆盖|撤回|回滚|回档|重试|测单次|测失败|(?:加|减)\s*\d+/i,
+  preset: /预设|主预设|破限|破甲|越狱|提示词|prompt|正则|regex|脚本|插件|扩展|\bEJS\b|前端|美化|思考链|思维链|\bcot\b|抢话|防抢话|复读|鬼打墙|AI味|翻译腔|人机感|token|截断|文件篮|排序|禁用|启用|模板|多格|漫画|词库|补丁|json|核对|对比|排查|报错|冲突|不生效|没生效|写一个|生成一个|搓一个|世界书|条目|角色卡|套皮|同人|匹配|资料库|通用库|图鉴|选角|人设|开场白|变量|状态栏|正文|楼层|第\s*\d+\s*楼|文风|帮助写|帮我写|暗流|导播|预设冲突|防重接管|折叠正则|undercurrent|MKW_UC_DONE|MKW_UC_DEFER/i,
+  card_mod: /世界书|\bWI\b|lorebook|条目|词条|角色卡|人物卡|卡面|套皮|同人|匹配|重匹|资料库|通用库|图鉴|选角|脸型|换脸|外貌|穿搭|口癖|重新匹配|补做|返工|新建|修改|删除|重写|补丁|json|开场白|人设|导出|大纲|主线|支线|桥段|伏笔|设定|构思|后续走向|人物关系|修罗场|\booc\b|崩人设|吃设定|文风|文笔|车速|发车|尺度|分支|结局|帮我想.*(?:剧情|设定|大纲|桥段|人设|开场白)|(?:剧情|灵感|设定|大纲|桥段).{0,12}(?:没灵感|帮我想|出主意|怎么写)|\bmvu\b|数据库|工作交接|记录|该改就改|暗流|暗线|活线|导播|群像|卷轴|长线卷轴|交汇幕?|盲盒|账本|巡检|顺延|落盘|回执|结案|重开|蒙太奇|倒叙|平行交叉|罗生门|续写|\d+\s*幕/i,
+  diag: /诊断|诊本楼|诊一下|查楼|查错|排查|修复|改数|改一下|调高|调低|拉满|清零|归零|清空|同步|报错|异常|标签|状态栏|面板|变量|楼层|这楼|上楼|上一楼|最新一楼|第\s*\d+\s*楼|补丁|patch|json|血量|扣血|回血|\bhp\b|\bmp\b|耐力|蓝量|体力|装备|背包|金币|好感|黑化|堕落|属性|数值|恢复|重置|补全|漏更|漏改|写错|算错|格式错|标签坏|吐代码|乱码|空回|崩了|正文|美化|世界书|角色卡|预设|正则|脚本|套皮|\bGM\b|\bstat\b|\bmvu\b|重跑|核对|写入|覆盖|撤回|回滚|回档|重试|测单次|测失败|(?:加|减)\s*\d+|暗流|回执|顺延|巡检|未闭合|差异\s*diff|undercurrent|MKW_UC_DONE|MKW_UC_DEFER/i,
 };
 
 // 2.4.1：三部门统一共享部门词表。所有 moduleKey 共用同一份合并词表，
@@ -2507,8 +2617,22 @@ async function decideCasualOrWorkRoute({
   hardWorkRegex = null,
   signal = null,
 } = {}) {
+  if (signal?.aborted) {
+    return {
+      mode: 'aborted',
+      aborted: true,
+      via: 'aborted',
+      reason: '用户已取消分流判定',
+      casualActive: false,
+      route: null,
+      borrowWorkModelForVision: false,
+      stripHistoryImagesForNonVision: false,
+    };
+  }
   const cr = resolveCasualChatRoute(cfg);
-  if (!cr.active) {
+  // 总开关只看 enabled：开了但未配专用端点/端点失效时仍应走本地分流，由 sendCasualChatCompletion 兜底走各模块默认模型；
+  // 只有总开关关闭才视为“分流未开启”。
+  if (!cr.enabled) {
     return { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
   if (isAuto) {
@@ -2618,6 +2742,24 @@ async function decideCasualOrWorkRoute({
   }
   const borrowWorkModelForVision = Boolean(hasNewImages && !cr.supportsVision);
   const stripHistoryImagesForNonVision = Boolean(!hasNewImages && hasHistoryImages && !cr.supportsVision);
+
+  // 灰区单次调用：不再单独发二分类请求，直接按闲聊通道组装并发送；
+  // 若闲聊模型判定为工作，会在正文返回 [MKW_ESCALATE_WORK] 标记，调用方丢弃本次结果并静默改走工作模型。
+  if (cr.routerMode === 'hybrid') {
+    return {
+      mode: 'casual',
+      via: 'hybrid_gray',
+      gray: true,
+      reason: hasNewImages
+        ? (borrowWorkModelForVision ? '灰区带图闲聊(借工作模型看图)' : '灰区带图闲聊')
+        : (stripHistoryImagesForNonVision ? '灰区闲聊(历史图已省略)' : '灰区交由闲聊模型单次判定'),
+      casualActive: true,
+      route: cr,
+      borrowWorkModelForVision,
+      stripHistoryImagesForNonVision,
+    };
+  }
+
   return {
     mode: 'casual',
     via: 'local_rule',
@@ -2810,20 +2952,21 @@ async function compressPersonaMemoryIfNeeded(personaId, personaDisplayName = '',
     const compMsgs = buildPersonaMemoryCompressionMessages(pName, longMem.coreProfile, batch, periodWorkHighlights);
 
     const casualRoute = resolveCasualChatRoute(cfg);
-    let rawReply = '';
-    if (casualRoute.active) {
-      rawReply = await sendCasualChatCompletion(cfg, compMsgs, {
+    const rawReply = await sendWithModuleJailbreak(
+      cfg,
+      'memory',
+      compMsgs,
+      {
         temperature: 0.3,
         maxTokens: 4096,
         source: `[个人记忆压缩 · ${pName}]`,
-      });
-    } else {
-      rawReply = await sendChatCompletion(cfg, compMsgs, {
-        temperature: 0.3,
-        maxTokens: 4096,
-        source: `[个人记忆压缩 · ${pName}]`,
-      });
-    }
+        jbFlow: 'memory',
+        cleanJbWrappers: true,
+      },
+      casualRoute.active
+        ? (cObj, mList, oObj) => sendCasualChatCompletion(cObj, mList, oObj)
+        : null
+    );
 
     const replyStr = typeof rawReply === 'string' ? rawReply : String(rawReply?.content || '');
     const parsed = parsePersonaCompressionJson(replyStr);

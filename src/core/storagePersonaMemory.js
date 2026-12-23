@@ -742,11 +742,49 @@ async function importAllPersonaMemoryBundle(bundle, targetPid = 'all') {
   return { ok: count > 0, count };
 }
 // 备份只包含工坊配置、内置配置中的自定义预设、个人记忆和羁绊。
+const BACKUP_SECRET_QUERY_PARAM_RE = /^(?:key|api[_-]?key|access[_-]?token|token|secret(?:[_-]?key)?|auth)$/i;
+const BACKUP_URL_SECRET_QUERY_RE = /([?&](?:key|api[_-]?key|access[_-]?token|token|secret(?:[_-]?key)?|auth)=)[^&]*/gi;
+
+function hasBackupUrlSecret(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    for (const [k, v] of u.searchParams.entries()) {
+      if (BACKUP_SECRET_QUERY_PARAM_RE.test(k) && String(v || '').length > 0) return true;
+    }
+    return false;
+  } catch {
+    return /(?:[?&])(?:key|api[_-]?key|access[_-]?token|token|secret(?:[_-]?key)?|auth)=[^&#]+/i.test(raw);
+  }
+}
+
+function backupEndpointUrlKey(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    const rest = [];
+    u.searchParams.forEach((v, k) => {
+      if (!BACKUP_SECRET_QUERY_PARAM_RE.test(k)) rest.push([k, v]);
+    });
+    rest.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+    const qs = new URLSearchParams(rest).toString();
+    return u.origin + u.pathname + (qs ? '?' + qs : '') + (u.hash || '');
+  } catch {
+    return raw
+      .replace(/([?&])(?:key|api[_-]?key|access[_-]?token|token|secret(?:[_-]?key)?|auth)=[^&#]*/gi, '$1')
+      .replace(/[?&](?=#|$)/g, '')
+      .replace(/&&+/g, '&')
+      .replace(/[?&]$/g, '');
+  }
+}
+
 function backupConfigWithoutSecrets(input) {
   return JSON.parse(JSON.stringify(input, (key, value) => {
     if (['__proto__', 'constructor', 'prototype'].includes(key)) return undefined;
     if (/^(?:x[-_])?api[-_]?key$|^(?:authorization|cookie|access[-_]?token|secret[-_]?key)$/i.test(key)) return '';
-    if (key === 'baseUrl' && typeof value === 'string') return value.replace(/([?&](?:key|api[_-]?key|token)=)[^&]*/gi, '$1');
+    if (key === 'baseUrl' && typeof value === 'string') return value.replace(BACKUP_URL_SECRET_QUERY_RE, '$1');
     return value;
   }));
 }
@@ -779,11 +817,16 @@ async function importWorkshopBackup(bundle) {
   const restored = deepMergeConfig(clean);
   if (Array.isArray(clean.llmPresets)) restored.llmPresets = clean.llmPresets;
   // 保留本机凭据，不能把旧密钥送往备份中的新地址。
+  // 比较时对两侧 URL 做同一套脱敏/归一化，避免 baseUrl 的 query 密钥在导出时被清空后匹配失配、生成 _local 重复端点。
   for (const old of local.endpoints || []) {
-    if (!old.apiKey) continue;
-    const match = restored.endpoints.find((ep) => ep.id === old.id && ep.baseUrl === old.baseUrl);
-    if (match) match.apiKey = old.apiKey;
-    else {
+    const oldHasUrlSecret = hasBackupUrlSecret(old.baseUrl);
+    if (!old.apiKey && !oldHasUrlSecret) continue;
+    const oldUrlKey = backupEndpointUrlKey(old.baseUrl);
+    const match = restored.endpoints.find((ep) => ep.id === old.id && backupEndpointUrlKey(ep.baseUrl) === oldUrlKey);
+    if (match) {
+      if (old.apiKey) match.apiKey = old.apiKey;
+      if (old.baseUrl && backupEndpointUrlKey(match.baseUrl) === oldUrlKey) match.baseUrl = old.baseUrl;
+    } else {
       let id = old.id;
       while (restored.endpoints.some((ep) => ep.id === id)) id += '_local';
       restored.endpoints.push({ ...old, id });
