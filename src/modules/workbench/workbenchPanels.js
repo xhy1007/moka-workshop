@@ -186,7 +186,7 @@ function renderSettingsTab(modal, opts = null) {
     modal.querySelector('#tr_ep_key').value = ep.apiKey || '';
     modal.querySelector('#tr_ep_model').value = ep.model || '';
     modal.querySelector('#tr_ep_temp').value = ep.temperature ?? 1;
-    modal.querySelector('#tr_ep_maxtok').value = ep.maxTokens ?? 65536;
+    modal.querySelector('#tr_ep_maxtok').value = ep.maxTokens ?? 60000;
     const stEl = modal.querySelector('#tr_ep_stream');
     const stTempEl = modal.querySelector('#tr_ep_send_temp');
     if (stEl) stEl.checked = ep.stream !== false;

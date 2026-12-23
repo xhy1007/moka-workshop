@@ -108,11 +108,13 @@ const MKW_PresetTools = (() => {
       parameters: {
         type: 'object',
         properties: {
-          keyword: { type: 'string', description: '检索关键词（匹配标题、触发词或正文）' },
+          keyword: { type: 'string', description: '检索关键词（匹配标题、触发词或正文）；传 bookName+uid 读取完整正文时可留空' },
           bookName: { type: 'string', description: '可选：指定单本世界书名称，留空则跨已勾选/绑定世界书检索' },
+          uid: { type: 'integer', description: '可选：与 bookName 搭配读取指定 uid 条目完整正文（不受片段上限限制）' },
+          includeFull: { type: 'boolean', description: '是否返回命中条目的完整正文（默认 false 返回片段）' },
           limit: { type: 'integer', description: '最多返回条数，默认 15，上限 30' },
         },
-        required: ['keyword'],
+        required: [],
       },
     },
     {
@@ -221,7 +223,7 @@ const MKW_PresetTools = (() => {
           id: { type: 'string', description: '资产 id（优先）' },
           name: { type: 'string', description: '资产名称（没有 id 时用）' },
           offset: { type: 'integer', description: '从第几个字符开始读取，默认 0' },
-          limit: { type: 'integer', description: '读取字符数，默认 8000，上限 30000' },
+          limit: { type: 'integer', description: '读取字符数，默认 30000，上限 100000' },
         },
         required: ['scope', 'kind'],
       },
@@ -714,7 +716,7 @@ const MKW_PresetTools = (() => {
             totalMatched: rawHits.length,
             returned: entries.length,
             entries,
-          }, null, 2).slice(0, 42000),
+          }, null, 2),
         };
       }
 
@@ -736,7 +738,7 @@ const MKW_PresetTools = (() => {
                 disabled: Boolean(r.disabled),
                 placement: r.placement || [],
                 findRegex: inc ? String(r.findRegex || '') : '(omitted)',
-                replaceString: inc ? String(r.replaceString || '').slice(0, 2200) : '(omitted)',
+                replaceString: inc ? String(r.replaceString || '') : '(omitted)',
               }));
             out.cardScripts = (info.helperScripts || [])
               .filter((s) => !isSelfWorkshopAsset(s.name, s.id) && matchKw(s.name, s.content))
@@ -744,7 +746,7 @@ const MKW_PresetTools = (() => {
                 index: i,
                 name: s.name || '',
                 enabled: s.enabled !== false,
-                content: inc ? String(s.content || '').slice(0, 3500) : '(omitted)',
+                content: inc ? String(s.content || '') : '(omitted)',
               }));
           }
         }
@@ -759,8 +761,8 @@ const MKW_PresetTools = (() => {
               id: r.id,
               name: r.name,
               enabled: r.enabled,
-              findRegex: inc ? String(r.raw?.findRegex || '').slice(0, 600) : '(omitted)',
-              replaceString: inc ? String(r.raw?.replaceString || '').slice(0, 1500) : '(omitted)',
+              findRegex: inc ? String(r.raw?.findRegex || '') : '(omitted)',
+              replaceString: inc ? String(r.raw?.replaceString || '') : '(omitted)',
             }));
           out.globalScripts = gSc
             .filter((s) => !isSelfWorkshopAsset(s.name, s.id) && matchKw(s.name, s.raw?.content || ''))
@@ -770,7 +772,7 @@ const MKW_PresetTools = (() => {
               name: s.name,
               enabled: s.enabled,
               size: s.kbStr || '',
-              content: inc ? String(s.raw?.content || '').slice(0, 2500) : '(omitted)',
+              content: inc ? String(s.raw?.content || '') : '(omitted)',
             }));
         }
         if (scope === 'all' || scope === 'preset') {
@@ -799,8 +801,8 @@ const MKW_PresetTools = (() => {
                 index: i,
                 name: String(r?.scriptName || r?.name || `预设正则#${i + 1}`),
                 disabled: Boolean(r?.disabled),
-                findRegex: inc ? String(r?.findRegex || '').slice(0, 600) : '(omitted)',
-                replaceString: inc ? String(r?.replaceString || '').slice(0, 1500) : '(omitted)',
+                findRegex: inc ? String(r?.findRegex || '') : '(omitted)',
+                replaceString: inc ? String(r?.replaceString || '') : '(omitted)',
               }));
           } catch {}
         }
@@ -871,7 +873,7 @@ const MKW_PresetTools = (() => {
                   matchedEsKeys.add(k);
                 }
               });
-              const cfgTxt = mergedCfg ? JSON.stringify(mergedCfg).slice(0, 800) : '';
+              const cfgTxt = mergedCfg ? JSON.stringify(mergedCfg) : '';
               if (!matchKw(rec.dir, rec.scriptSrcs.join(' ') + ' ' + cfgTxt)) continue;
               const entry = {
                 name: rec.dir,
@@ -884,7 +886,7 @@ const MKW_PresetTools = (() => {
                 hydratedCount += 1;
                 const mTxt = await fetchTextSafe(`${rec.baseUrl}/manifest.json`, 3500);
                 if (mTxt) {
-                  entry.manifest = sanitizeSensitiveString(mTxt, 1200);
+                  entry.manifest = sanitizeSensitiveString(mTxt, 0);
                   try {
                     const mObj = JSON.parse(mTxt);
                     if (mObj?.display_name) entry.displayName = String(mObj.display_name);
@@ -896,7 +898,7 @@ const MKW_PresetTools = (() => {
                 }
                 const entryJsUrl = rec.scriptSrcs[0] || `${rec.baseUrl}/index.js`;
                 const jsTxt = await fetchTextSafe(entryJsUrl, 3500);
-                if (jsTxt) entry.codeSnippet = sanitizeSensitiveString(jsTxt, 4000);
+                if (jsTxt) entry.codeSnippet = sanitizeSensitiveString(jsTxt, 0);
               }
               out.gitPlugins.push(entry);
             }
@@ -910,7 +912,7 @@ const MKW_PresetTools = (() => {
                 name: k,
                 source: 'extensionSettings',
                 enabled: !isDis,
-                config: inc ? rawStr.slice(0, 800) : '(omitted)',
+                config: inc ? rawStr : '(omitted)',
               });
             });
             out.gitPlugins = out.gitPlugins.slice(0, 40);
@@ -927,7 +929,7 @@ const MKW_PresetTools = (() => {
         return {
           ok: true,
           summary: `勘察到 ${total} 项正则/脚本（含显示上限提示）`,
-          resultText: JSON.stringify(out, null, 2).slice(0, 18000),
+          resultText: JSON.stringify(out, null, 2),
         };
       }
 
@@ -975,7 +977,7 @@ const MKW_PresetTools = (() => {
           return {
             ok: true,
             summary: `列出文件篮 ${listing.length} 个文件`,
-            resultText: JSON.stringify({ count: listing.length, files: listing }, null, 2).slice(0, 24000),
+            resultText: JSON.stringify({ count: listing.length, files: listing }, null, 2),
           };
         }
         const hit = pool.find((a) => a && (a.name === fname || String(a.name || '').includes(fname)));
@@ -1052,7 +1054,7 @@ const MKW_PresetTools = (() => {
                   rootType: 'array',
                   totalItems: parsedJson.length,
                   sample,
-                }, null, 2).slice(0, 24000),
+                }, null, 2),
               };
             }
             if (parsedJson && typeof parsedJson === 'object') {
@@ -1066,7 +1068,7 @@ const MKW_PresetTools = (() => {
                   rootType: 'object',
                   keyCount: keys.length,
                   keys,
-                }, null, 2).slice(0, 24000),
+                }, null, 2),
               };
             }
             return {
@@ -1095,25 +1097,26 @@ const MKW_PresetTools = (() => {
                   jsonPath,
                   failedSegment: seg,
                   availableKeys: avail,
-                }, null, 2).slice(0, 4000),
+                }, null, 2),
               };
             }
           }
-          const MAX_JSON_SLICE = 24000;
+          const MAX_JSON_SLICE = 1000000;
           const serialized = JSON.stringify(cur, null, 2) || 'null';
           const truncated = serialized.length > MAX_JSON_SLICE - 600;
           const sliceStr = truncated ? serialized.slice(0, MAX_JSON_SLICE - 600) : serialized;
           return {
             ok: true,
-            summary: `读取《${hit.name}》JSON 路径 ${jsonPath}${truncated ? '（已截断）' : ''}`,
+            summary: `读取《${hit.name}》JSON 路径 ${jsonPath}${truncated ? '（内容较大，已返回前段，请用更深 jsonPath 分片读取）' : ''}`,
             resultText: JSON.stringify({
               filename: hit.name,
               jsonPath,
               ...describeNode(cur, serialized.length),
               truncated,
               totalChars: serialized.length,
+              hint: truncated ? '结果超过单次工具返回上限，请用更深的 jsonPath 继续分片读取' : '',
               data: sliceStr,
-            }, null, 2).slice(0, MAX_JSON_SLICE),
+            }, null, 2),
           };
         }
         const allLines = rawContent.split('\n');
@@ -1145,29 +1148,22 @@ const MKW_PresetTools = (() => {
           return {
             ok: true,
             summary: `在《${hit.name}》检索到 ${matched.length} 行`,
-            resultText: JSON.stringify({ filename: hit.name, totalLines: allLines.length, keyword: kw, matches: matched }, null, 2).slice(0, 16000),
+            resultText: JSON.stringify({ filename: hit.name, totalLines: allLines.length, keyword: kw, matches: matched }, null, 2),
           };
         }
         const start = Math.max(1, Number(args.startLine) || 1);
         const count = Math.min(300, Math.max(10, Number(args.lineCount) || 120));
-        const maxSliceChars = 16000;
         const picked = [];
-        let accLen = 0;
         const endIdx = Math.min(allLines.length, start - 1 + count);
         for (let i = start - 1; i < endIdx; i++) {
-          const prefix = `L${i + 1}: `;
-          const remain = maxSliceChars - accLen - prefix.length;
-          if (remain <= 0) break;
-          const linePart = allLines[i].length > remain ? allLines[i].slice(0, remain) : allLines[i];
-          picked.push(prefix + linePart);
-          accLen += prefix.length + linePart.length + 1;
-          if (accLen >= maxSliceChars) break;
+          picked.push(`L${i + 1}: ${allLines[i]}`);
         }
         const slice = picked.join('\n');
+        const nextStartLine = endIdx < allLines.length ? endIdx + 1 : null;
         return {
           ok: true,
           summary: `读取《${hit.name}》第 ${start}~${Math.min(allLines.length, start + count - 1)} 行`,
-          resultText: JSON.stringify({ filename: hit.name, totalLines: allLines.length, startLine: start, content: slice.slice(0, maxSliceChars) }, null, 2),
+          resultText: JSON.stringify({ filename: hit.name, totalLines: allLines.length, startLine: start, endLine: Math.min(allLines.length, start + count - 1), nextStartLine, content: slice }, null, 2),
         };
       }
 
@@ -1191,13 +1187,13 @@ const MKW_PresetTools = (() => {
             floor: i,
             isUser: Boolean(m.is_user),
             name: m.name || '',
-            text: sanitizeSensitiveString(String(m.mes || ''), 1800),
+            text: sanitizeSensitiveString(String(m.mes || ''), 0),
           });
         }
         return {
           ok: true,
           summary: `采样 ${msgs.length} 层楼（共 ${chat.length} 楼）`,
-          resultText: JSON.stringify({ totalFloors: chat.length, returned: msgs }, null, 2).slice(0, 18000),
+          resultText: JSON.stringify({ totalFloors: chat.length, returned: msgs }, null, 2),
         };
       }
 
@@ -1225,11 +1221,8 @@ const MKW_PresetTools = (() => {
             sourceDesc = '最新 AI 楼层';
           }
         }
-        let sampleTruncated = false;
-        if (text.length > 8192) {
-          text = text.slice(0, 8192);
-          sampleTruncated = true;
-        }
+        const sourceChars = text.length;
+        const sampleTruncated = false;
         const matches = [];
         const safeRe = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
         let m;
@@ -1247,11 +1240,14 @@ const MKW_PresetTools = (() => {
           summary: `${sourceDesc}命中 ${matches.length} 处`,
           resultText: JSON.stringify({
             source: sourceDesc,
+            sampleChars: sourceChars,
             sampleTruncated,
             regex: `/${re.source}/${re.flags}`,
             matchCount: matches.length,
             matches: matches.slice(0, 15),
             replacedPreview: replaced !== null ? replaced.slice(0, 3000) : null,
+            replacedLength: replaced !== null ? replaced.length : null,
+            replacedPreviewTruncated: replaced !== null && replaced.length > 3000,
           }, null, 2),
         };
       }
@@ -1297,7 +1293,7 @@ const MKW_PresetTools = (() => {
         if (!brief) return { ok: false, summary: '未找到简报', resultText: '未找到工作室简报：' + bid };
         const out = { ...brief };
         if (args.includeLogs !== false) out.logs = MKW_StudioWorkspace.listLogs({ projectId: brief.projectId, limit: 20 });
-        return { ok: true, summary: '读取工作室简报：' + brief.title, resultText: JSON.stringify(out, null, 2).slice(0, 18000) };
+        return { ok: true, summary: '读取工作室简报：' + brief.title, resultText: JSON.stringify(out, null, 2) };
       }
 
       if (fnName === 'read_studio_log') {
@@ -1310,7 +1306,7 @@ const MKW_PresetTools = (() => {
           dept: studioDept,
           limit: Math.max(1, Math.min(100, Number(args.limit) || 30)),
         });
-        return { ok: true, summary: '工作室记录 ' + logs.length + ' 条', resultText: JSON.stringify(logs, null, 2).slice(0, 18000) };
+        return { ok: true, summary: '工作室记录 ' + logs.length + ' 条', resultText: JSON.stringify(logs, null, 2) };
       }
 
       if (fnName === 'read_asset_full') {
@@ -1336,7 +1332,7 @@ const MKW_PresetTools = (() => {
         const hit = id ? list.find((x) => String(x.id) === id) : findToolAsset(list, '', name);
         if (!hit) return { ok: false, summary: '未找到资产', resultText: `未找到 ${scope}/${kind}「${id || name}」，请先不带参数列出索引。` };
         const offset = Math.max(0, Math.min(10000000, Math.floor(Number(args.offset) || 0)));
-        const limit = Math.max(1, Math.min(30000, Math.floor(Number(args.limit) || 8000)));
+        const limit = Math.max(1, Math.min(100000, Math.floor(Number(args.limit) || 30000)));
         if (kind === 'regex') {
           const findRegex = String(hit.content?.findRegex || '');
           const replaceAll = String(hit.content?.replaceString || '');
@@ -1519,6 +1515,8 @@ const MKW_PresetTools = (() => {
       if (fnName === 'search_worldbook_entries') {
         const kw = String(args.keyword || '').trim().toLowerCase();
         const wantBook = String(args.bookName || '').trim();
+        const wantUid = (args.uid !== undefined && args.uid !== null && String(args.uid).trim() !== '' && Number.isFinite(Number(args.uid))) ? Number(args.uid) : null;
+        const wantFullContent = wantUid !== null || args.includeFull === true;
         const lim = Math.min(30, Math.max(1, Number(args.limit) || 15));
         const hits = [];
         const normalizeKeyList = (raw) => {
@@ -1547,15 +1545,16 @@ const MKW_PresetTools = (() => {
         });
         const pushIfMatch = (bookLabel, e, snippetCap = 800) => {
           if (!e || typeof e !== 'object') return;
+          if (wantUid !== null && Number(e.uid) !== wantUid) return;
           const comment = String(e.comment || e.name || '');
           const keys = normalizeKeyList(e.key !== undefined ? e.key : e.keys);
           const keysSecondary = normalizeKeyList(e.keysecondary !== undefined ? e.keysecondary : e.secondary_keys);
           const content = String(e.content || '');
           const bookName = String(bookLabel || e.book || e.bookName || '');
           const txt = `${comment}\n${keys.join(',')}\n${keysSecondary.join(',')}\n${content}`.toLowerCase();
-          if (!kw || txt.includes(kw)) {
+          if (wantUid !== null || !kw || txt.includes(kw)) {
             const enabled = e.enabled !== undefined ? Boolean(e.enabled) : !e.disable;
-            hits.push({
+            const hit = {
               book: bookName,
               uid: e.uid,
               comment,
@@ -1563,8 +1562,10 @@ const MKW_PresetTools = (() => {
               keysecondary: keysSecondary,
               enabled,
               manualSelected: manualKeySet.has(`${bookName}::${String(e.uid)}`),
-              snippet: content.slice(0, snippetCap),
-            });
+            };
+            if (wantFullContent) hit.content = content;
+            else hit.snippet = content.slice(0, snippetCap);
+            hits.push(hit);
           }
         };
         if (wantBook && typeof loadWorldbookData === 'function') {
@@ -1611,7 +1612,7 @@ const MKW_PresetTools = (() => {
         return {
           ok: true,
           summary: `检索到 ${hits.length} 条世界书条目`,
-          resultText: JSON.stringify({ keyword: kw, totalMatched: hits.length, entries: sliced }, null, 2).slice(0, 16000),
+          resultText: JSON.stringify({ keyword: kw, totalMatched: hits.length, fullContent: wantFullContent, entries: sliced }, null, 2),
         };
       }
 
@@ -1644,7 +1645,7 @@ const MKW_PresetTools = (() => {
         return {
           ok: true,
           summary: pStr ? `读取变量路径 ${pStr}` : `读取变量树（${Object.keys(vars).length} 个顶层键）`,
-          resultText: JSON.stringify({ path: pStr || '(root)', value: safeValue }, null, 2).slice(0, 16000),
+          resultText: JSON.stringify({ path: pStr || '(root)', value: safeValue }, null, 2),
         };
       }
 
@@ -1837,7 +1838,7 @@ const MKW_PresetTools = (() => {
         return {
           ok: true,
           summary: `扫到 ${thirdParty.length} 个第三方扩展${includeBuiltin ? ` / ${builtin.length} 个内置扩展` : ''}`,
-          resultText: JSON.stringify(out, null, 2).slice(0, 16000),
+          resultText: JSON.stringify(out, null, 2),
         };
       }
 
@@ -1917,7 +1918,7 @@ const MKW_PresetTools = (() => {
         return {
           ok: true,
           summary: hitCnt > 0 ? `获取「${rawTarget}」配置与元数据（命中 ${hitCnt} 项，已脱敏）` : `未在当前配置中找到「${rawTarget}」`,
-          resultText: JSON.stringify(out, null, 2).slice(0, 18000),
+          resultText: JSON.stringify(out, null, 2),
         };
       }
 
@@ -1966,7 +1967,7 @@ const MKW_PresetTools = (() => {
         return {
           ok: true,
           summary: `对比完成：+${added.length} / -${deleted.length} / ~${modified.length}（未变 ${unchangedCount}）`,
-          resultText: JSON.stringify(out, null, 2).slice(0, 18000),
+          resultText: JSON.stringify(out, null, 2),
         };
       }
 
@@ -2046,7 +2047,7 @@ const MKW_PresetTools = (() => {
         return {
           ok: true,
           summary: issues.length === 0 ? `体检通过（${entries.length} 条目，0 问题）` : `体检发现 ${issues.length} 项潜在问题`,
-          resultText: JSON.stringify(out, null, 2).slice(0, 16000),
+          resultText: JSON.stringify(out, null, 2),
         };
       }
 

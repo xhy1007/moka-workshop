@@ -5052,7 +5052,7 @@ const MKW_Undercurrent = (() => {
         const st = getScopeState();
         reconcileRollback(st);
       } catch (e) {
-        logWarn('handleMessageDeleted 异常', e);
+        console.warn('[幕后工坊·暗流] handleMessageDeleted 异常:', e);
       }
     }, 80);
   }

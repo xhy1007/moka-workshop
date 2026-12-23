@@ -117,10 +117,10 @@ function renderFloorControls(modal) {
   } else if (mode === 'recent') {
     box.innerHTML = `
       <label class="tr-label">最近层数
-        <input id="tr_floor_recent" class="tr-input" type="number" min="1" max="50" value="${Number(cfg.context.recentFloors) || 6}" />
+        <input id="tr_floor_recent" class="tr-input" type="number" min="1" value="${Number(cfg.context.recentFloors) || 6}" />
       </label>`;
     box.querySelector('#tr_floor_recent').addEventListener('change', (e) => {
-      const nextVal = Math.max(1, Math.min(50, Number(e.target.value) || 6));
+      const nextVal = Math.max(1, Number(e.target.value) || 6);
       cfg = updateConfig((draft) => {
         if (!draft.context || typeof draft.context !== 'object') draft.context = {};
         draft.context.recentFloors = nextVal;

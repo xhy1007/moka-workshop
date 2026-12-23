@@ -23,8 +23,10 @@ function bindChatInputEvents(modal) {
       return `~${v}`;
     };
     const imgCap = (typeof ATT_IMAGE_SLIDING_WINDOW === 'number' && ATT_IMAGE_SLIDING_WINDOW > 0) ? ATT_IMAGE_SLIDING_WINDOW : 4;
-    const lvColor = b.total > 800000 ? '#dc2626' : (b.total >= 350000 ? '#d97706' : 'var(--tr-tx)');
-    const lvLabel = b.total > 800000 ? '极高（>80万）' : (b.total >= 350000 ? '偏高（≥35万）' : '正常（<35万）');
+    const hardCap = typeof ATT_HARD_MAX_TOKENS === 'number' ? ATT_HARD_MAX_TOKENS : 1000000;
+    const warnCap = typeof ATT_WARN_TOKENS === 'number' ? ATT_WARN_TOKENS : 800000;
+    const lvColor = b.total > hardCap ? '#dc2626' : (b.total >= warnCap ? '#d97706' : 'var(--tr-tx)');
+    const lvLabel = b.total > hardCap ? '极高（>100万）' : (b.total >= warnCap ? '偏高（≥80万）' : '正常（<80万）');
     const rows = [
       { label: '基础底座（系统提示词 + 人设 + 压缩备忘）', val: fmtWan(b.baseTokens) },
       { label: '角色卡本体 + 已勾选世界书', val: fmtWan(b.ctxTokens) },
@@ -34,7 +36,7 @@ function bindChatInputEvents(modal) {
       { label: `当前人设可见对话历史（保留最近 ${b.histKeepRounds || 0} 轮窗口）`, val: fmtWan(b.histTokens) },
       { label: '待发送输入与文本附件', val: fmtWan(b.pendingTokens) },
       { label: `图片上下文（待发 + 历史自动保留，当前 ${b.retainedImgCount}/${imgCap} 张）`, val: fmtWan(b.imgTokens) },
-      ...(b.memoryTokens > 0 ? [{ label: '跨卡记忆注入（超过10万仅提醒，仍可发送）', val: fmtWan(b.memoryTokens) }] : []),
+      ...(b.memoryTokens > 0 ? [{ label: '跨卡记忆注入（超过30万仅提醒，仍可发送）', val: fmtWan(b.memoryTokens) }] : []),
     ];
     const overlay = doc.createElement('div');
     overlay.id = 'mkw_wb_budget_viewer';
@@ -123,6 +125,11 @@ function bindChatInputEvents(modal) {
         }
       } catch {}
       if (!txt && pendingAttachments.length === 0 && !hasPendingHandoffNow) return showToast('请先输入指令或上传附件', true);
+      const wbBudgetNow = typeof updateWbBudgetBadge === 'function' ? updateWbBudgetBadge(modal) : null;
+      const wbHardCap = typeof ATT_HARD_MAX_TOKENS === 'number' ? ATT_HARD_MAX_TOKENS : 1000000;
+      if (wbBudgetNow && wbBudgetNow.total > wbHardCap) {
+        showToast(`当前上下文约 ${(wbBudgetNow.total / 10000).toFixed(1)}万 tokens，已超过 1M 参考线；若上游报错请自行取消部分勾选或休眠文件`, false, { duration: 4500 });
+      }
       inp.value = '';
       try { inp.blur?.(); } catch {}
       try { if (typeof MKW_DraftStore !== 'undefined') MKW_DraftStore.clear(getCardScopedDraftKey()); } catch {}
@@ -168,8 +175,9 @@ function bindChatInputEvents(modal) {
         break;
       }
       const name = file.name || 'attachment';
-      if (Number(file.size) > 10 * 1024 * 1024) {
-        showToast(`文件「${name}」超过 10MB 单文件内存保护上限，已跳过`, true);
+      const singleMaxBytes = typeof ATT_SINGLE_FILE_MAX_BYTES === 'number' ? ATT_SINGLE_FILE_MAX_BYTES : 25 * 1024 * 1024;
+      if (Number(file.size) > singleMaxBytes) {
+        showToast(`文件「${name}」超过 ${Math.round(singleMaxBytes / 1024 / 1024)}MB 单文件内存保护上限，已跳过`, true);
         continue;
       }
       const isImg = (file.type && file.type.startsWith('image/')) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(name);

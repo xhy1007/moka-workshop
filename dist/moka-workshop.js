@@ -1,5 +1,5 @@
 /**
- * 幕后工坊 2.7.0（完全兼容旧版数据与备份）
+ * 幕后工坊 2.7.2（完全兼容旧版数据与备份）
  * 兼容：TT酒馆（安卓/iOS/桌面）与 SillyTavern 1.19+
  */
 (() => {
@@ -87,7 +87,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.7.0';
+const EXT_VERSION = '2.7.2';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -173,7 +173,7 @@ const DEFAULT_CONFIG = {
       model: 'gpt-4o-mini',
       models: [],
       temperature: 1,
-      maxTokens: 65536,
+      maxTokens: 60000,
       stream: true,
       sendTemperature: true,
       supportsVision: true,
@@ -1910,7 +1910,12 @@ function deepMergeConfig(saved) {
         model: String(ep.model || '').trim(),
         models: Array.isArray(ep.models) ? ep.models.map(String).filter(Boolean) : [],
         temperature: Number.isFinite(Number(ep.temperature)) ? Number(ep.temperature) : 1,
-        maxTokens: Number.isFinite(Number(ep.maxTokens)) ? Number(ep.maxTokens) : 65536,
+        maxTokens: (() => {
+          const n = Number(ep.maxTokens);
+          if (!Number.isFinite(n)) return 60000;
+          if (n <= 0) return 0;
+          return Math.min(60000, Math.round(n));
+        })(),
         stream: ep.stream !== false,
         sendTemperature: ep.sendTemperature !== false,
         supportsVision: ep.supportsVision !== false,
@@ -7119,7 +7124,7 @@ const MKW_StudioWorkspace = (function () {
     if (patch.status) proj.status = String(patch.status);
     if (patch.ownerDept) proj.ownerDept = String(patch.ownerDept);
     if (Array.isArray(patch.targets)) proj.targets = patch.targets.slice(0, 40);
-    if (String(patch.summary || '').trim()) proj.summary = String(patch.summary).slice(0, 4000);
+    if (String(patch.summary || '').trim()) proj.summary = String(patch.summary).slice(0, 100000);
     if (Array.isArray(patch.participants)) proj.participants = Array.from(new Set(patch.participants.map(String)));
     proj.updatedAt = now; proj.lastActivityAt = now;
     schedulePersist();
@@ -7146,7 +7151,7 @@ const MKW_StudioWorkspace = (function () {
       ownerDept: fromDept,
       title: String(opts.title || (opts.goal || '协作同步').slice(0, 36)),
       goal: String(opts.goal || opts.userIntent || ''),
-      summary: String(opts.planText || opts.summary || '').slice(0, 4000),
+      summary: String(opts.planText || opts.summary || '').slice(0, 100000),
       targets: Array.isArray(opts.targets) ? opts.targets : [],
     });
     const id = makeId('brief');
@@ -7308,7 +7313,7 @@ const MKW_StudioWorkspace = (function () {
     if (!toDept) return null;
     return { toDept };
   }
-  function extractLatestPlan(history, maxChars = 6000) {
+  function extractLatestPlan(history, maxChars = 100000) {
     const arr = Array.isArray(history) ? history : [];
     const picked = [];
     for (let i = arr.length - 1; i >= 0 && picked.length < 4; i--) {
@@ -10532,7 +10537,7 @@ const MKW_Personas = (() => {
     return common.join('\n');
   }
 
-  const PERSONA_MEMORY_INJECTION_WARN_TOKENS = 100000;
+  const PERSONA_MEMORY_INJECTION_WARN_TOKENS = 300000;
 
   async function estimateCrossCardMemoryInjection({ dept = 'preset', cardKey = '', currentUserText = '', workModeLite = false } = {}) {
     const active = getActivePersona(dept, cardKey);
@@ -10851,7 +10856,7 @@ async function testApiConnection(cfg) {
   const reply = await sendChatCompletion(cfg, [
     { role: 'system', content: '你是连接测试助手，只需简短回复“连接成功”。' },
     { role: 'user', content: '请回复连接成功' },
-  ], { maxTokens: 32, stream: false, source: '连通性测试' });
+  ], { maxTokens: 256, stream: false, source: '连通性测试' });
   return reply;
 }
 
@@ -10901,7 +10906,8 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
   const useStream = overrides.stream !== undefined ? Boolean(overrides.stream) : (ep.stream !== false);
   const sendTemp = overrides.sendTemperature !== undefined ? Boolean(overrides.sendTemperature) : (ep.sendTemperature !== false);
   const tools = Array.isArray(overrides.tools) && overrides.tools.length > 0 ? overrides.tools : null;
-  const maxTokens = overrides.maxTokens ?? ep.maxTokens ?? 65536;
+  const rawMaxTokens = overrides.maxTokens !== undefined ? overrides.maxTokens : ep.maxTokens;
+  const maxTokens = normalizeMaxTokensValue(rawMaxTokens, DEFAULT_OUTPUT_MAX_TOKENS);
   const source = overrides.source || '对话请求';
   const approxChars = estimateMessagesChars(messages);
   const t0 = Date.now();
@@ -10917,9 +10923,9 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
   const body = {
     model: ep.model.trim(),
     messages: messages.map(serializeRelayMessage),
-    max_tokens: maxTokens,
     stream: useStream,
   };
+  if (maxTokens > 0) body.max_tokens = maxTokens;
   if (sendTemp) {
     body.temperature = overrides.temperature ?? ep.temperature ?? 1;
   }
@@ -11157,7 +11163,7 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
       } catch {}
     };
 
-    const NON_SSE_BODY_CAP = 200 * 1024;
+    const NON_SSE_BODY_CAP = 4 * 1024 * 1024;
     let nonSseHead = '';
     let sawSseDataLine = false;
     try {
@@ -11378,7 +11384,7 @@ async function sendViaSTProfile(cfg, messages, overrides = {}) {
     throw new Error('请先在「接口」中选择一个酒馆 Chat Completion 连接预设');
   }
 
-  const maxTokens = overrides.maxTokens ?? 65536;
+  const maxTokens = normalizeMaxTokensValue(overrides.maxTokens, DEFAULT_OUTPUT_MAX_TOKENS);
   const t0 = Date.now();
   const baseLog = {
     source: overrides.source || '酒馆预设',
@@ -11393,7 +11399,7 @@ async function sendViaSTProfile(cfg, messages, overrides = {}) {
     res = await svc.sendRequest(
       profileId,
       messages.map((m) => ({ role: m.role, content: Array.isArray(m.content) ? m.content.filter((p) => p?.type === 'text').map((p) => p.text).join('\n') : String(m.content || '') })),
-      maxTokens,
+      maxTokens > 0 ? maxTokens : undefined,
       {
         stream: false,
         signal: overrides.signal,
@@ -11574,15 +11580,23 @@ function getDisplayStreamTool() {
   };
 }
 
-// 附件 Token 预算与拦截门槛（对齐 1M 上下文窗口，为输出与系统提示预留 20万 缓冲）
-const ATT_WARN_TOKENS = 350000;
-const ATT_HARD_MAX_TOKENS = 800000;
-const ATT_HISTORY_BUDGET_TOKENS = 800000;
-const ATT_SINGLE_FILE_MAX_BYTES = 10 * 1024 * 1024;
-const ATT_BASKET_TOTAL_MAX_BYTES = 25 * 1024 * 1024;
-const ATT_PRESEND_GUARD_BYTES = 5 * 1024 * 1024;
-const ATT_PRESEND_GUARD_TOKENS = 1000000;
+// 1M 上下文窗口的提示阈值与文件容量限制（只提示不拦截）
+const ATT_WARN_TOKENS = 800000;
+const ATT_HARD_MAX_TOKENS = 1000000;
+const ATT_HISTORY_BUDGET_TOKENS = 1000000;
+const ATT_SINGLE_FILE_MAX_BYTES = 25 * 1024 * 1024;
+const ATT_BASKET_TOTAL_MAX_BYTES = 50 * 1024 * 1024;
 const ATT_IMAGE_SLIDING_WINDOW = 4;
+const MAX_OUTPUT_TOKENS_CAP = 60000;
+const DEFAULT_OUTPUT_MAX_TOKENS = 60000;
+function normalizeMaxTokensValue(raw, fallback = DEFAULT_OUTPUT_MAX_TOKENS) {
+  if (raw === undefined || raw === null) return fallback;
+  if (raw === '') return 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  if (n <= 0) return 0;
+  return Math.min(MAX_OUTPUT_TOKENS_CAP, Math.round(n));
+}
 
 function classifyUpstreamPayloadError(errOrMsg) {
   if (!errOrMsg) return null;
@@ -11620,7 +11634,7 @@ const ATT_TOK_EST_CACHE_MAX = 3000;
 function estimateAttachmentTokens(text) {
   const s = String(text || '');
   if (!s) return 0;
-  const useCache = s.length >= 64;
+  const useCache = s.length >= 64 && s.length <= 100000;
   if (useCache) {
     const hit = _attTokEstCache.get(s);
     if (hit !== undefined) return hit;
@@ -12011,7 +12025,7 @@ const CLEAN_ASSISTANT_DISP_CACHE_MAX = 360;
 function cleanAssistantDisplayText(rawText, matchObjFn) {
   const raw = String(rawText || '');
   if (!raw) return { text: '', jsonBlocks: [] };
-  const canCache = raw.length <= 350000;
+  const canCache = raw.length <= 100000;
   const fnKey = typeof matchObjFn === 'function' ? String(matchObjFn) : '';
   const cacheKey = canCache ? `${fnKey}\u0000${raw}` : '';
   if (canCache && _cleanAssistantDispCache.has(cacheKey)) {
@@ -12392,7 +12406,7 @@ function buildModulePresetSplit(cfg, moduleKey) {
   return { prefix: before, suffix: after, presetLabel: route.presetLabel, useToolSink: false, presetId: route.presetId };
 }
 
-function trimMemoryLines(text, maxChars = 6000) {
+function trimMemoryLines(text, maxChars = 100000) {
   const raw = String(text || '').trim();
   if (!raw || raw.length <= maxChars) return raw;
   const lines = raw.split('\n').filter((l) => l.trim().length > 0);
@@ -13606,7 +13620,6 @@ async function compressPersonaMemoryIfNeeded(personaId, personaDisplayName = '',
       compMsgs,
       {
         temperature: 0.3,
-        maxTokens: 4096,
         source: `[个人记忆压缩 · ${pName}]`,
         jbFlow: 'memory',
         cleanJbWrappers: true,
@@ -18902,11 +18915,13 @@ const MKW_PresetTools = (() => {
       parameters: {
         type: 'object',
         properties: {
-          keyword: { type: 'string', description: '检索关键词（匹配标题、触发词或正文）' },
+          keyword: { type: 'string', description: '检索关键词（匹配标题、触发词或正文）；传 bookName+uid 读取完整正文时可留空' },
           bookName: { type: 'string', description: '可选：指定单本世界书名称，留空则跨已勾选/绑定世界书检索' },
+          uid: { type: 'integer', description: '可选：与 bookName 搭配读取指定 uid 条目完整正文（不受片段上限限制）' },
+          includeFull: { type: 'boolean', description: '是否返回命中条目的完整正文（默认 false 返回片段）' },
           limit: { type: 'integer', description: '最多返回条数，默认 15，上限 30' },
         },
-        required: ['keyword'],
+        required: [],
       },
     },
     {
@@ -19015,7 +19030,7 @@ const MKW_PresetTools = (() => {
           id: { type: 'string', description: '资产 id（优先）' },
           name: { type: 'string', description: '资产名称（没有 id 时用）' },
           offset: { type: 'integer', description: '从第几个字符开始读取，默认 0' },
-          limit: { type: 'integer', description: '读取字符数，默认 8000，上限 30000' },
+          limit: { type: 'integer', description: '读取字符数，默认 30000，上限 100000' },
         },
         required: ['scope', 'kind'],
       },
@@ -19508,7 +19523,7 @@ const MKW_PresetTools = (() => {
             totalMatched: rawHits.length,
             returned: entries.length,
             entries,
-          }, null, 2).slice(0, 42000),
+          }, null, 2),
         };
       }
 
@@ -19530,7 +19545,7 @@ const MKW_PresetTools = (() => {
                 disabled: Boolean(r.disabled),
                 placement: r.placement || [],
                 findRegex: inc ? String(r.findRegex || '') : '(omitted)',
-                replaceString: inc ? String(r.replaceString || '').slice(0, 2200) : '(omitted)',
+                replaceString: inc ? String(r.replaceString || '') : '(omitted)',
               }));
             out.cardScripts = (info.helperScripts || [])
               .filter((s) => !isSelfWorkshopAsset(s.name, s.id) && matchKw(s.name, s.content))
@@ -19538,7 +19553,7 @@ const MKW_PresetTools = (() => {
                 index: i,
                 name: s.name || '',
                 enabled: s.enabled !== false,
-                content: inc ? String(s.content || '').slice(0, 3500) : '(omitted)',
+                content: inc ? String(s.content || '') : '(omitted)',
               }));
           }
         }
@@ -19553,8 +19568,8 @@ const MKW_PresetTools = (() => {
               id: r.id,
               name: r.name,
               enabled: r.enabled,
-              findRegex: inc ? String(r.raw?.findRegex || '').slice(0, 600) : '(omitted)',
-              replaceString: inc ? String(r.raw?.replaceString || '').slice(0, 1500) : '(omitted)',
+              findRegex: inc ? String(r.raw?.findRegex || '') : '(omitted)',
+              replaceString: inc ? String(r.raw?.replaceString || '') : '(omitted)',
             }));
           out.globalScripts = gSc
             .filter((s) => !isSelfWorkshopAsset(s.name, s.id) && matchKw(s.name, s.raw?.content || ''))
@@ -19564,7 +19579,7 @@ const MKW_PresetTools = (() => {
               name: s.name,
               enabled: s.enabled,
               size: s.kbStr || '',
-              content: inc ? String(s.raw?.content || '').slice(0, 2500) : '(omitted)',
+              content: inc ? String(s.raw?.content || '') : '(omitted)',
             }));
         }
         if (scope === 'all' || scope === 'preset') {
@@ -19593,8 +19608,8 @@ const MKW_PresetTools = (() => {
                 index: i,
                 name: String(r?.scriptName || r?.name || `预设正则#${i + 1}`),
                 disabled: Boolean(r?.disabled),
-                findRegex: inc ? String(r?.findRegex || '').slice(0, 600) : '(omitted)',
-                replaceString: inc ? String(r?.replaceString || '').slice(0, 1500) : '(omitted)',
+                findRegex: inc ? String(r?.findRegex || '') : '(omitted)',
+                replaceString: inc ? String(r?.replaceString || '') : '(omitted)',
               }));
           } catch {}
         }
@@ -19665,7 +19680,7 @@ const MKW_PresetTools = (() => {
                   matchedEsKeys.add(k);
                 }
               });
-              const cfgTxt = mergedCfg ? JSON.stringify(mergedCfg).slice(0, 800) : '';
+              const cfgTxt = mergedCfg ? JSON.stringify(mergedCfg) : '';
               if (!matchKw(rec.dir, rec.scriptSrcs.join(' ') + ' ' + cfgTxt)) continue;
               const entry = {
                 name: rec.dir,
@@ -19678,7 +19693,7 @@ const MKW_PresetTools = (() => {
                 hydratedCount += 1;
                 const mTxt = await fetchTextSafe(`${rec.baseUrl}/manifest.json`, 3500);
                 if (mTxt) {
-                  entry.manifest = sanitizeSensitiveString(mTxt, 1200);
+                  entry.manifest = sanitizeSensitiveString(mTxt, 0);
                   try {
                     const mObj = JSON.parse(mTxt);
                     if (mObj?.display_name) entry.displayName = String(mObj.display_name);
@@ -19690,7 +19705,7 @@ const MKW_PresetTools = (() => {
                 }
                 const entryJsUrl = rec.scriptSrcs[0] || `${rec.baseUrl}/index.js`;
                 const jsTxt = await fetchTextSafe(entryJsUrl, 3500);
-                if (jsTxt) entry.codeSnippet = sanitizeSensitiveString(jsTxt, 4000);
+                if (jsTxt) entry.codeSnippet = sanitizeSensitiveString(jsTxt, 0);
               }
               out.gitPlugins.push(entry);
             }
@@ -19704,7 +19719,7 @@ const MKW_PresetTools = (() => {
                 name: k,
                 source: 'extensionSettings',
                 enabled: !isDis,
-                config: inc ? rawStr.slice(0, 800) : '(omitted)',
+                config: inc ? rawStr : '(omitted)',
               });
             });
             out.gitPlugins = out.gitPlugins.slice(0, 40);
@@ -19721,7 +19736,7 @@ const MKW_PresetTools = (() => {
         return {
           ok: true,
           summary: `勘察到 ${total} 项正则/脚本（含显示上限提示）`,
-          resultText: JSON.stringify(out, null, 2).slice(0, 18000),
+          resultText: JSON.stringify(out, null, 2),
         };
       }
 
@@ -19769,7 +19784,7 @@ const MKW_PresetTools = (() => {
           return {
             ok: true,
             summary: `列出文件篮 ${listing.length} 个文件`,
-            resultText: JSON.stringify({ count: listing.length, files: listing }, null, 2).slice(0, 24000),
+            resultText: JSON.stringify({ count: listing.length, files: listing }, null, 2),
           };
         }
         const hit = pool.find((a) => a && (a.name === fname || String(a.name || '').includes(fname)));
@@ -19846,7 +19861,7 @@ const MKW_PresetTools = (() => {
                   rootType: 'array',
                   totalItems: parsedJson.length,
                   sample,
-                }, null, 2).slice(0, 24000),
+                }, null, 2),
               };
             }
             if (parsedJson && typeof parsedJson === 'object') {
@@ -19860,7 +19875,7 @@ const MKW_PresetTools = (() => {
                   rootType: 'object',
                   keyCount: keys.length,
                   keys,
-                }, null, 2).slice(0, 24000),
+                }, null, 2),
               };
             }
             return {
@@ -19889,25 +19904,26 @@ const MKW_PresetTools = (() => {
                   jsonPath,
                   failedSegment: seg,
                   availableKeys: avail,
-                }, null, 2).slice(0, 4000),
+                }, null, 2),
               };
             }
           }
-          const MAX_JSON_SLICE = 24000;
+          const MAX_JSON_SLICE = 1000000;
           const serialized = JSON.stringify(cur, null, 2) || 'null';
           const truncated = serialized.length > MAX_JSON_SLICE - 600;
           const sliceStr = truncated ? serialized.slice(0, MAX_JSON_SLICE - 600) : serialized;
           return {
             ok: true,
-            summary: `读取《${hit.name}》JSON 路径 ${jsonPath}${truncated ? '（已截断）' : ''}`,
+            summary: `读取《${hit.name}》JSON 路径 ${jsonPath}${truncated ? '（内容较大，已返回前段，请用更深 jsonPath 分片读取）' : ''}`,
             resultText: JSON.stringify({
               filename: hit.name,
               jsonPath,
               ...describeNode(cur, serialized.length),
               truncated,
               totalChars: serialized.length,
+              hint: truncated ? '结果超过单次工具返回上限，请用更深的 jsonPath 继续分片读取' : '',
               data: sliceStr,
-            }, null, 2).slice(0, MAX_JSON_SLICE),
+            }, null, 2),
           };
         }
         const allLines = rawContent.split('\n');
@@ -19939,29 +19955,22 @@ const MKW_PresetTools = (() => {
           return {
             ok: true,
             summary: `在《${hit.name}》检索到 ${matched.length} 行`,
-            resultText: JSON.stringify({ filename: hit.name, totalLines: allLines.length, keyword: kw, matches: matched }, null, 2).slice(0, 16000),
+            resultText: JSON.stringify({ filename: hit.name, totalLines: allLines.length, keyword: kw, matches: matched }, null, 2),
           };
         }
         const start = Math.max(1, Number(args.startLine) || 1);
         const count = Math.min(300, Math.max(10, Number(args.lineCount) || 120));
-        const maxSliceChars = 16000;
         const picked = [];
-        let accLen = 0;
         const endIdx = Math.min(allLines.length, start - 1 + count);
         for (let i = start - 1; i < endIdx; i++) {
-          const prefix = `L${i + 1}: `;
-          const remain = maxSliceChars - accLen - prefix.length;
-          if (remain <= 0) break;
-          const linePart = allLines[i].length > remain ? allLines[i].slice(0, remain) : allLines[i];
-          picked.push(prefix + linePart);
-          accLen += prefix.length + linePart.length + 1;
-          if (accLen >= maxSliceChars) break;
+          picked.push(`L${i + 1}: ${allLines[i]}`);
         }
         const slice = picked.join('\n');
+        const nextStartLine = endIdx < allLines.length ? endIdx + 1 : null;
         return {
           ok: true,
           summary: `读取《${hit.name}》第 ${start}~${Math.min(allLines.length, start + count - 1)} 行`,
-          resultText: JSON.stringify({ filename: hit.name, totalLines: allLines.length, startLine: start, content: slice.slice(0, maxSliceChars) }, null, 2),
+          resultText: JSON.stringify({ filename: hit.name, totalLines: allLines.length, startLine: start, endLine: Math.min(allLines.length, start + count - 1), nextStartLine, content: slice }, null, 2),
         };
       }
 
@@ -19985,13 +19994,13 @@ const MKW_PresetTools = (() => {
             floor: i,
             isUser: Boolean(m.is_user),
             name: m.name || '',
-            text: sanitizeSensitiveString(String(m.mes || ''), 1800),
+            text: sanitizeSensitiveString(String(m.mes || ''), 0),
           });
         }
         return {
           ok: true,
           summary: `采样 ${msgs.length} 层楼（共 ${chat.length} 楼）`,
-          resultText: JSON.stringify({ totalFloors: chat.length, returned: msgs }, null, 2).slice(0, 18000),
+          resultText: JSON.stringify({ totalFloors: chat.length, returned: msgs }, null, 2),
         };
       }
 
@@ -20019,11 +20028,8 @@ const MKW_PresetTools = (() => {
             sourceDesc = '最新 AI 楼层';
           }
         }
-        let sampleTruncated = false;
-        if (text.length > 8192) {
-          text = text.slice(0, 8192);
-          sampleTruncated = true;
-        }
+        const sourceChars = text.length;
+        const sampleTruncated = false;
         const matches = [];
         const safeRe = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
         let m;
@@ -20041,11 +20047,14 @@ const MKW_PresetTools = (() => {
           summary: `${sourceDesc}命中 ${matches.length} 处`,
           resultText: JSON.stringify({
             source: sourceDesc,
+            sampleChars: sourceChars,
             sampleTruncated,
             regex: `/${re.source}/${re.flags}`,
             matchCount: matches.length,
             matches: matches.slice(0, 15),
             replacedPreview: replaced !== null ? replaced.slice(0, 3000) : null,
+            replacedLength: replaced !== null ? replaced.length : null,
+            replacedPreviewTruncated: replaced !== null && replaced.length > 3000,
           }, null, 2),
         };
       }
@@ -20091,7 +20100,7 @@ const MKW_PresetTools = (() => {
         if (!brief) return { ok: false, summary: '未找到简报', resultText: '未找到工作室简报：' + bid };
         const out = { ...brief };
         if (args.includeLogs !== false) out.logs = MKW_StudioWorkspace.listLogs({ projectId: brief.projectId, limit: 20 });
-        return { ok: true, summary: '读取工作室简报：' + brief.title, resultText: JSON.stringify(out, null, 2).slice(0, 18000) };
+        return { ok: true, summary: '读取工作室简报：' + brief.title, resultText: JSON.stringify(out, null, 2) };
       }
 
       if (fnName === 'read_studio_log') {
@@ -20104,7 +20113,7 @@ const MKW_PresetTools = (() => {
           dept: studioDept,
           limit: Math.max(1, Math.min(100, Number(args.limit) || 30)),
         });
-        return { ok: true, summary: '工作室记录 ' + logs.length + ' 条', resultText: JSON.stringify(logs, null, 2).slice(0, 18000) };
+        return { ok: true, summary: '工作室记录 ' + logs.length + ' 条', resultText: JSON.stringify(logs, null, 2) };
       }
 
       if (fnName === 'read_asset_full') {
@@ -20130,7 +20139,7 @@ const MKW_PresetTools = (() => {
         const hit = id ? list.find((x) => String(x.id) === id) : findToolAsset(list, '', name);
         if (!hit) return { ok: false, summary: '未找到资产', resultText: `未找到 ${scope}/${kind}「${id || name}」，请先不带参数列出索引。` };
         const offset = Math.max(0, Math.min(10000000, Math.floor(Number(args.offset) || 0)));
-        const limit = Math.max(1, Math.min(30000, Math.floor(Number(args.limit) || 8000)));
+        const limit = Math.max(1, Math.min(100000, Math.floor(Number(args.limit) || 30000)));
         if (kind === 'regex') {
           const findRegex = String(hit.content?.findRegex || '');
           const replaceAll = String(hit.content?.replaceString || '');
@@ -20313,6 +20322,8 @@ const MKW_PresetTools = (() => {
       if (fnName === 'search_worldbook_entries') {
         const kw = String(args.keyword || '').trim().toLowerCase();
         const wantBook = String(args.bookName || '').trim();
+        const wantUid = (args.uid !== undefined && args.uid !== null && String(args.uid).trim() !== '' && Number.isFinite(Number(args.uid))) ? Number(args.uid) : null;
+        const wantFullContent = wantUid !== null || args.includeFull === true;
         const lim = Math.min(30, Math.max(1, Number(args.limit) || 15));
         const hits = [];
         const normalizeKeyList = (raw) => {
@@ -20341,15 +20352,16 @@ const MKW_PresetTools = (() => {
         });
         const pushIfMatch = (bookLabel, e, snippetCap = 800) => {
           if (!e || typeof e !== 'object') return;
+          if (wantUid !== null && Number(e.uid) !== wantUid) return;
           const comment = String(e.comment || e.name || '');
           const keys = normalizeKeyList(e.key !== undefined ? e.key : e.keys);
           const keysSecondary = normalizeKeyList(e.keysecondary !== undefined ? e.keysecondary : e.secondary_keys);
           const content = String(e.content || '');
           const bookName = String(bookLabel || e.book || e.bookName || '');
           const txt = `${comment}\n${keys.join(',')}\n${keysSecondary.join(',')}\n${content}`.toLowerCase();
-          if (!kw || txt.includes(kw)) {
+          if (wantUid !== null || !kw || txt.includes(kw)) {
             const enabled = e.enabled !== undefined ? Boolean(e.enabled) : !e.disable;
-            hits.push({
+            const hit = {
               book: bookName,
               uid: e.uid,
               comment,
@@ -20357,8 +20369,10 @@ const MKW_PresetTools = (() => {
               keysecondary: keysSecondary,
               enabled,
               manualSelected: manualKeySet.has(`${bookName}::${String(e.uid)}`),
-              snippet: content.slice(0, snippetCap),
-            });
+            };
+            if (wantFullContent) hit.content = content;
+            else hit.snippet = content.slice(0, snippetCap);
+            hits.push(hit);
           }
         };
         if (wantBook && typeof loadWorldbookData === 'function') {
@@ -20405,7 +20419,7 @@ const MKW_PresetTools = (() => {
         return {
           ok: true,
           summary: `检索到 ${hits.length} 条世界书条目`,
-          resultText: JSON.stringify({ keyword: kw, totalMatched: hits.length, entries: sliced }, null, 2).slice(0, 16000),
+          resultText: JSON.stringify({ keyword: kw, totalMatched: hits.length, fullContent: wantFullContent, entries: sliced }, null, 2),
         };
       }
 
@@ -20438,7 +20452,7 @@ const MKW_PresetTools = (() => {
         return {
           ok: true,
           summary: pStr ? `读取变量路径 ${pStr}` : `读取变量树（${Object.keys(vars).length} 个顶层键）`,
-          resultText: JSON.stringify({ path: pStr || '(root)', value: safeValue }, null, 2).slice(0, 16000),
+          resultText: JSON.stringify({ path: pStr || '(root)', value: safeValue }, null, 2),
         };
       }
 
@@ -20631,7 +20645,7 @@ const MKW_PresetTools = (() => {
         return {
           ok: true,
           summary: `扫到 ${thirdParty.length} 个第三方扩展${includeBuiltin ? ` / ${builtin.length} 个内置扩展` : ''}`,
-          resultText: JSON.stringify(out, null, 2).slice(0, 16000),
+          resultText: JSON.stringify(out, null, 2),
         };
       }
 
@@ -20711,7 +20725,7 @@ const MKW_PresetTools = (() => {
         return {
           ok: true,
           summary: hitCnt > 0 ? `获取「${rawTarget}」配置与元数据（命中 ${hitCnt} 项，已脱敏）` : `未在当前配置中找到「${rawTarget}」`,
-          resultText: JSON.stringify(out, null, 2).slice(0, 18000),
+          resultText: JSON.stringify(out, null, 2),
         };
       }
 
@@ -20760,7 +20774,7 @@ const MKW_PresetTools = (() => {
         return {
           ok: true,
           summary: `对比完成：+${added.length} / -${deleted.length} / ~${modified.length}（未变 ${unchangedCount}）`,
-          resultText: JSON.stringify(out, null, 2).slice(0, 18000),
+          resultText: JSON.stringify(out, null, 2),
         };
       }
 
@@ -20840,7 +20854,7 @@ const MKW_PresetTools = (() => {
         return {
           ok: true,
           summary: issues.length === 0 ? `体检通过（${entries.length} 条目，0 问题）` : `体检发现 ${issues.length} 项潜在问题`,
-          resultText: JSON.stringify(out, null, 2).slice(0, 16000),
+          resultText: JSON.stringify(out, null, 2),
         };
       }
 
@@ -22477,7 +22491,7 @@ function extractChatFloors(ctxCfg) {
       picked.push({ id: i, role: m.is_user ? '玩家' : (m.name || 'AI'), text: body });
     }
   } else {
-    const want = Math.max(1, Math.min(50, Number(ctxCfg.recentFloors) || 6));
+    const want = Math.max(1, Number(ctxCfg.recentFloors) || 6);
     for (let i = chat.length - 1; i >= 0 && picked.length < want; i--) {
       if (skipZero && i === 0) continue;
       const m = chat[i];
@@ -22583,13 +22597,13 @@ async function collectFullContext(cfg) {
       ? ch.data.alternate_greetings
       : (Array.isArray(ch.alternate_greetings) ? ch.alternate_greetings : []);
     const cardParts = [];
-    if (desc) cardParts.push(`[field:description] 描述：\n${desc.slice(0, 6000)}`);
-    if (pers) cardParts.push(`[field:personality] 性格：\n${pers.slice(0, 1500)}`);
-    if (scen) cardParts.push(`[field:scenario] 场景：\n${scen.slice(0, 1500)}`);
-    if (firstMes) cardParts.push(`[field:first_mes] 开场白：\n${firstMes.slice(0, 8000)}`);
-    if (mesEx) cardParts.push(`[field:mes_example] 对话示例：\n${mesEx.slice(0, 3000)}`);
+    if (desc) cardParts.push(`[field:description] 描述：\n${desc}`);
+    if (pers) cardParts.push(`[field:personality] 性格：\n${pers}`);
+    if (scen) cardParts.push(`[field:scenario] 场景：\n${scen}`);
+    if (firstMes) cardParts.push(`[field:first_mes] 开场白：\n${firstMes}`);
+    if (mesEx) cardParts.push(`[field:mes_example] 对话示例：\n${mesEx}`);
     if (altGreetings.length > 0) {
-      const agLines = altGreetings.slice(0, 12).map((g, i) => `  - [index:${i}] ${String(g || '').trim().slice(0, 4000)}`);
+      const agLines = altGreetings.map((g, i) => `  - [index:${i}] ${String(g || '').trim()}`);
       cardParts.push(`[field:alternate_greetings] 备选开场白（共 ${altGreetings.length} 条）：\n${agLines.join('\n')}`);
     }
     if (cardParts.length > 0) {
@@ -22724,9 +22738,8 @@ async function collectFullContext(cfg) {
       const tEntries = Object.values(tData?.entries || {}).filter(Boolean);
       if (tEntries.length > 0) {
         const sorted = typeof sortEntriesInHostOrder === 'function' ? sortEntriesInHostOrder(tData.entries) : tEntries;
-        const maxRows = 600;
         const isDbEntry = (e) => { try { return typeof isPluginDataLoreEntry === 'function' && isPluginDataLoreEntry(e); } catch { return false; } };
-        const rows = sorted.slice(0, maxRows).map((e) => {
+        const rows = sorted.map((e) => {
           const title = String(e.comment || e.name || '').trim() || '未命名条目';
           const dbTag = isDbEntry(e) ? ' [数据库/插件]' : (/^元信息[_：:]/.test(title) ? ' [元信息]' : '');
           const dis = e.disable ? ' [已禁用]' : '';
@@ -22736,7 +22749,7 @@ async function collectFullContext(cfg) {
           return `[uid:${e.uid}] displayIndex:${disp} order:${od} position:${pos} 标题:${title}${dbTag}${dis}`;
         });
         const dbCount = tEntries.filter(isDbEntry).length;
-        sections.push(`<目标世界书结构 name="${targetBook}" 条目数="${tEntries.length}" 数据库条目="${dbCount}">\n${rows.join('\n')}${sorted.length > maxRows ? `\n…（仅显示前 ${maxRows} 条，共 ${sorted.length} 条）` : ''}\n</目标世界书结构>`);
+        sections.push(`<目标世界书结构 name="${targetBook}" 条目数="${tEntries.length}" 数据库条目="${dbCount}">\n${rows.join('\n')}\n</目标世界书结构>`);
       }
     } catch {}
   }
@@ -22744,11 +22757,7 @@ async function collectFullContext(cfg) {
   // 4. 聊天上下文楼层
   const floorData = extractChatFloors(ctxCfg);
   if (floorData.count > 0) {
-    const MAX_CHAT_FLOOR_CHARS = 200000;
-    const safeFloorText = floorData.text.length > MAX_CHAT_FLOOR_CHARS
-      ? `…（更早楼层因超长已省略，以下保留最新 ${MAX_CHAT_FLOOR_CHARS} 字正文）\n${floorData.text.slice(-MAX_CHAT_FLOOR_CHARS)}`
-      : floorData.text;
-    sections.push(`<当前聊天上下文楼层 楼层="${floorData.floors.join(',')}" 共="${floorData.count}层" 优先级="动态实况高于静态世界书">\n${safeFloorText}\n</当前聊天上下文楼层>`);
+    sections.push(`<当前聊天上下文楼层 楼层="${floorData.floors.join(',')}" 共="${floorData.count}层" 优先级="动态实况高于静态世界书">\n${floorData.text}\n</当前聊天上下文楼层>`);
   }
 
   const fullText = sections.join('\n\n');
@@ -29709,6 +29718,7 @@ const MKW_PresetManager = (function () {
     const activeName = getActivePresetName();
     const targetName = String(targetPresetName || activeName || '').trim();
     const saveName = String(cloneAsName || targetName).trim();
+    const cleanClone = String(cloneAsName || '').trim();
     const list = Array.isArray(ops) ? ops : [];
     if (!targetName || list.length === 0) return { ok: false, appliedCount: 0, blocked: ['没有可应用的预设资产操作'] };
     let rawObj = await readRawPresetObjectSilently(targetName);
@@ -32480,7 +32490,7 @@ const MKW_AutoDiag = (function () {
         if (seenKey.has(uniq)) continue;
 
         // 第一层：变量规则白名单（无视启用/禁用状态，适配默认关闭的 MVU 变量条目）
-        const isVarRule = VAR_RULE_RE.test(e.comment) || VAR_RULE_RE.test(e.content.slice(0, 600));
+        const isVarRule = VAR_RULE_RE.test(e.comment) || VAR_RULE_RE.test(e.content);
         if (isVarRule) {
           seenKey.add(uniq);
           picked.push({ book: b.name, layer: '规则白名单', entry: e });
@@ -32658,7 +32668,7 @@ const MKW_AutoDiag = (function () {
     }
 
     if (cardInfo?.available && cardInfo.fields?.description) {
-      pushPart('card', `=== 角色卡基础设定参考 ===\n${String(cardInfo.fields.description).slice(0, 4000)}`);
+      pushPart('card', `=== 角色卡基础设定参考 ===\n${String(cardInfo.fields.description)}`);
     }
 
     const needCosmeticRegexRef = runMsg && (!isAuto || hasPotentialTagAnomaly(aiMsg?.mes || ''));
@@ -33670,7 +33680,7 @@ const MKW_AutoDiag = (function () {
             return null;
           }
           const role = m.role === 'user' ? 'user' : 'assistant';
-          const rawTxt = (role === 'assistant' && typeof foldOldJsonPatchBlocksForApi === 'function' ? foldOldJsonPatchBlocksForApi(m.content) : String(m.content || '')).slice(0, 1200);
+          const rawTxt = role === 'assistant' && typeof foldOldJsonPatchBlocksForApi === 'function' ? foldOldJsonPatchBlocksForApi(m.content) : String(m.content || '');
           let isPureChatItem = Boolean(m.diagResult?._isPureChat || m._isPureChat || m.routeKind === 'casual');
           let targetSpeakerId = '';
           if (role === 'user') {
@@ -33944,7 +33954,6 @@ const MKW_AutoDiag = (function () {
         timestamp: Date.now(),
         speaker: diagSpeakerMeta,
         routeKind: usedDiagCasualRoute ? 'casual' : 'work',
-        isAuto,
         targetFloor: originFloor,
         userPrompt,
         content: diagReplyText + localDiagHandoff,
@@ -33955,8 +33964,8 @@ const MKW_AutoDiag = (function () {
         varApplied: false
       };
 
+      const isPureChatTurn = Boolean(parsed?._isPureChat || isCasualMode);
       try {
-        const isPureChatTurn = Boolean(parsed?._isPureChat || isCasualMode);
         if (!isAuto && typeof MKW_Personas !== 'undefined' && MKW_Personas.isEnabled() && diagSpeakerMeta?.id && diagSpeakerMeta.id !== 'tool') {
           MKW_Personas.recordPersonaInteraction(diagSpeakerMeta.id, { isWork: !isPureChatTurn, userText: userPrompt });
           if (isPureChatTurn && userPrompt && typeof appendPersonaMemory === 'function') {
@@ -34190,7 +34199,7 @@ const MKW_AutoDiag = (function () {
         m.archivedInSummary = true;
       }
       const merged = [diagSummary, lines.join('\n')].filter(Boolean).join('\n');
-      diagSummary = typeof trimMemoryLines === 'function' ? trimMemoryLines(merged, 8000) : merged.slice(-8000);
+      diagSummary = typeof trimMemoryLines === 'function' ? trimMemoryLines(merged, 100000) : merged.slice(-100000);
       await persistSession();
       return;
     }
@@ -34202,9 +34211,9 @@ const MKW_AutoDiag = (function () {
     try {
       const transcript = toArchive.map((m) => {
         const tg = tagOf(m);
-        if (m.role === 'user') return `${tg}：${String(m.content || '').slice(0, 300)}`;
+        if (m.role === 'user') return `${tg}：${String(m.content || '')}`;
         const fl = typeof m.targetFloor === 'number' && m.targetFloor >= 0 ? `F${m.targetFloor}` : '';
-        return `${tg}(${fl})：${String(m.diagResult?.summary || m.content || '').slice(0, 500)}`;
+        return `${tg}(${fl})：${String(m.diagResult?.summary || m.content || '')}`;
       }).join('\n');
 
       const sumPrompt = typeof buildMemoryCompressionMessages === 'function'
@@ -36046,7 +36055,7 @@ const MKW_AutoDiagUi = (function () {
               const memoryTokens = memStat ? (Number(memStat.tokens) || 0) : 0;
               const memoryWarnLimit = (typeof MKW_Personas !== 'undefined' && Number(MKW_Personas.PERSONA_MEMORY_INJECTION_WARN_TOKENS) > 0)
                 ? Number(MKW_Personas.PERSONA_MEMORY_INJECTION_WARN_TOKENS)
-                : 100000;
+                : 300000;
               const memoryOver = memoryTokens > memoryWarnLimit;
               el.textContent = '📊 ~' + f(st.total) + (memoryOver ? ' · ⚠️记忆' + f(memoryTokens) : '');
               const segs = [];
@@ -36056,7 +36065,7 @@ const MKW_AutoDiagUi = (function () {
               if (st.wb > 0) segs.push(`世界书~${f(st.wb)}`);
               if (st.card > 0) segs.push(`设定~${f(st.card)}`);
               if (st.note > 0) segs.push(`备注~${f(st.note)}`);
-              el.title = '质检当前可读约 ' + f(st.total) + ' tok（' + (segs.join(' · ') || '空') + '）；闲聊模式不注入，但仍显示诊断可读总量' + (memoryTokens > 0 ? '；跨卡记忆约 ' + f(memoryTokens) + ' tok' + (memoryOver ? '（超过10万，仍可发送，可自行减少勾选条目/文件）' : '') : '');
+              el.title = '质检当前可读约 ' + f(st.total) + ' tok（' + (segs.join(' · ') || '空') + '）；闲聊模式不注入，但仍显示诊断可读总量' + (memoryTokens > 0 ? '；跨卡记忆约 ' + f(memoryTokens) + ' tok' + (memoryOver ? '（超过30万，仍可发送，可自行减少勾选条目/文件）' : '') : '');
             }).catch(() => {});
           }
           hydrateSelectedWbTokensInBg(() => {
@@ -38956,16 +38965,8 @@ ${authorityLines.join('\n')}
       forceMode,
     });
 
-    // 按 80万 Token 安全预算从最新轮次往回倒推保活携带正文的历史附件，同时与本轮文件篮按文件名去重防重复发送
-    const estFn = typeof estimateAttachmentTokens === 'function' ? estimateAttachmentTokens : estimateTokens;
-    const budgetCap = typeof ATT_HISTORY_BUDGET_TOKENS === 'number' ? ATT_HISTORY_BUDGET_TOKENS : 800000;
+    // 1M 上下文策略：不按预算暗中折叠历史附件正文；仅保留显式休眠、闲聊轻装和本轮同名附件去重，超 1M 由发送前 Toast 提醒玩家自行取舍
     const curAttNameSet = new Set((Array.isArray(attachments) ? attachments : []).map((a) => String(a?.name || '').trim()).filter(Boolean));
-    let usedBaseTokens = estFn(PRESET_AI_SYSTEM_PROMPT) + estFn(ctxText) + estFn(summary) + estFn(cleanText);
-    for (const m of rawRecent) {
-      const plain = m.role === 'assistant' ? stripPresetCot(m.content) : String(m.content || '');
-      usedBaseTokens += estFn(plain.slice(0, 24000));
-    }
-    let remainAttBudget = Math.max(0, budgetCap - usedBaseTokens);
     const aliveHistAttMap = new Map();
     const msgAliveFlags = rawRecent.map(() => new Set());
     for (let i = rawRecent.length - 1; i >= 0; i--) {
@@ -38975,13 +38976,9 @@ ${authorityLines.join('\n')}
         const a = m.sentAttachments[j];
         const aName = String(a?.name || '').trim();
         if (!a || a.muted || !a.content || (aName && curAttNameSet.has(aName))) continue;
-        const t = Number(a.tokens) || estFn(a.content);
-        if (t <= remainAttBudget) {
-          remainAttBudget -= t;
-          msgAliveFlags[i].add(j);
-          if (aName && !aliveHistAttMap.has(aName)) {
-            aliveHistAttMap.set(aName, { id: a.id, name: aName, content: String(a.content), tokens: t });
-          }
+        msgAliveFlags[i].add(j);
+        if (aName && !aliveHistAttMap.has(aName)) {
+          aliveHistAttMap.set(aName, { id: a.id, name: aName, content: String(a.content), tokens: Number(a.tokens) || 0 });
         }
       }
     }
@@ -39052,7 +39049,7 @@ ${authorityLines.join('\n')}
       const foldedNoCot = (m.role === 'assistant' && typeof foldOldJsonPatchBlocksForApi === 'function')
         ? foldOldJsonPatchBlocksForApi(noCot)
         : noCot;
-      let content = foldedNoCot.slice(0, usedCasualModel ? 1600 : 24000);
+      let content = usedCasualModel ? foldedNoCot.slice(0, 1600) : foldedNoCot;
       if (m.role === 'user' && Array.isArray(m.sentAttachments) && m.sentAttachments.length > 0) {
         const aliveBlocks = [];
         const foldedNames = [];
@@ -39062,7 +39059,7 @@ ${authorityLines.join('\n')}
             aliveBlocks.push(`<用户上传附件 filename="${a.name || 'attachment.txt'}" chars="${String(a.content).length}">\n${String(a.content)}\n</用户上传附件>`);
           } else {
             const dupTag = a.name && curAttNameSet.has(String(a.name).trim()) ? '（已在本轮文件篮发送）' : '';
-            foldedNames.push(`${a.name || '附件'}${usedCasualModel ? '（闲聊模式已省略正文）' : (a.muted ? '（已休眠）' : (dupTag || (a.content ? '（超80万预算自动折叠）' : '')))}`);
+            foldedNames.push(`${a.name || '附件'}${usedCasualModel ? '（闲聊模式已省略正文）' : (a.muted ? '（已休眠）' : dupTag)}`);
           }
         });
         if (aliveBlocks.length > 0) content += '\n\n' + aliveBlocks.join('\n\n');
@@ -40878,7 +40875,7 @@ ${authorityLines.join('\n')}
         m.archivedInSummary = true;
       }
       const merged = [String(summary || ''), lines.join('\n')].filter(Boolean).join('\n');
-      const nextSummary = typeof trimMemoryLines === 'function' ? trimMemoryLines(merged, 8000) : merged.slice(-8000);
+      const nextSummary = typeof trimMemoryLines === 'function' ? trimMemoryLines(merged, 100000) : merged.slice(-100000);
       return { changed: true, mode, summary: nextSummary, archivedCount: toArchive.length };
     }
 
@@ -40889,7 +40886,7 @@ ${authorityLines.join('\n')}
     try {
       const transcript = toArchive.map((m) => {
         const body = m.role === 'user' ? String(m.content || '') : stripPresetCot(m.content);
-        return `${tagOf(m)}：${body.slice(0, 2000)}`;
+        return `${tagOf(m)}：${body}`;
       }).join('\n\n');
       const sumPrompt = typeof buildMemoryCompressionMessages === 'function'
         ? buildMemoryCompressionMessages('preset', summary, transcript, presetName ? `【当前预设】${presetName}` : '')
@@ -41089,7 +41086,7 @@ const MKW_PresetStudioTemplates = (function () {
   const { fmtTok, fmtWanTok, fmtBytes, estTok } = MKW_PresetStudioHelpers;
 
   function renderViewerModalHtml(state) {
-    const { viewerState, pendingGuardSend, computeGlobalTokenBudget, getCurPresetName, stagedOps, curDraftEntries, curSelectedIds } = state || {};
+    const { viewerState, computeGlobalTokenBudget, getCurPresetName, stagedOps, curDraftEntries, curSelectedIds } = state || {};
     if (!viewerState) return '';
     const overlayStyle = 'position:absolute;inset:0;z-index:40;display:flex;flex-direction:column;padding:4px;background:rgba(15,23,42,0.48);border-radius:10px;box-sizing:border-box;';
     const cardStyle = 'width:100%;height:100%;max-height:100%;display:flex;flex-direction:column;background:var(--tr-card,#fff);border:1px solid var(--tr-bd);border-radius:10px;overflow:hidden;box-sizing:border-box;';
@@ -41216,7 +41213,7 @@ const MKW_PresetStudioTemplates = (function () {
     if (viewerState.mode === 'budget_breakdown') {
       const b = computeGlobalTokenBudget();
       const lvColor = b.level === 'high' ? '#dc2626' : (b.level === 'warn' ? '#d97706' : 'var(--tr-tx)');
-      const lvLabel = b.level === 'high' ? '高负载（>80万）' : (b.level === 'warn' ? '偏高（35万~80万）' : '正常（<35万）');
+      const lvLabel = b.level === 'high' ? '高负载（>100万）' : (b.level === 'warn' ? '偏高（80万~100万）' : '正常（<80万）');
       const rows = [
         { label: `基础底座（系统提示词 + 人设 + 记忆${b.toolsEnabled ? ' + 工具定义' : ''}）`, val: fmtWanTok(b.base) },
         { label: '预设上下文（目标预设 + 参考预设）', val: fmtWanTok(b.presets) },
@@ -41227,7 +41224,7 @@ const MKW_PresetStudioTemplates = (function () {
           val: b.isIndexLikely ? `${fmtWanTok(b.basket)}（原文 ${fmtWanTok(b.directBasketTokens)}）` : fmtWanTok(b.basket),
         },
         { label: `图片上下文（待发 + 历史自动保留，当前 ${b.imgCount}/4 张）`, val: fmtWanTok(b.images) },
-        ...(b.memoryTokens > 0 ? [{ label: '跨卡记忆注入（超过10万仅提醒，仍可发送）', val: fmtWanTok(b.memoryTokens) }] : []),
+        ...(b.memoryTokens > 0 ? [{ label: '跨卡记忆注入（超过30万仅提醒，仍可发送）', val: fmtWanTok(b.memoryTokens) }] : []),
       ];
       return `
         <div id="mkw_ps_viewer" style="${overlayStyle}justify-content:center;align-items:center;">
@@ -41252,54 +41249,6 @@ const MKW_PresetStudioTemplates = (function () {
               <div class="tr-muted" style="font-size:11px;line-height:1.45;">
                 本统计仅为发送前参考估算，<strong>绝不硬性拦截发送</strong>；切换值班人设时会自动按当前人设可见历史重新计算。
               </div>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-
-    if (viewerState.mode === 'presend_guard' && pendingGuardSend) {
-      const g = pendingGuardSend;
-      const sizeStr = fmtBytes(g.directBytes);
-      const tokStr = fmtWanTok(g.directTokens);
-      return `
-        <div id="mkw_ps_viewer" style="${overlayStyle}justify-content:center;align-items:center;">
-          <div class="ws-view-sheet" style="width:100%;max-width:380px;background:var(--tr-card,#fff);border:1px solid var(--tr-bd);border-radius:18px;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,0.18);">
-            <div style="${headStyle}">
-              <div style="font-weight:700;font-size:13.5px;">⚠️ 发送前大体积防误触确认</div>
-              <button type="button" class="tr-btn xs sec" id="mkw_ps_guard_cancel">取消</button>
-            </div>
-            <div style="padding:12px;display:flex;flex-direction:column;gap:10px;font-size:12px;line-height:1.55;">
-              <div style="padding:7px 9px;border-radius:8px;background:rgba(245,158,11,0.1);border:1px solid rgba(217,119,6,0.35);color:#92400e;">
-                当前直灌上下文约 <strong>${esc(tokStr)} tokens</strong>${g.fileCount > 0 ? `（含文件篮 ${g.fileCount} 份，约 <strong>${esc(sizeStr)}</strong>）` : ''}。
-              </div>
-              ${g.isProfileMode ? `
-                <div style="font-size:11.5px;color:#b91c1c;">
-                  当前为<strong>酒馆连接预设（Profile）模式</strong>，暂不支持工具按需目录精读；直接全文发送大文件极易触发 <strong>HTTP 413/400</strong> 报错。建议切换到「自定义 API」并开启统筹工具，或先取消勾选/精简超大文件。
-                </div>
-                <div style="display:flex;flex-direction:column;gap:6px;margin-top:2px;">
-                  <button type="button" class="tr-btn xs warn" id="mkw_ps_guard_direct" style="width:100%;justify-content:center;">仍强行发送</button>
-                  <button type="button" class="tr-btn xs sec" id="mkw_ps_guard_cancel_btn" style="width:100%;justify-content:center;">返回调整勾选</button>
-                </div>
-              ` : (g.isToolsOn ? `
-                <div class="tr-muted" style="font-size:11.5px;">
-                  已检测到你开启了统筹只读工具。建议优先使用<strong>按需目录发送</strong>，首轮仅发文件清单，由工具按需精读相关片段，省流量且避免触发上游 413/400 限制。
-                </div>
-                <div style="display:flex;flex-direction:column;gap:6px;margin-top:2px;">
-                  <button type="button" class="tr-btn xs" id="mkw_ps_guard_index" style="width:100%;justify-content:center;">⚡ 【推荐】按需目录发送（首轮仅发清单，工具按需精读）</button>
-                  <button type="button" class="tr-btn xs warn" id="mkw_ps_guard_direct" style="width:100%;justify-content:center;">仍全文直灌</button>
-                  <button type="button" class="tr-btn xs sec" id="mkw_ps_guard_cancel_btn" style="width:100%;justify-content:center;">取消</button>
-                </div>
-              ` : `
-                <div style="font-size:11.5px;color:#b91c1c;">
-                  当前未开启统筹工具，直接强行全文直灌可能导致：<strong>手机端卡顿</strong>、触发反代/网关 <strong>HTTP 413 请求体过大</strong>，或超出上游模型上下文窗口报错（HTTP 400）。
-                </div>
-                <div style="display:flex;flex-direction:column;gap:6px;margin-top:2px;">
-                  <button type="button" class="tr-btn xs" id="mkw_ps_guard_enable_tools" style="width:100%;justify-content:center;">🔧 开启工具并按需发送（推荐）</button>
-                  <button type="button" class="tr-btn xs warn" id="mkw_ps_guard_direct" style="width:100%;justify-content:center;">仍强行发送</button>
-                  <button type="button" class="tr-btn xs sec" id="mkw_ps_guard_cancel_btn" style="width:100%;justify-content:center;">返回调整勾选</button>
-                </div>
-              `)}
             </div>
           </div>
         </div>
@@ -41704,7 +41653,7 @@ const MKW_PresetStudioTemplates = (function () {
             <button type="button" class="tr-btn xs sec" id="mkw_ps_close_drawer" style="height:24px;min-height:24px;padding:0 7px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">收起</button>
           </div>
         </div>
-        <div class="tr-muted" style="font-size:10.5px;">上传内容进入共享文件库；× 仅取消统筹引用（不影响策划），🗑️ 从共享库永久删除（单文件上限 10MB / 总上限 25MB）。共享库共 ${sharedLib.length} 份。</div>
+        <div class="tr-muted" style="font-size:10.5px;">上传内容进入共享文件库；× 仅取消统筹引用（不影响策划），🗑️ 从共享库永久删除（单文件上限 25MB / 总上限 50MB）。共享库共 ${sharedLib.length} 份。</div>
         <div id="mkw_ps_basket_list" style="flex:1 1 0%;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:4px;">
           ${basketFiles.length === 0
             ? '<div class="tr-muted" style="font-size:11.5px;padding:6px 2px;">文件篮为空，点击「+ 上传文件」或左下角 📎 添加任意 JSON / 脚本 / 文本文件。</div>'
@@ -42019,8 +41968,6 @@ const MKW_PresetStudioUi = (function () {
       return MKW_PresetStudioHelpers.copyPlainText(text, okMsg, notify);
     }
 
-    let pendingGuardSend = null;
-
     // 目标预设本地草稿与勾选状态（支持任意切换酒馆预设静默修改，酒馆前台不切；默认 0 勾选）
     let targetPresetName = '';
     let curDraftPresetName = '';
@@ -42322,8 +42269,7 @@ const MKW_PresetStudioUi = (function () {
             try { cfgStr = JSON.stringify(v, null, 2); } catch { return; }
             if (cfgStr.length < 80) return;
             const isDis = disabledSet.has(`third-party/${k}`.toLowerCase()) || disabledSet.has(k.toLowerCase());
-            const clippedCfg = cfgStr.length > 24000 ? `${cfgStr.slice(0, 24000)}\n... (配置已截断，原长 ${cfgStr.length} 字符)` : cfgStr;
-            const content = `# 扩展配置（extensionSettings）：${k}\n状态：${isDis ? '已关闭' : '已启用'}\n\n\`\`\`json\n${clippedCfg}\n\`\`\``;
+            const content = `# 扩展配置（extensionSettings）：${k}\n状态：${isDis ? '已关闭' : '已启用'}\n\n\`\`\`json\n${cfgStr}\n\`\`\``;
             items.push({
               uid: `git_ext_cfg::${k}`,
               group: 'git_plugin',
@@ -42413,10 +42359,7 @@ const MKW_PresetStudioUi = (function () {
           for (const { srcUrl, code } of fetchedRaw) {
             if (fetchedFiles.length >= 2) break;
             if (code && code.trim()) {
-              const clipped = code.length > 90000
-                ? `${code.slice(0, 90000)}\n/* ... 已截断，原文件共 ${code.length} 字符 ... */`
-                : code;
-              fetchedFiles.push({ url: srcUrl, chars: code.length, code: clipped });
+              fetchedFiles.push({ url: srcUrl, chars: code.length, code });
             }
           }
 
@@ -42427,14 +42370,13 @@ const MKW_PresetStudioUi = (function () {
             `- 路径：${base}`,
           ];
           if (manifestTxt) {
-            sections.push(`## manifest.json\n\`\`\`json\n${manifestTxt.slice(0, 12000)}\n\`\`\``);
+            sections.push(`## manifest.json\n\`\`\`json\n${manifestTxt}\n\`\`\``);
           }
           if (item._gitConfig && Object.keys(item._gitConfig).length) {
             let cfgTxt = '';
             try { cfgTxt = JSON.stringify(item._gitConfig, null, 2); } catch (err) { storageWarning('hydrateGitPluginAsset', err); }
             if (cfgTxt) {
-              const clippedCfg = cfgTxt.length > 24000 ? `${cfgTxt.slice(0, 24000)}\n... (配置已截断，原长 ${cfgTxt.length} 字符)` : cfgTxt;
-              sections.push(`## extensionSettings 配置\n\`\`\`json\n${clippedCfg}\n\`\`\``);
+              sections.push(`## extensionSettings 配置\n\`\`\`json\n${cfgTxt}\n\`\`\``);
             }
           }
           if (fetchedFiles.length) {
@@ -43010,7 +42952,7 @@ const MKW_PresetStudioUi = (function () {
       const memoryTokens = _psMemInjWarn.key === psMemWarnKey ? (Number(_psMemInjWarn.tokens) || 0) : 0;
       const memoryWarnLimit = (typeof MKW_Personas !== 'undefined' && Number(MKW_Personas.PERSONA_MEMORY_INJECTION_WARN_TOKENS) > 0)
         ? Number(MKW_Personas.PERSONA_MEMORY_INJECTION_WARN_TOKENS)
-        : 100000;
+        : 300000;
       const memoryOver = memoryTokens > memoryWarnLimit;
 
       let curTok = 0;
@@ -43079,7 +43021,9 @@ const MKW_PresetStudioUi = (function () {
 
       const total = base + presets + worldbook + histTok + basket + images + memoryTokens;
       const directTotal = base + presets + worldbook + histTok + directBasketTokens + images + memoryTokens;
-      const level = total > 800000 ? 'high' : (total >= 350000 ? 'warn' : 'normal');
+      const hardCap = typeof ATT_HARD_MAX_TOKENS === 'number' ? ATT_HARD_MAX_TOKENS : 1000000;
+      const warnCap = typeof ATT_WARN_TOKENS === 'number' ? ATT_WARN_TOKENS : 800000;
+      const level = total > hardCap ? 'high' : (total >= warnCap ? 'warn' : 'normal');
 
       return {
         base,
@@ -43115,7 +43059,6 @@ const MKW_PresetStudioUi = (function () {
     function renderViewerModalHtml() {
       return MKW_PresetStudioTemplates.renderViewerModalHtml({
         viewerState,
-        pendingGuardSend,
         computeGlobalTokenBudget,
         getCurPresetName,
         stagedOps,
@@ -43884,7 +43827,7 @@ const MKW_PresetStudioUi = (function () {
       let userMsgIdx = -1;
       let turnHandoffBlock = '';
 
-      // 从「📎 文件篮」拉取全部已启用文件（不再按 80万 Token 静默跳过）
+      // 从「📎 文件篮」拉取全部已启用文件（不再按 100万 Token 静默跳过）
       const pickActiveBasketFiles = () => {
         const picked = [];
         for (let i = 0; i < basketFiles.length; i++) {
@@ -43916,31 +43859,14 @@ const MKW_PresetStudioUi = (function () {
       }
 
       const peekAttachments = pickActiveBasketFiles();
-      const guardBytes = typeof ATT_PRESEND_GUARD_BYTES === 'number' ? ATT_PRESEND_GUARD_BYTES : 5 * 1024 * 1024;
-      const guardTokens = typeof ATT_PRESEND_GUARD_TOKENS === 'number' ? ATT_PRESEND_GUARD_TOKENS : 1000000;
-      const enabledBasketBytes = peekAttachments.reduce((acc, a) => acc + (Number(a.bytes) || estBytes(a.content)), 0);
+      const hardCapTokens = typeof ATT_HARD_MAX_TOKENS === 'number' ? ATT_HARD_MAX_TOKENS : 1000000;
       const budgetSnap = computeGlobalTokenBudget();
       const directTotalTokens = budgetSnap.directTotal;
       const isPureCasualLike = peekText.length <= 16 && /^(早安|晚安|午安|你好|哈喽|嗨|在吗|在不在|hello|hi|hey|谢谢|好的|嗯嗯?|哈哈+)[\s！!。.~～?？]*$/i.test(peekText);
-      if (!forceMode && !isPureCasualLike && (enabledBasketBytes > guardBytes || directTotalTokens > guardTokens) && (peekAttachments.length > 0 || directTotalTokens > guardTokens)) {
-        const ptNow = getPresetToolsCfg();
-        if (reuseIdx < 0 && peekText && typeof MKW_DraftStore !== 'undefined') {
-          try { MKW_DraftStore.set('preset_ai_chat', peekText); } catch {}
-        }
-        const guardProfileMode = isPresetProfileModeNow();
-        pendingGuardSend = {
-          reuseIdx,
-          text: peekText,
-          isToolsOn: Boolean(ptNow.enabled) && !guardProfileMode,
-          isProfileMode: guardProfileMode,
-          directBytes: enabledBasketBytes,
-          directTokens: directTotalTokens,
-          fileCount: peekAttachments.length,
-          maxHistFloors,
-        };
-        viewerState = { mode: 'presend_guard' };
-        render();
-        return;
+      if (!forceMode && !isPureCasualLike && directTotalTokens > hardCapTokens) {
+        try {
+          showToast(`当前上下文约 ${(directTotalTokens / 10000).toFixed(1)}万 tokens，已超过 1M 参考线；若上游报错请自行取消部分勾选`, false, { duration: 4500 });
+        } catch {}
       }
 
       if (reuseIdx >= 0 && history[reuseIdx] && history[reuseIdx].role === 'user') {
@@ -45033,13 +44959,13 @@ const MKW_PresetStudioUi = (function () {
             personaCycle: psPmCycle,
           })
         : '';
-      const psMemWarnTxt = rb.memoryOver ? ` · ⚠️ 跨卡记忆 ` + fmtTok(rb.memoryTokens) + `（超过10万，仍可发送）` : '';
+      const psMemWarnTxt = rb.memoryOver ? ` · ⚠️ 跨卡记忆 ` + fmtTok(rb.memoryTokens) + `（超过30万，仍可发送）` : '';
       return `📊 预设 ${fmtTok(curTok + extTok)}（目 ${fmtTok(curTok)}${extTok > 0 ? ` + 参 ${fmtTok(extTok)}` : ''}）· 世界书 ${fmtTok(wbTok)}${hostTok > 0 ? ` · 正则脚本 ${fmtTok(hostTok)}` : ''}${attTok > 0 ? ` · 文件篮 ${fmtTok(attTok)}` : ''}${chatTok > 0 ? ` · 正文 ${fmtTok(chatTok)}` : ''}${psDualStat ? ` ｜ ${psDualStat}` : ''}${psMemWarnTxt}`;
     }
 
     function refreshPresetChatFast(opts = {}) {
       try {
-        if (topPanelOpen || drawerMode || viewerState || pendingGuardSend) return false;
+        if (topPanelOpen || drawerMode || viewerState) return false;
         if (pendingImages.length > 0) return false;
         const chatEl = container.querySelector('#mkw_ps_chat');
         if (!chatEl) return false;
@@ -45073,6 +44999,26 @@ const MKW_PresetStudioUi = (function () {
         return false;
       }
     }
+
+    // 跨页删除共享文件库文件时，同步把统筹历史里同名附件休眠，避免继续携带已删除正文
+    const syncMutedBasketToHistory = async (targetNames = null) => {
+      let touched = false;
+      const nameSet = Array.isArray(targetNames) ? new Set(targetNames.map((n) => String(n || ''))) : null;
+      for (const hm of history) {
+        if (!hm || hm.role !== 'user' || !Array.isArray(hm.sentAttachments)) continue;
+        for (const sa of hm.sentAttachments) {
+          if (!sa) continue;
+          if (!nameSet || nameSet.has(String(sa.name || ''))) {
+            if (!sa.muted || sa.content) {
+              sa.muted = true;
+              if (sa.content) delete sa.content;
+              touched = true;
+            }
+          }
+        }
+      }
+      if (touched) await persistSession();
+    };
 
     function render(renderOpts = {}) {
       const previousChat = container.querySelector('#mkw_ps_chat');
@@ -45720,24 +45666,6 @@ const MKW_PresetStudioUi = (function () {
           if (fk) drawerFoldState[fk] = Boolean(det.open);
         });
       });
-      const syncMutedBasketToHistory = async (targetNames = null) => {
-        let touched = false;
-        const nameSet = Array.isArray(targetNames) ? new Set(targetNames.map((n) => String(n || ''))) : null;
-        for (const hm of history) {
-          if (!hm || hm.role !== 'user' || !Array.isArray(hm.sentAttachments)) continue;
-          for (const sa of hm.sentAttachments) {
-            if (!sa) continue;
-            if (!nameSet || nameSet.has(String(sa.name || ''))) {
-              if (!sa.muted || sa.content) {
-                sa.muted = true;
-                if (sa.content) delete sa.content;
-                touched = true;
-              }
-            }
-          }
-        }
-        if (touched) await persistSession();
-      };
       container.querySelector('#mkw_ps_basket_enable_all')?.addEventListener('click', async () => {
         basketFiles.forEach((bf) => { bf.enabled = true; });
         await persistBasket();
@@ -46268,75 +46196,9 @@ const MKW_PresetStudioUi = (function () {
         viewerState = { mode: 'budget_breakdown' };
         render();
       });
-      const closeGuardModal = () => {
-        const draftToRestore = (pendingGuardSend && typeof pendingGuardSend.text === 'string' && !(pendingGuardSend.reuseIdx >= 0))
-          ? pendingGuardSend.text
-          : '';
-        pendingGuardSend = null;
-        viewerState = null;
-        if (draftToRestore) {
-          if (typeof MKW_DraftStore !== 'undefined') {
-            try { MKW_DraftStore.set('preset_ai_chat', draftToRestore); } catch {}
-          }
-          const inpBefore = container.querySelector('#mkw_ps_input');
-          if (inpBefore) inpBefore.value = draftToRestore;
-        }
-        render();
-        if (draftToRestore) {
-          const inpAfter = container.querySelector('#mkw_ps_input');
-          if (inpAfter) inpAfter.value = draftToRestore;
-        }
-      };
-      container.querySelector('#mkw_ps_guard_cancel')?.addEventListener('click', closeGuardModal);
-      container.querySelector('#mkw_ps_guard_cancel_btn')?.addEventListener('click', closeGuardModal);
-      container.querySelector('#mkw_ps_guard_index')?.addEventListener('click', () => {
-        if (isPresetProfileModeNow()) {
-          notify('当前为酒馆连接预设（Profile）模式，不支持工具按需目录精读。请切换到「自定义 API」并开启统筹工具，或精简/移除超大文件后再发送。', 'warning');
-          closeGuardModal();
-          return;
-        }
-        const g = pendingGuardSend;
-        const curPt = getPresetToolsCfg();
-        if (!Array.isArray(curPt.selected) || !curPt.selected.includes('read_file_basket')) {
-          const nextSel = Array.from(new Set([...(curPt.selected || []), 'read_file_basket']));
-          savePresetToolsCfg({ enabled: true, selected: nextSel });
-        }
-        pendingGuardSend = null;
-        viewerState = null;
-        render();
-        if (g) handleSend(g.reuseIdx, { forceMode: 'index', maxHistFloors: g.maxHistFloors || 0, overrideText: g.text || '' });
-      });
-      container.querySelector('#mkw_ps_guard_enable_tools')?.addEventListener('click', () => {
-        if (isPresetProfileModeNow()) {
-          notify('当前为酒馆连接预设（Profile）模式，不支持工具按需目录精读。请切换到「自定义 API」并开启统筹工具，或精简/移除超大文件后再发送。', 'warning');
-          closeGuardModal();
-          return;
-        }
-        const g = pendingGuardSend;
-        const curPt = getPresetToolsCfg();
-        const nextSel = Array.from(new Set([...(curPt.selected || []), 'read_file_basket']));
-        savePresetToolsCfg({ enabled: true, selected: nextSel });
-        pendingGuardSend = null;
-        viewerState = null;
-        notify('已自动开启统筹工具并启用「文件篮精读」，按需目录发送中…', 'success');
-        render();
-        if (g) handleSend(g.reuseIdx, { forceMode: 'index', maxHistFloors: g.maxHistFloors || 0, overrideText: g.text || '' });
-      });
-      container.querySelector('#mkw_ps_guard_direct')?.addEventListener('click', () => {
-        const g = pendingGuardSend;
-        pendingGuardSend = null;
-        viewerState = null;
-        render();
-        if (g) handleSend(g.reuseIdx, { forceMode: 'direct', maxHistFloors: g.maxHistFloors || 0, overrideText: g.text || '' });
-      });
 
       // 绑定查看/编辑弹窗事件
       container.querySelector('#mkw_ps_v_close')?.addEventListener('click', () => {
-        if (viewerState?.mode === 'presend_guard' && pendingGuardSend) {
-          closeGuardModal();
-          return;
-        }
-        pendingGuardSend = null;
         viewerState = null;
         render();
       });
@@ -46474,12 +46336,12 @@ const MKW_PresetStudioUi = (function () {
         const files = Array.from(filesInput || []);
         if (files.length === 0) return;
         let added = 0;
-        const warnCap = typeof ATT_WARN_TOKENS === 'number' ? ATT_WARN_TOKENS : 350000;
-        const singleMaxBytes = typeof ATT_SINGLE_FILE_MAX_BYTES === 'number' ? ATT_SINGLE_FILE_MAX_BYTES : 10 * 1024 * 1024;
-        const basketMaxBytes = typeof ATT_BASKET_TOTAL_MAX_BYTES === 'number' ? ATT_BASKET_TOTAL_MAX_BYTES : 25 * 1024 * 1024;
+        const warnCap = typeof ATT_WARN_TOKENS === 'number' ? ATT_WARN_TOKENS : 800000;
+        const singleMaxBytes = typeof ATT_SINGLE_FILE_MAX_BYTES === 'number' ? ATT_SINGLE_FILE_MAX_BYTES : 25 * 1024 * 1024;
+        const basketMaxBytes = typeof ATT_BASKET_TOTAL_MAX_BYTES === 'number' ? ATT_BASKET_TOTAL_MAX_BYTES : 50 * 1024 * 1024;
         for (const f of files) {
           if (f.size > singleMaxBytes) {
-            notify(`文件「${f.name}」超过 10MB 读取保护上限，已跳过`, 'error');
+            notify(`文件「${f.name}」超过 ${Math.round(singleMaxBytes / 1024 / 1024)}MB 读取保护上限，已跳过`, 'error');
             continue;
           }
           const curBasketBytes = basketFiles.reduce((acc, bf) => {
@@ -46487,7 +46349,7 @@ const MKW_PresetStudioUi = (function () {
             return acc + (Number(bf.bytes) > 0 ? Number(bf.bytes) : estBytes(bf.content));
           }, 0);
           if (curBasketBytes + f.size > basketMaxBytes) {
-            notify('文件篮总容量已达 25MB 上限，请先移除不需要的文件后再上传', 'error');
+            notify(`文件篮总容量已达 ${Math.round(basketMaxBytes / 1024 / 1024)}MB 上限，请先移除不需要的文件后再上传`, 'error');
             continue;
           }
           try {
@@ -47840,7 +47702,7 @@ function renderWorkbenchRefsDrawerHtml() {
           <button type="button" class="tr-btn xs sec" id="tr_wb_refs_close_btn" style="${btnStyle}">收起</button>
         </div>
       </div>
-      <div class="tr-muted" style="font-size:10.5px;line-height:1.4;">上传内容进入共享文件库；× 仅取消策划本卡引用（不影响统筹），🗑️ 从共享库永久删除（单文件上限 10MB）。共享库共 ${lib.length} 份。</div>
+      <div class="tr-muted" style="font-size:10.5px;line-height:1.4;">上传内容进入共享文件库；× 仅取消策划本卡引用（不影响统筹），🗑️ 从共享库永久删除（单文件上限 25MB）。共享库共 ${lib.length} 份。</div>
       <div id="tr_wb_refs_list" style="display:flex;flex-direction:column;gap:4px;">${basketRows}</div>
       ${sharedExtra.length > 0 ? `
       <div style="border-top:1px dashed var(--tr-bd);padding-top:5px;display:flex;flex-direction:column;gap:4px;">
@@ -47955,8 +47817,18 @@ async function refreshWorkbenchRefsDrawer(modal) {
     e.target.value = '';
     if (files.length === 0) return;
     const inputs = [];
+    const basketMaxBytes = typeof ATT_BASKET_TOTAL_MAX_BYTES === 'number' ? ATT_BASKET_TOTAL_MAX_BYTES : 50 * 1024 * 1024;
+    const existingLib = (typeof MKW_FileLibrary !== 'undefined' && typeof MKW_FileLibrary.getCached === 'function') ? (MKW_FileLibrary.getCached() || []) : [];
+    const fileBytes = (x) => Number(x?.bytes) > 0 ? Number(x.bytes) : (Number(x?.size) > 0 ? Number(x.size) : String(x?.content || '').length);
     for (const f of files) {
-      if (f.size > 10 * 1024 * 1024) { showToast('文件「' + f.name + '」超过 10MB 上限，已跳过', true); continue; }
+      const singleMaxBytes = typeof ATT_SINGLE_FILE_MAX_BYTES === 'number' ? ATT_SINGLE_FILE_MAX_BYTES : 25 * 1024 * 1024;
+      if (f.size > singleMaxBytes) { showToast('文件「' + f.name + '」超过 ' + Math.round(singleMaxBytes / 1024 / 1024) + 'MB 上限，已跳过', true); continue; }
+      const usedBytes = existingLib.filter((x) => x && x.name !== f.name).reduce((acc, x) => acc + fileBytes(x), 0)
+        + inputs.filter((x) => x.name !== f.name).reduce((acc, x) => acc + fileBytes(x), 0);
+      if (usedBytes + f.size > basketMaxBytes) {
+        showToast('共享文件库总容量已达 ' + Math.round(basketMaxBytes / 1024 / 1024) + 'MB 上限，已跳过「' + f.name + '」', true);
+        continue;
+      }
       try { inputs.push({ name: f.name, content: await f.text(), bytes: f.size, enabled: true }); } catch {}
     }
     if (inputs.length === 0) return;
@@ -49759,7 +49631,7 @@ function bindWbChatMsgHandlers(rootEl, modal) {
       if (activeChatCardKey) saveCardChatSession(activeChatCardKey, chatHistory, chatSummary).catch(() => {});
       showToast(att.muted
         ? `已休眠「${att.name}」，后续对话不再发送全文（点 ↻ 可随时唤醒）`
-        : `已唤醒「${att.name}」，下轮对话将在 80万 Token 预算内自动带上`);
+        : `已唤醒「${att.name}」，下轮对话将在 100万 Token 预算内自动带上`);
       updateWbBudgetBadge(modal);
       renderChatLog(modal);
     });
@@ -50549,7 +50421,7 @@ function renderSettingsTab(modal, opts = null) {
     modal.querySelector('#tr_ep_key').value = ep.apiKey || '';
     modal.querySelector('#tr_ep_model').value = ep.model || '';
     modal.querySelector('#tr_ep_temp').value = ep.temperature ?? 1;
-    modal.querySelector('#tr_ep_maxtok').value = ep.maxTokens ?? 65536;
+    modal.querySelector('#tr_ep_maxtok').value = ep.maxTokens ?? 60000;
     const stEl = modal.querySelector('#tr_ep_stream');
     const stTempEl = modal.querySelector('#tr_ep_send_temp');
     if (stEl) stEl.checked = ep.stream !== false;
@@ -53106,10 +52978,10 @@ function ensureModalMounted() {
                 <input id="tr_ep_temp" class="tr-input" type="number" step="0.1" min="0" max="2" />
               </label>
               <label class="tr-label">最大输出 Token
-                <input id="tr_ep_maxtok" class="tr-input" type="number" step="500" min="256" max="200000" />
+                <input id="tr_ep_maxtok" class="tr-input" type="number" step="500" min="0" max="60000" placeholder="0/留空=不传" />
               </label>
             </div>
-            <div class="tr-muted">回复被拦腰截断时，把最大输出 Token 调大。</div>
+            <div class="tr-muted">最大 60000；填 0 或留空表示不传 max_tokens（由接口默认控制）。</div>
             <div class="tr-row">
               <label class="tr-chk"><input id="tr_ep_stream" type="checkbox" /> 流式输出（边写边显示）</label>
               <label class="tr-chk"><input id="tr_ep_send_temp" type="checkbox" /> 发送温度</label>
@@ -54753,8 +54625,10 @@ function bindChatInputEvents(modal) {
       return `~${v}`;
     };
     const imgCap = (typeof ATT_IMAGE_SLIDING_WINDOW === 'number' && ATT_IMAGE_SLIDING_WINDOW > 0) ? ATT_IMAGE_SLIDING_WINDOW : 4;
-    const lvColor = b.total > 800000 ? '#dc2626' : (b.total >= 350000 ? '#d97706' : 'var(--tr-tx)');
-    const lvLabel = b.total > 800000 ? '极高（>80万）' : (b.total >= 350000 ? '偏高（≥35万）' : '正常（<35万）');
+    const hardCap = typeof ATT_HARD_MAX_TOKENS === 'number' ? ATT_HARD_MAX_TOKENS : 1000000;
+    const warnCap = typeof ATT_WARN_TOKENS === 'number' ? ATT_WARN_TOKENS : 800000;
+    const lvColor = b.total > hardCap ? '#dc2626' : (b.total >= warnCap ? '#d97706' : 'var(--tr-tx)');
+    const lvLabel = b.total > hardCap ? '极高（>100万）' : (b.total >= warnCap ? '偏高（≥80万）' : '正常（<80万）');
     const rows = [
       { label: '基础底座（系统提示词 + 人设 + 压缩备忘）', val: fmtWan(b.baseTokens) },
       { label: '角色卡本体 + 已勾选世界书', val: fmtWan(b.ctxTokens) },
@@ -54764,7 +54638,7 @@ function bindChatInputEvents(modal) {
       { label: `当前人设可见对话历史（保留最近 ${b.histKeepRounds || 0} 轮窗口）`, val: fmtWan(b.histTokens) },
       { label: '待发送输入与文本附件', val: fmtWan(b.pendingTokens) },
       { label: `图片上下文（待发 + 历史自动保留，当前 ${b.retainedImgCount}/${imgCap} 张）`, val: fmtWan(b.imgTokens) },
-      ...(b.memoryTokens > 0 ? [{ label: '跨卡记忆注入（超过10万仅提醒，仍可发送）', val: fmtWan(b.memoryTokens) }] : []),
+      ...(b.memoryTokens > 0 ? [{ label: '跨卡记忆注入（超过30万仅提醒，仍可发送）', val: fmtWan(b.memoryTokens) }] : []),
     ];
     const overlay = doc.createElement('div');
     overlay.id = 'mkw_wb_budget_viewer';
@@ -54853,6 +54727,11 @@ function bindChatInputEvents(modal) {
         }
       } catch {}
       if (!txt && pendingAttachments.length === 0 && !hasPendingHandoffNow) return showToast('请先输入指令或上传附件', true);
+      const wbBudgetNow = typeof updateWbBudgetBadge === 'function' ? updateWbBudgetBadge(modal) : null;
+      const wbHardCap = typeof ATT_HARD_MAX_TOKENS === 'number' ? ATT_HARD_MAX_TOKENS : 1000000;
+      if (wbBudgetNow && wbBudgetNow.total > wbHardCap) {
+        showToast(`当前上下文约 ${(wbBudgetNow.total / 10000).toFixed(1)}万 tokens，已超过 1M 参考线；若上游报错请自行取消部分勾选或休眠文件`, false, { duration: 4500 });
+      }
       inp.value = '';
       try { inp.blur?.(); } catch {}
       try { if (typeof MKW_DraftStore !== 'undefined') MKW_DraftStore.clear(getCardScopedDraftKey()); } catch {}
@@ -54898,8 +54777,9 @@ function bindChatInputEvents(modal) {
         break;
       }
       const name = file.name || 'attachment';
-      if (Number(file.size) > 10 * 1024 * 1024) {
-        showToast(`文件「${name}」超过 10MB 单文件内存保护上限，已跳过`, true);
+      const singleMaxBytes = typeof ATT_SINGLE_FILE_MAX_BYTES === 'number' ? ATT_SINGLE_FILE_MAX_BYTES : 25 * 1024 * 1024;
+      if (Number(file.size) > singleMaxBytes) {
+        showToast(`文件「${name}」超过 ${Math.round(singleMaxBytes / 1024 / 1024)}MB 单文件内存保护上限，已跳过`, true);
         continue;
       }
       const isImg = (file.type && file.type.startsWith('image/')) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(name);
@@ -55080,7 +54960,7 @@ function bindSettingsEvents(modal) {
       model: '',
       models: [],
       temperature: 1,
-      maxTokens: 65536,
+      maxTokens: 60000,
       stream: true,
       sendTemperature: true,
     };
@@ -55140,7 +55020,14 @@ function bindSettingsEvents(modal) {
         apiKey: modal.querySelector('#tr_ep_key').value.trim(),
         model: modal.querySelector('#tr_ep_model').value.trim(),
         temperature: tVal !== '' && Number.isFinite(Number(tVal)) ? Number(tVal) : 1,
-        maxTokens: Number(modal.querySelector('#tr_ep_maxtok').value) || 65536,
+        maxTokens: (() => {
+          const raw = modal.querySelector('#tr_ep_maxtok').value;
+          if (raw === '' || raw === null || raw === undefined) return 0;
+          const n = Number(raw);
+          if (!Number.isFinite(n)) return 60000;
+          if (n <= 0) return 0;
+          return Math.min(60000, Math.round(n));
+        })(),
       };
       if (stEl) patch.stream = stEl.checked;
       if (stTempEl) patch.sendTemperature = stTempEl.checked;
@@ -56220,10 +56107,10 @@ function renderFloorControls(modal) {
   } else if (mode === 'recent') {
     box.innerHTML = `
       <label class="tr-label">最近层数
-        <input id="tr_floor_recent" class="tr-input" type="number" min="1" max="50" value="${Number(cfg.context.recentFloors) || 6}" />
+        <input id="tr_floor_recent" class="tr-input" type="number" min="1" value="${Number(cfg.context.recentFloors) || 6}" />
       </label>`;
     box.querySelector('#tr_floor_recent').addEventListener('change', (e) => {
-      const nextVal = Math.max(1, Math.min(50, Number(e.target.value) || 6));
+      const nextVal = Math.max(1, Number(e.target.value) || 6);
       cfg = updateConfig((draft) => {
         if (!draft.context || typeof draft.context !== 'object') draft.context = {};
         draft.context.recentFloors = nextVal;
@@ -56891,7 +56778,7 @@ function updateWbBudgetBadge(modal) {
   const memoryTokens = _wbMemInjWarn.key === wbMemKey ? (Number(_wbMemInjWarn.tokens) || 0) : 0;
   const memoryWarnLimit = (typeof MKW_Personas !== 'undefined' && Number(MKW_Personas.PERSONA_MEMORY_INJECTION_WARN_TOKENS) > 0)
     ? Number(MKW_Personas.PERSONA_MEMORY_INJECTION_WARN_TOKENS)
-    : 100000;
+    : 300000;
   const memoryOver = memoryTokens > memoryWarnLimit;
 
   // 1. 基础提示词 + 压缩备忘估算
@@ -57036,7 +56923,7 @@ function updateWbBudgetBadge(modal) {
         if (!wantPreset.has(id)) continue;
         techCount++;
         const body = String(p.content || '');
-        techTokens += estFn(body.length > 16000 ? body.slice(0, 16000) : body);
+        techTokens += estFn(body);
       }
     }
     if ((wantRx.size > 0 || wantSc.size > 0) && typeof inspectCurrentCharacterCard === 'function') {
@@ -57049,14 +56936,14 @@ function updateWbBudgetBadge(modal) {
           if (!wantRx.has(id)) continue;
           techCount++;
           const body = String(r.findRegex || '') + String(r.replaceString || '');
-          techTokens += estFn(body.length > 16000 ? body.slice(0, 16000) : body);
+          techTokens += estFn(body);
         }
         for (const sc of scripts) {
           const id = String(sc.id || sc.name || '');
           if (!wantSc.has(id)) continue;
           techCount++;
           const body = String(sc.content || '');
-          techTokens += estFn(body.length > 16000 ? body.slice(0, 16000) : body);
+          techTokens += estFn(body);
         }
       }
     }
@@ -57090,12 +56977,14 @@ function updateWbBudgetBadge(modal) {
     const label = total >= 10000
       ? `约 ${(total / 10000).toFixed(1)}万 tok`
       : (total >= 1000 ? `约 ${(total / 1000).toFixed(1)}K tok` : `约 ${total} tok`);
-    badge.textContent = label + (memoryOver ? ' · ⚠️记忆超10万' : '');
-    badge.title = '点击查看当前上下文 Token 估算明细' + (memoryTokens > 0 ? ' · 跨卡记忆 ' + Math.round(memoryTokens) + ' tok' + (memoryOver ? '（超过10万，仍可发送）' : '') : '');
-    if (total > 800000) {
+    const hardCap = typeof ATT_HARD_MAX_TOKENS === 'number' ? ATT_HARD_MAX_TOKENS : 1000000;
+    const warnCap = typeof ATT_WARN_TOKENS === 'number' ? ATT_WARN_TOKENS : 800000;
+    badge.textContent = label + (memoryOver ? ' · ⚠️记忆超30万' : '');
+    badge.title = '点击查看当前上下文 Token 估算明细' + (memoryTokens > 0 ? ' · 跨卡记忆 ' + Math.round(memoryTokens) + ' tok' + (memoryOver ? '（超过30万，仍可发送）' : '') : '');
+    if (total > hardCap) {
       badge.style.color = '#dc2626';
       badge.style.borderColor = 'rgba(220,38,38,0.5)';
-    } else if (total >= 350000 || memoryOver) {
+    } else if (total >= warnCap || memoryOver) {
       badge.style.color = '#d97706';
       badge.style.borderColor = 'rgba(217,119,6,0.45)';
     } else {
@@ -57183,7 +57072,7 @@ async function autoCompressChatMemoryIfNeeded(modal) {
       m.archivedInSummary = true;
     }
     const merged = [chatSummary, lines.join('\n')].filter(Boolean).join('\n');
-    chatSummary = typeof trimMemoryLines === 'function' ? trimMemoryLines(merged, 8000) : merged.slice(-8000);
+    chatSummary = typeof trimMemoryLines === 'function' ? trimMemoryLines(merged, 100000) : merged.slice(-100000);
     schedulePersistChatSession();
     if (modal) renderChatLog(modal);
     return;
@@ -57194,7 +57083,7 @@ async function autoCompressChatMemoryIfNeeded(modal) {
   autoCompressingMem = true;
   const cardKeyAtStart = activeChatCardKey;
   try {
-    const transcript = toArchive.map((m) => `${tagOf(m)}：${slimHistoricalReply(m.content).slice(0, 2000)}`).join('\n\n');
+    const transcript = toArchive.map((m) => `${tagOf(m)}：${slimHistoricalReply(m.content)}`).join('\n\n');
     const sumPrompt = typeof buildMemoryCompressionMessages === 'function'
       ? buildMemoryCompressionMessages('card_mod', chatSummary, transcript)
       : [
@@ -57505,7 +57394,7 @@ async function buildChatTurnSystemPrompt({ userText, std, fullCtx, curChatCardKe
                 const id = String(p.identifier || p.id || ('pm_' + pi));
                 if (!wantPreset.has(id)) continue;
                 const body = String(p.content || '');
-                parts.push('【当前预设条目】' + String(p.name || id) + '（id: ' + id + '）\n' + (body.length > 16000 ? body.slice(0, 16000) + '\n…（已截断）' : body));
+                parts.push('【当前预设条目】' + String(p.name || id) + '（id: ' + id + '）\n' + body);
               }
             } catch {}
           }
@@ -57517,13 +57406,13 @@ async function buildChatTurnSystemPrompt({ userText, std, fullCtx, curChatCardKe
               const id = String(r.id || r.scriptName || '');
               if (!wantRx.has(id)) continue;
               const body = String(r.replaceString || '');
-              parts.push('【角色卡局部正则】' + (r.scriptName || id) + (r.disabled ? '（已停用）' : '') + ' findRegex: ' + String(r.findRegex || '') + '\nreplaceString:\n' + (body.length > 16000 ? body.slice(0, 16000) + '\n…（已截断）' : body));
+              parts.push('【角色卡局部正则】' + (r.scriptName || id) + (r.disabled ? '（已停用）' : '') + ' findRegex: ' + String(r.findRegex || '') + '\nreplaceString:\n' + body);
             }
             for (const sc of scripts) {
               const id = String(sc.id || sc.name || '');
               if (!wantSc.has(id)) continue;
               const body = String(sc.content || '');
-              parts.push('【角色卡局部脚本】' + (sc.name || id) + (sc.enabled === false ? '（已停用）' : '') + '\n' + (body.length > 16000 ? body.slice(0, 16000) + '\n…（已截断）' : body));
+              parts.push('【角色卡局部脚本】' + (sc.name || id) + (sc.enabled === false ? '（已停用）' : '') + '\n' + body);
             }
           }
           if (parts.length > 0) plannerTechBlock = '【本轮手动勾选带入全文的技术资产（谨慎修改，写入需走操作协议/预览确认/禁删）】\n' + parts.join('\n---\n') + '\n【/技术资产】';
@@ -57704,17 +57593,8 @@ async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCo
       return false;
     });
 
-    // 按安全预算从最新轮次往回倒推保活历史文本附件，并计算全自动 4 图滑动窗口
-    const estAttFn = typeof estimateAttachmentTokens === 'function' ? estimateAttachmentTokens : (t) => Math.ceil(String(t || '').length / 3);
-    const attBudgetCap = typeof ATT_HISTORY_BUDGET_TOKENS === 'number' ? ATT_HISTORY_BUDGET_TOKENS : 800000;
+    // 1M 上下文策略：历史文本附件不再按预算自动折叠，仅保留显式休眠/闲聊轻装；图片沿用明确的 4 图滑动窗口
     const imgWindowCap = (typeof ATT_IMAGE_SLIDING_WINDOW === 'number' && ATT_IMAGE_SLIDING_WINDOW > 0) ? ATT_IMAGE_SLIDING_WINDOW : 4;
-    let wbUsedTokens = estAttFn(systemPrompt) + estAttFn(chatSummary);
-    visibleActivePool.forEach((m, idx) => {
-      const isRecent = idx >= visibleActivePool.length - 4;
-      const t = m.role === 'assistant' && !isRecent ? slimHistoricalReply(m.content) : String(m.content || '');
-      wbUsedTokens += estAttFn(t);
-    });
-    let wbRemainBudget = Math.max(0, attBudgetCap - wbUsedTokens);
     const wbAliveFlags = visibleActivePool.map(() => new Set());
     const wbAliveImgFlags = visibleActivePool.map(() => new Set());
     let wbKeptImgCount = 0;
@@ -57729,15 +57609,10 @@ async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCo
         if (a.kind === 'text' && a.text) {
           if (isLatestUser) {
             wbAliveFlags[i].add(j);
-            wbRemainBudget = Math.max(0, wbRemainBudget - (Number(a.tokens) || estAttFn(a.text)));
             continue;
           }
           if (a.muted) continue;
-          const toks = Number(a.tokens) || estAttFn(a.text);
-          if (toks <= wbRemainBudget) {
-            wbRemainBudget -= toks;
-            wbAliveFlags[i].add(j);
-          }
+          wbAliveFlags[i].add(j);
         } else if (a.kind === 'image' && a.dataUrl) {
           if (!allowHistImgInMode) continue;
           if (isLatestUser) {
@@ -57784,7 +57659,7 @@ async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCo
             if (!wbUseCasualRoute && wbAliveFlags[idx].has(j) && a.text) {
               aliveTextBlocks.push(`<用户上传附件 filename="${a.name}">\n${a.text}\n</用户上传附件>`);
             } else {
-              foldedNames.push(`${a.name}${wbUseCasualRoute ? '（闲聊模式已省略正文）' : (a.muted ? '（已休眠）' : '（超预算自动折叠）')}`);
+              foldedNames.push(`${a.name}${wbUseCasualRoute ? '（闲聊模式已省略正文）' : (a.muted ? '（已休眠）' : '（无正文）')}`);
             }
           } else if (a.kind === 'image') {
             if (wbAliveImgFlags[idx].has(j) && a.dataUrl) {
@@ -63907,7 +63782,7 @@ const MKW_Undercurrent = (() => {
         const st = getScopeState();
         reconcileRollback(st);
       } catch (e) {
-        logWarn('handleMessageDeleted 异常', e);
+        console.warn('[幕后工坊·暗流] handleMessageDeleted 异常:', e);
       }
     }, 80);
   }

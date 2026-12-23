@@ -51,7 +51,7 @@ function bindSettingsEvents(modal) {
       model: '',
       models: [],
       temperature: 1,
-      maxTokens: 65536,
+      maxTokens: 60000,
       stream: true,
       sendTemperature: true,
     };
@@ -111,7 +111,14 @@ function bindSettingsEvents(modal) {
         apiKey: modal.querySelector('#tr_ep_key').value.trim(),
         model: modal.querySelector('#tr_ep_model').value.trim(),
         temperature: tVal !== '' && Number.isFinite(Number(tVal)) ? Number(tVal) : 1,
-        maxTokens: Number(modal.querySelector('#tr_ep_maxtok').value) || 65536,
+        maxTokens: (() => {
+          const raw = modal.querySelector('#tr_ep_maxtok').value;
+          if (raw === '' || raw === null || raw === undefined) return 0;
+          const n = Number(raw);
+          if (!Number.isFinite(n)) return 60000;
+          if (n <= 0) return 0;
+          return Math.min(60000, Math.round(n));
+        })(),
       };
       if (stEl) patch.stream = stEl.checked;
       if (stTempEl) patch.sendTemperature = stTempEl.checked;

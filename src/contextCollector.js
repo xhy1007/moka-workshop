@@ -142,7 +142,7 @@ function extractChatFloors(ctxCfg) {
       picked.push({ id: i, role: m.is_user ? '玩家' : (m.name || 'AI'), text: body });
     }
   } else {
-    const want = Math.max(1, Math.min(50, Number(ctxCfg.recentFloors) || 6));
+    const want = Math.max(1, Number(ctxCfg.recentFloors) || 6);
     for (let i = chat.length - 1; i >= 0 && picked.length < want; i--) {
       if (skipZero && i === 0) continue;
       const m = chat[i];
@@ -248,13 +248,13 @@ async function collectFullContext(cfg) {
       ? ch.data.alternate_greetings
       : (Array.isArray(ch.alternate_greetings) ? ch.alternate_greetings : []);
     const cardParts = [];
-    if (desc) cardParts.push(`[field:description] 描述：\n${desc.slice(0, 6000)}`);
-    if (pers) cardParts.push(`[field:personality] 性格：\n${pers.slice(0, 1500)}`);
-    if (scen) cardParts.push(`[field:scenario] 场景：\n${scen.slice(0, 1500)}`);
-    if (firstMes) cardParts.push(`[field:first_mes] 开场白：\n${firstMes.slice(0, 8000)}`);
-    if (mesEx) cardParts.push(`[field:mes_example] 对话示例：\n${mesEx.slice(0, 3000)}`);
+    if (desc) cardParts.push(`[field:description] 描述：\n${desc}`);
+    if (pers) cardParts.push(`[field:personality] 性格：\n${pers}`);
+    if (scen) cardParts.push(`[field:scenario] 场景：\n${scen}`);
+    if (firstMes) cardParts.push(`[field:first_mes] 开场白：\n${firstMes}`);
+    if (mesEx) cardParts.push(`[field:mes_example] 对话示例：\n${mesEx}`);
     if (altGreetings.length > 0) {
-      const agLines = altGreetings.slice(0, 12).map((g, i) => `  - [index:${i}] ${String(g || '').trim().slice(0, 4000)}`);
+      const agLines = altGreetings.map((g, i) => `  - [index:${i}] ${String(g || '').trim()}`);
       cardParts.push(`[field:alternate_greetings] 备选开场白（共 ${altGreetings.length} 条）：\n${agLines.join('\n')}`);
     }
     if (cardParts.length > 0) {
@@ -389,9 +389,8 @@ async function collectFullContext(cfg) {
       const tEntries = Object.values(tData?.entries || {}).filter(Boolean);
       if (tEntries.length > 0) {
         const sorted = typeof sortEntriesInHostOrder === 'function' ? sortEntriesInHostOrder(tData.entries) : tEntries;
-        const maxRows = 600;
         const isDbEntry = (e) => { try { return typeof isPluginDataLoreEntry === 'function' && isPluginDataLoreEntry(e); } catch { return false; } };
-        const rows = sorted.slice(0, maxRows).map((e) => {
+        const rows = sorted.map((e) => {
           const title = String(e.comment || e.name || '').trim() || '未命名条目';
           const dbTag = isDbEntry(e) ? ' [数据库/插件]' : (/^元信息[_：:]/.test(title) ? ' [元信息]' : '');
           const dis = e.disable ? ' [已禁用]' : '';
@@ -401,7 +400,7 @@ async function collectFullContext(cfg) {
           return `[uid:${e.uid}] displayIndex:${disp} order:${od} position:${pos} 标题:${title}${dbTag}${dis}`;
         });
         const dbCount = tEntries.filter(isDbEntry).length;
-        sections.push(`<目标世界书结构 name="${targetBook}" 条目数="${tEntries.length}" 数据库条目="${dbCount}">\n${rows.join('\n')}${sorted.length > maxRows ? `\n…（仅显示前 ${maxRows} 条，共 ${sorted.length} 条）` : ''}\n</目标世界书结构>`);
+        sections.push(`<目标世界书结构 name="${targetBook}" 条目数="${tEntries.length}" 数据库条目="${dbCount}">\n${rows.join('\n')}\n</目标世界书结构>`);
       }
     } catch {}
   }
@@ -409,11 +408,7 @@ async function collectFullContext(cfg) {
   // 4. 聊天上下文楼层
   const floorData = extractChatFloors(ctxCfg);
   if (floorData.count > 0) {
-    const MAX_CHAT_FLOOR_CHARS = 200000;
-    const safeFloorText = floorData.text.length > MAX_CHAT_FLOOR_CHARS
-      ? `…（更早楼层因超长已省略，以下保留最新 ${MAX_CHAT_FLOOR_CHARS} 字正文）\n${floorData.text.slice(-MAX_CHAT_FLOOR_CHARS)}`
-      : floorData.text;
-    sections.push(`<当前聊天上下文楼层 楼层="${floorData.floors.join(',')}" 共="${floorData.count}层" 优先级="动态实况高于静态世界书">\n${safeFloorText}\n</当前聊天上下文楼层>`);
+    sections.push(`<当前聊天上下文楼层 楼层="${floorData.floors.join(',')}" 共="${floorData.count}层" 优先级="动态实况高于静态世界书">\n${floorData.text}\n</当前聊天上下文楼层>`);
   }
 
   const fullText = sections.join('\n\n');

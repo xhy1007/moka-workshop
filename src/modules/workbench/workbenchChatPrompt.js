@@ -213,7 +213,7 @@ async function buildChatTurnSystemPrompt({ userText, std, fullCtx, curChatCardKe
                 const id = String(p.identifier || p.id || ('pm_' + pi));
                 if (!wantPreset.has(id)) continue;
                 const body = String(p.content || '');
-                parts.push('【当前预设条目】' + String(p.name || id) + '（id: ' + id + '）\n' + (body.length > 16000 ? body.slice(0, 16000) + '\n…（已截断）' : body));
+                parts.push('【当前预设条目】' + String(p.name || id) + '（id: ' + id + '）\n' + body);
               }
             } catch {}
           }
@@ -225,13 +225,13 @@ async function buildChatTurnSystemPrompt({ userText, std, fullCtx, curChatCardKe
               const id = String(r.id || r.scriptName || '');
               if (!wantRx.has(id)) continue;
               const body = String(r.replaceString || '');
-              parts.push('【角色卡局部正则】' + (r.scriptName || id) + (r.disabled ? '（已停用）' : '') + ' findRegex: ' + String(r.findRegex || '') + '\nreplaceString:\n' + (body.length > 16000 ? body.slice(0, 16000) + '\n…（已截断）' : body));
+              parts.push('【角色卡局部正则】' + (r.scriptName || id) + (r.disabled ? '（已停用）' : '') + ' findRegex: ' + String(r.findRegex || '') + '\nreplaceString:\n' + body);
             }
             for (const sc of scripts) {
               const id = String(sc.id || sc.name || '');
               if (!wantSc.has(id)) continue;
               const body = String(sc.content || '');
-              parts.push('【角色卡局部脚本】' + (sc.name || id) + (sc.enabled === false ? '（已停用）' : '') + '\n' + (body.length > 16000 ? body.slice(0, 16000) + '\n…（已截断）' : body));
+              parts.push('【角色卡局部脚本】' + (sc.name || id) + (sc.enabled === false ? '（已停用）' : '') + '\n' + body);
             }
           }
           if (parts.length > 0) plannerTechBlock = '【本轮手动勾选带入全文的技术资产（谨慎修改，写入需走操作协议/预览确认/禁删）】\n' + parts.join('\n---\n') + '\n【/技术资产】';

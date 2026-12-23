@@ -66,8 +66,6 @@ const MKW_PresetStudioUi = (function () {
       return MKW_PresetStudioHelpers.copyPlainText(text, okMsg, notify);
     }
 
-    let pendingGuardSend = null;
-
     // 目标预设本地草稿与勾选状态（支持任意切换酒馆预设静默修改，酒馆前台不切；默认 0 勾选）
     let targetPresetName = '';
     let curDraftPresetName = '';
@@ -369,8 +367,7 @@ const MKW_PresetStudioUi = (function () {
             try { cfgStr = JSON.stringify(v, null, 2); } catch { return; }
             if (cfgStr.length < 80) return;
             const isDis = disabledSet.has(`third-party/${k}`.toLowerCase()) || disabledSet.has(k.toLowerCase());
-            const clippedCfg = cfgStr.length > 24000 ? `${cfgStr.slice(0, 24000)}\n... (配置已截断，原长 ${cfgStr.length} 字符)` : cfgStr;
-            const content = `# 扩展配置（extensionSettings）：${k}\n状态：${isDis ? '已关闭' : '已启用'}\n\n\`\`\`json\n${clippedCfg}\n\`\`\``;
+            const content = `# 扩展配置（extensionSettings）：${k}\n状态：${isDis ? '已关闭' : '已启用'}\n\n\`\`\`json\n${cfgStr}\n\`\`\``;
             items.push({
               uid: `git_ext_cfg::${k}`,
               group: 'git_plugin',
@@ -460,10 +457,7 @@ const MKW_PresetStudioUi = (function () {
           for (const { srcUrl, code } of fetchedRaw) {
             if (fetchedFiles.length >= 2) break;
             if (code && code.trim()) {
-              const clipped = code.length > 90000
-                ? `${code.slice(0, 90000)}\n/* ... 已截断，原文件共 ${code.length} 字符 ... */`
-                : code;
-              fetchedFiles.push({ url: srcUrl, chars: code.length, code: clipped });
+              fetchedFiles.push({ url: srcUrl, chars: code.length, code });
             }
           }
 
@@ -474,14 +468,13 @@ const MKW_PresetStudioUi = (function () {
             `- 路径：${base}`,
           ];
           if (manifestTxt) {
-            sections.push(`## manifest.json\n\`\`\`json\n${manifestTxt.slice(0, 12000)}\n\`\`\``);
+            sections.push(`## manifest.json\n\`\`\`json\n${manifestTxt}\n\`\`\``);
           }
           if (item._gitConfig && Object.keys(item._gitConfig).length) {
             let cfgTxt = '';
             try { cfgTxt = JSON.stringify(item._gitConfig, null, 2); } catch (err) { storageWarning('hydrateGitPluginAsset', err); }
             if (cfgTxt) {
-              const clippedCfg = cfgTxt.length > 24000 ? `${cfgTxt.slice(0, 24000)}\n... (配置已截断，原长 ${cfgTxt.length} 字符)` : cfgTxt;
-              sections.push(`## extensionSettings 配置\n\`\`\`json\n${clippedCfg}\n\`\`\``);
+              sections.push(`## extensionSettings 配置\n\`\`\`json\n${cfgTxt}\n\`\`\``);
             }
           }
           if (fetchedFiles.length) {
@@ -1057,7 +1050,7 @@ const MKW_PresetStudioUi = (function () {
       const memoryTokens = _psMemInjWarn.key === psMemWarnKey ? (Number(_psMemInjWarn.tokens) || 0) : 0;
       const memoryWarnLimit = (typeof MKW_Personas !== 'undefined' && Number(MKW_Personas.PERSONA_MEMORY_INJECTION_WARN_TOKENS) > 0)
         ? Number(MKW_Personas.PERSONA_MEMORY_INJECTION_WARN_TOKENS)
-        : 100000;
+        : 300000;
       const memoryOver = memoryTokens > memoryWarnLimit;
 
       let curTok = 0;
@@ -1126,7 +1119,9 @@ const MKW_PresetStudioUi = (function () {
 
       const total = base + presets + worldbook + histTok + basket + images + memoryTokens;
       const directTotal = base + presets + worldbook + histTok + directBasketTokens + images + memoryTokens;
-      const level = total > 800000 ? 'high' : (total >= 350000 ? 'warn' : 'normal');
+      const hardCap = typeof ATT_HARD_MAX_TOKENS === 'number' ? ATT_HARD_MAX_TOKENS : 1000000;
+      const warnCap = typeof ATT_WARN_TOKENS === 'number' ? ATT_WARN_TOKENS : 800000;
+      const level = total > hardCap ? 'high' : (total >= warnCap ? 'warn' : 'normal');
 
       return {
         base,
@@ -1162,7 +1157,6 @@ const MKW_PresetStudioUi = (function () {
     function renderViewerModalHtml() {
       return MKW_PresetStudioTemplates.renderViewerModalHtml({
         viewerState,
-        pendingGuardSend,
         computeGlobalTokenBudget,
         getCurPresetName,
         stagedOps,
@@ -1931,7 +1925,7 @@ const MKW_PresetStudioUi = (function () {
       let userMsgIdx = -1;
       let turnHandoffBlock = '';
 
-      // 从「📎 文件篮」拉取全部已启用文件（不再按 80万 Token 静默跳过）
+      // 从「📎 文件篮」拉取全部已启用文件（不再按 100万 Token 静默跳过）
       const pickActiveBasketFiles = () => {
         const picked = [];
         for (let i = 0; i < basketFiles.length; i++) {
@@ -1963,31 +1957,14 @@ const MKW_PresetStudioUi = (function () {
       }
 
       const peekAttachments = pickActiveBasketFiles();
-      const guardBytes = typeof ATT_PRESEND_GUARD_BYTES === 'number' ? ATT_PRESEND_GUARD_BYTES : 5 * 1024 * 1024;
-      const guardTokens = typeof ATT_PRESEND_GUARD_TOKENS === 'number' ? ATT_PRESEND_GUARD_TOKENS : 1000000;
-      const enabledBasketBytes = peekAttachments.reduce((acc, a) => acc + (Number(a.bytes) || estBytes(a.content)), 0);
+      const hardCapTokens = typeof ATT_HARD_MAX_TOKENS === 'number' ? ATT_HARD_MAX_TOKENS : 1000000;
       const budgetSnap = computeGlobalTokenBudget();
       const directTotalTokens = budgetSnap.directTotal;
       const isPureCasualLike = peekText.length <= 16 && /^(早安|晚安|午安|你好|哈喽|嗨|在吗|在不在|hello|hi|hey|谢谢|好的|嗯嗯?|哈哈+)[\s！!。.~～?？]*$/i.test(peekText);
-      if (!forceMode && !isPureCasualLike && (enabledBasketBytes > guardBytes || directTotalTokens > guardTokens) && (peekAttachments.length > 0 || directTotalTokens > guardTokens)) {
-        const ptNow = getPresetToolsCfg();
-        if (reuseIdx < 0 && peekText && typeof MKW_DraftStore !== 'undefined') {
-          try { MKW_DraftStore.set('preset_ai_chat', peekText); } catch {}
-        }
-        const guardProfileMode = isPresetProfileModeNow();
-        pendingGuardSend = {
-          reuseIdx,
-          text: peekText,
-          isToolsOn: Boolean(ptNow.enabled) && !guardProfileMode,
-          isProfileMode: guardProfileMode,
-          directBytes: enabledBasketBytes,
-          directTokens: directTotalTokens,
-          fileCount: peekAttachments.length,
-          maxHistFloors,
-        };
-        viewerState = { mode: 'presend_guard' };
-        render();
-        return;
+      if (!forceMode && !isPureCasualLike && directTotalTokens > hardCapTokens) {
+        try {
+          showToast(`当前上下文约 ${(directTotalTokens / 10000).toFixed(1)}万 tokens，已超过 1M 参考线；若上游报错请自行取消部分勾选`, false, { duration: 4500 });
+        } catch {}
       }
 
       if (reuseIdx >= 0 && history[reuseIdx] && history[reuseIdx].role === 'user') {
@@ -3080,13 +3057,13 @@ const MKW_PresetStudioUi = (function () {
             personaCycle: psPmCycle,
           })
         : '';
-      const psMemWarnTxt = rb.memoryOver ? ` · ⚠️ 跨卡记忆 ` + fmtTok(rb.memoryTokens) + `（超过10万，仍可发送）` : '';
+      const psMemWarnTxt = rb.memoryOver ? ` · ⚠️ 跨卡记忆 ` + fmtTok(rb.memoryTokens) + `（超过30万，仍可发送）` : '';
       return `📊 预设 ${fmtTok(curTok + extTok)}（目 ${fmtTok(curTok)}${extTok > 0 ? ` + 参 ${fmtTok(extTok)}` : ''}）· 世界书 ${fmtTok(wbTok)}${hostTok > 0 ? ` · 正则脚本 ${fmtTok(hostTok)}` : ''}${attTok > 0 ? ` · 文件篮 ${fmtTok(attTok)}` : ''}${chatTok > 0 ? ` · 正文 ${fmtTok(chatTok)}` : ''}${psDualStat ? ` ｜ ${psDualStat}` : ''}${psMemWarnTxt}`;
     }
 
     function refreshPresetChatFast(opts = {}) {
       try {
-        if (topPanelOpen || drawerMode || viewerState || pendingGuardSend) return false;
+        if (topPanelOpen || drawerMode || viewerState) return false;
         if (pendingImages.length > 0) return false;
         const chatEl = container.querySelector('#mkw_ps_chat');
         if (!chatEl) return false;
@@ -3120,6 +3097,26 @@ const MKW_PresetStudioUi = (function () {
         return false;
       }
     }
+
+    // 跨页删除共享文件库文件时，同步把统筹历史里同名附件休眠，避免继续携带已删除正文
+    const syncMutedBasketToHistory = async (targetNames = null) => {
+      let touched = false;
+      const nameSet = Array.isArray(targetNames) ? new Set(targetNames.map((n) => String(n || ''))) : null;
+      for (const hm of history) {
+        if (!hm || hm.role !== 'user' || !Array.isArray(hm.sentAttachments)) continue;
+        for (const sa of hm.sentAttachments) {
+          if (!sa) continue;
+          if (!nameSet || nameSet.has(String(sa.name || ''))) {
+            if (!sa.muted || sa.content) {
+              sa.muted = true;
+              if (sa.content) delete sa.content;
+              touched = true;
+            }
+          }
+        }
+      }
+      if (touched) await persistSession();
+    };
 
     function render(renderOpts = {}) {
       const previousChat = container.querySelector('#mkw_ps_chat');
@@ -3767,24 +3764,6 @@ const MKW_PresetStudioUi = (function () {
           if (fk) drawerFoldState[fk] = Boolean(det.open);
         });
       });
-      const syncMutedBasketToHistory = async (targetNames = null) => {
-        let touched = false;
-        const nameSet = Array.isArray(targetNames) ? new Set(targetNames.map((n) => String(n || ''))) : null;
-        for (const hm of history) {
-          if (!hm || hm.role !== 'user' || !Array.isArray(hm.sentAttachments)) continue;
-          for (const sa of hm.sentAttachments) {
-            if (!sa) continue;
-            if (!nameSet || nameSet.has(String(sa.name || ''))) {
-              if (!sa.muted || sa.content) {
-                sa.muted = true;
-                if (sa.content) delete sa.content;
-                touched = true;
-              }
-            }
-          }
-        }
-        if (touched) await persistSession();
-      };
       container.querySelector('#mkw_ps_basket_enable_all')?.addEventListener('click', async () => {
         basketFiles.forEach((bf) => { bf.enabled = true; });
         await persistBasket();
@@ -4315,75 +4294,9 @@ const MKW_PresetStudioUi = (function () {
         viewerState = { mode: 'budget_breakdown' };
         render();
       });
-      const closeGuardModal = () => {
-        const draftToRestore = (pendingGuardSend && typeof pendingGuardSend.text === 'string' && !(pendingGuardSend.reuseIdx >= 0))
-          ? pendingGuardSend.text
-          : '';
-        pendingGuardSend = null;
-        viewerState = null;
-        if (draftToRestore) {
-          if (typeof MKW_DraftStore !== 'undefined') {
-            try { MKW_DraftStore.set('preset_ai_chat', draftToRestore); } catch {}
-          }
-          const inpBefore = container.querySelector('#mkw_ps_input');
-          if (inpBefore) inpBefore.value = draftToRestore;
-        }
-        render();
-        if (draftToRestore) {
-          const inpAfter = container.querySelector('#mkw_ps_input');
-          if (inpAfter) inpAfter.value = draftToRestore;
-        }
-      };
-      container.querySelector('#mkw_ps_guard_cancel')?.addEventListener('click', closeGuardModal);
-      container.querySelector('#mkw_ps_guard_cancel_btn')?.addEventListener('click', closeGuardModal);
-      container.querySelector('#mkw_ps_guard_index')?.addEventListener('click', () => {
-        if (isPresetProfileModeNow()) {
-          notify('当前为酒馆连接预设（Profile）模式，不支持工具按需目录精读。请切换到「自定义 API」并开启统筹工具，或精简/移除超大文件后再发送。', 'warning');
-          closeGuardModal();
-          return;
-        }
-        const g = pendingGuardSend;
-        const curPt = getPresetToolsCfg();
-        if (!Array.isArray(curPt.selected) || !curPt.selected.includes('read_file_basket')) {
-          const nextSel = Array.from(new Set([...(curPt.selected || []), 'read_file_basket']));
-          savePresetToolsCfg({ enabled: true, selected: nextSel });
-        }
-        pendingGuardSend = null;
-        viewerState = null;
-        render();
-        if (g) handleSend(g.reuseIdx, { forceMode: 'index', maxHistFloors: g.maxHistFloors || 0, overrideText: g.text || '' });
-      });
-      container.querySelector('#mkw_ps_guard_enable_tools')?.addEventListener('click', () => {
-        if (isPresetProfileModeNow()) {
-          notify('当前为酒馆连接预设（Profile）模式，不支持工具按需目录精读。请切换到「自定义 API」并开启统筹工具，或精简/移除超大文件后再发送。', 'warning');
-          closeGuardModal();
-          return;
-        }
-        const g = pendingGuardSend;
-        const curPt = getPresetToolsCfg();
-        const nextSel = Array.from(new Set([...(curPt.selected || []), 'read_file_basket']));
-        savePresetToolsCfg({ enabled: true, selected: nextSel });
-        pendingGuardSend = null;
-        viewerState = null;
-        notify('已自动开启统筹工具并启用「文件篮精读」，按需目录发送中…', 'success');
-        render();
-        if (g) handleSend(g.reuseIdx, { forceMode: 'index', maxHistFloors: g.maxHistFloors || 0, overrideText: g.text || '' });
-      });
-      container.querySelector('#mkw_ps_guard_direct')?.addEventListener('click', () => {
-        const g = pendingGuardSend;
-        pendingGuardSend = null;
-        viewerState = null;
-        render();
-        if (g) handleSend(g.reuseIdx, { forceMode: 'direct', maxHistFloors: g.maxHistFloors || 0, overrideText: g.text || '' });
-      });
 
       // 绑定查看/编辑弹窗事件
       container.querySelector('#mkw_ps_v_close')?.addEventListener('click', () => {
-        if (viewerState?.mode === 'presend_guard' && pendingGuardSend) {
-          closeGuardModal();
-          return;
-        }
-        pendingGuardSend = null;
         viewerState = null;
         render();
       });
@@ -4521,12 +4434,12 @@ const MKW_PresetStudioUi = (function () {
         const files = Array.from(filesInput || []);
         if (files.length === 0) return;
         let added = 0;
-        const warnCap = typeof ATT_WARN_TOKENS === 'number' ? ATT_WARN_TOKENS : 350000;
-        const singleMaxBytes = typeof ATT_SINGLE_FILE_MAX_BYTES === 'number' ? ATT_SINGLE_FILE_MAX_BYTES : 10 * 1024 * 1024;
-        const basketMaxBytes = typeof ATT_BASKET_TOTAL_MAX_BYTES === 'number' ? ATT_BASKET_TOTAL_MAX_BYTES : 25 * 1024 * 1024;
+        const warnCap = typeof ATT_WARN_TOKENS === 'number' ? ATT_WARN_TOKENS : 800000;
+        const singleMaxBytes = typeof ATT_SINGLE_FILE_MAX_BYTES === 'number' ? ATT_SINGLE_FILE_MAX_BYTES : 25 * 1024 * 1024;
+        const basketMaxBytes = typeof ATT_BASKET_TOTAL_MAX_BYTES === 'number' ? ATT_BASKET_TOTAL_MAX_BYTES : 50 * 1024 * 1024;
         for (const f of files) {
           if (f.size > singleMaxBytes) {
-            notify(`文件「${f.name}」超过 10MB 读取保护上限，已跳过`, 'error');
+            notify(`文件「${f.name}」超过 ${Math.round(singleMaxBytes / 1024 / 1024)}MB 读取保护上限，已跳过`, 'error');
             continue;
           }
           const curBasketBytes = basketFiles.reduce((acc, bf) => {
@@ -4534,7 +4447,7 @@ const MKW_PresetStudioUi = (function () {
             return acc + (Number(bf.bytes) > 0 ? Number(bf.bytes) : estBytes(bf.content));
           }, 0);
           if (curBasketBytes + f.size > basketMaxBytes) {
-            notify('文件篮总容量已达 25MB 上限，请先移除不需要的文件后再上传', 'error');
+            notify(`文件篮总容量已达 ${Math.round(basketMaxBytes / 1024 / 1024)}MB 上限，请先移除不需要的文件后再上传`, 'error');
             continue;
           }
           try {

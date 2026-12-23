@@ -423,10 +423,10 @@ function ensureModalMounted() {
                 <input id="tr_ep_temp" class="tr-input" type="number" step="0.1" min="0" max="2" />
               </label>
               <label class="tr-label">最大输出 Token
-                <input id="tr_ep_maxtok" class="tr-input" type="number" step="500" min="256" max="200000" />
+                <input id="tr_ep_maxtok" class="tr-input" type="number" step="500" min="0" max="60000" placeholder="0/留空=不传" />
               </label>
             </div>
-            <div class="tr-muted">回复被拦腰截断时，把最大输出 Token 调大。</div>
+            <div class="tr-muted">最大 60000；填 0 或留空表示不传 max_tokens（由接口默认控制）。</div>
             <div class="tr-row">
               <label class="tr-chk"><input id="tr_ep_stream" type="checkbox" /> 流式输出（边写边显示）</label>
               <label class="tr-chk"><input id="tr_ep_send_temp" type="checkbox" /> 发送温度</label>

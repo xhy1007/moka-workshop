@@ -1577,7 +1577,7 @@ const MKW_AutoDiag = (function () {
         if (seenKey.has(uniq)) continue;
 
         // 第一层：变量规则白名单（无视启用/禁用状态，适配默认关闭的 MVU 变量条目）
-        const isVarRule = VAR_RULE_RE.test(e.comment) || VAR_RULE_RE.test(e.content.slice(0, 600));
+        const isVarRule = VAR_RULE_RE.test(e.comment) || VAR_RULE_RE.test(e.content);
         if (isVarRule) {
           seenKey.add(uniq);
           picked.push({ book: b.name, layer: '规则白名单', entry: e });
@@ -1755,7 +1755,7 @@ const MKW_AutoDiag = (function () {
     }
 
     if (cardInfo?.available && cardInfo.fields?.description) {
-      pushPart('card', `=== 角色卡基础设定参考 ===\n${String(cardInfo.fields.description).slice(0, 4000)}`);
+      pushPart('card', `=== 角色卡基础设定参考 ===\n${String(cardInfo.fields.description)}`);
     }
 
     const needCosmeticRegexRef = runMsg && (!isAuto || hasPotentialTagAnomaly(aiMsg?.mes || ''));
@@ -2767,7 +2767,7 @@ const MKW_AutoDiag = (function () {
             return null;
           }
           const role = m.role === 'user' ? 'user' : 'assistant';
-          const rawTxt = (role === 'assistant' && typeof foldOldJsonPatchBlocksForApi === 'function' ? foldOldJsonPatchBlocksForApi(m.content) : String(m.content || '')).slice(0, 1200);
+          const rawTxt = role === 'assistant' && typeof foldOldJsonPatchBlocksForApi === 'function' ? foldOldJsonPatchBlocksForApi(m.content) : String(m.content || '');
           let isPureChatItem = Boolean(m.diagResult?._isPureChat || m._isPureChat || m.routeKind === 'casual');
           let targetSpeakerId = '';
           if (role === 'user') {
@@ -3041,7 +3041,6 @@ const MKW_AutoDiag = (function () {
         timestamp: Date.now(),
         speaker: diagSpeakerMeta,
         routeKind: usedDiagCasualRoute ? 'casual' : 'work',
-        isAuto,
         targetFloor: originFloor,
         userPrompt,
         content: diagReplyText + localDiagHandoff,
@@ -3052,8 +3051,8 @@ const MKW_AutoDiag = (function () {
         varApplied: false
       };
 
+      const isPureChatTurn = Boolean(parsed?._isPureChat || isCasualMode);
       try {
-        const isPureChatTurn = Boolean(parsed?._isPureChat || isCasualMode);
         if (!isAuto && typeof MKW_Personas !== 'undefined' && MKW_Personas.isEnabled() && diagSpeakerMeta?.id && diagSpeakerMeta.id !== 'tool') {
           MKW_Personas.recordPersonaInteraction(diagSpeakerMeta.id, { isWork: !isPureChatTurn, userText: userPrompt });
           if (isPureChatTurn && userPrompt && typeof appendPersonaMemory === 'function') {
@@ -3287,7 +3286,7 @@ const MKW_AutoDiag = (function () {
         m.archivedInSummary = true;
       }
       const merged = [diagSummary, lines.join('\n')].filter(Boolean).join('\n');
-      diagSummary = typeof trimMemoryLines === 'function' ? trimMemoryLines(merged, 8000) : merged.slice(-8000);
+      diagSummary = typeof trimMemoryLines === 'function' ? trimMemoryLines(merged, 100000) : merged.slice(-100000);
       await persistSession();
       return;
     }
@@ -3299,9 +3298,9 @@ const MKW_AutoDiag = (function () {
     try {
       const transcript = toArchive.map((m) => {
         const tg = tagOf(m);
-        if (m.role === 'user') return `${tg}：${String(m.content || '').slice(0, 300)}`;
+        if (m.role === 'user') return `${tg}：${String(m.content || '')}`;
         const fl = typeof m.targetFloor === 'number' && m.targetFloor >= 0 ? `F${m.targetFloor}` : '';
-        return `${tg}(${fl})：${String(m.diagResult?.summary || m.content || '').slice(0, 500)}`;
+        return `${tg}(${fl})：${String(m.diagResult?.summary || m.content || '')}`;
       }).join('\n');
 
       const sumPrompt = typeof buildMemoryCompressionMessages === 'function'

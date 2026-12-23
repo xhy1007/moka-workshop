@@ -139,7 +139,7 @@ function updateWbBudgetBadge(modal) {
   const memoryTokens = _wbMemInjWarn.key === wbMemKey ? (Number(_wbMemInjWarn.tokens) || 0) : 0;
   const memoryWarnLimit = (typeof MKW_Personas !== 'undefined' && Number(MKW_Personas.PERSONA_MEMORY_INJECTION_WARN_TOKENS) > 0)
     ? Number(MKW_Personas.PERSONA_MEMORY_INJECTION_WARN_TOKENS)
-    : 100000;
+    : 300000;
   const memoryOver = memoryTokens > memoryWarnLimit;
 
   // 1. 基础提示词 + 压缩备忘估算
@@ -284,7 +284,7 @@ function updateWbBudgetBadge(modal) {
         if (!wantPreset.has(id)) continue;
         techCount++;
         const body = String(p.content || '');
-        techTokens += estFn(body.length > 16000 ? body.slice(0, 16000) : body);
+        techTokens += estFn(body);
       }
     }
     if ((wantRx.size > 0 || wantSc.size > 0) && typeof inspectCurrentCharacterCard === 'function') {
@@ -297,14 +297,14 @@ function updateWbBudgetBadge(modal) {
           if (!wantRx.has(id)) continue;
           techCount++;
           const body = String(r.findRegex || '') + String(r.replaceString || '');
-          techTokens += estFn(body.length > 16000 ? body.slice(0, 16000) : body);
+          techTokens += estFn(body);
         }
         for (const sc of scripts) {
           const id = String(sc.id || sc.name || '');
           if (!wantSc.has(id)) continue;
           techCount++;
           const body = String(sc.content || '');
-          techTokens += estFn(body.length > 16000 ? body.slice(0, 16000) : body);
+          techTokens += estFn(body);
         }
       }
     }
@@ -338,12 +338,14 @@ function updateWbBudgetBadge(modal) {
     const label = total >= 10000
       ? `约 ${(total / 10000).toFixed(1)}万 tok`
       : (total >= 1000 ? `约 ${(total / 1000).toFixed(1)}K tok` : `约 ${total} tok`);
-    badge.textContent = label + (memoryOver ? ' · ⚠️记忆超10万' : '');
-    badge.title = '点击查看当前上下文 Token 估算明细' + (memoryTokens > 0 ? ' · 跨卡记忆 ' + Math.round(memoryTokens) + ' tok' + (memoryOver ? '（超过10万，仍可发送）' : '') : '');
-    if (total > 800000) {
+    const hardCap = typeof ATT_HARD_MAX_TOKENS === 'number' ? ATT_HARD_MAX_TOKENS : 1000000;
+    const warnCap = typeof ATT_WARN_TOKENS === 'number' ? ATT_WARN_TOKENS : 800000;
+    badge.textContent = label + (memoryOver ? ' · ⚠️记忆超30万' : '');
+    badge.title = '点击查看当前上下文 Token 估算明细' + (memoryTokens > 0 ? ' · 跨卡记忆 ' + Math.round(memoryTokens) + ' tok' + (memoryOver ? '（超过30万，仍可发送）' : '') : '');
+    if (total > hardCap) {
       badge.style.color = '#dc2626';
       badge.style.borderColor = 'rgba(220,38,38,0.5)';
-    } else if (total >= 350000 || memoryOver) {
+    } else if (total >= warnCap || memoryOver) {
       badge.style.color = '#d97706';
       badge.style.borderColor = 'rgba(217,119,6,0.45)';
     } else {

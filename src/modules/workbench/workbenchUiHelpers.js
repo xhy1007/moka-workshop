@@ -745,7 +745,7 @@ function renderWorkbenchRefsDrawerHtml() {
           <button type="button" class="tr-btn xs sec" id="tr_wb_refs_close_btn" style="${btnStyle}">收起</button>
         </div>
       </div>
-      <div class="tr-muted" style="font-size:10.5px;line-height:1.4;">上传内容进入共享文件库；× 仅取消策划本卡引用（不影响统筹），🗑️ 从共享库永久删除（单文件上限 10MB）。共享库共 ${lib.length} 份。</div>
+      <div class="tr-muted" style="font-size:10.5px;line-height:1.4;">上传内容进入共享文件库；× 仅取消策划本卡引用（不影响统筹），🗑️ 从共享库永久删除（单文件上限 25MB）。共享库共 ${lib.length} 份。</div>
       <div id="tr_wb_refs_list" style="display:flex;flex-direction:column;gap:4px;">${basketRows}</div>
       ${sharedExtra.length > 0 ? `
       <div style="border-top:1px dashed var(--tr-bd);padding-top:5px;display:flex;flex-direction:column;gap:4px;">
@@ -860,8 +860,18 @@ async function refreshWorkbenchRefsDrawer(modal) {
     e.target.value = '';
     if (files.length === 0) return;
     const inputs = [];
+    const basketMaxBytes = typeof ATT_BASKET_TOTAL_MAX_BYTES === 'number' ? ATT_BASKET_TOTAL_MAX_BYTES : 50 * 1024 * 1024;
+    const existingLib = (typeof MKW_FileLibrary !== 'undefined' && typeof MKW_FileLibrary.getCached === 'function') ? (MKW_FileLibrary.getCached() || []) : [];
+    const fileBytes = (x) => Number(x?.bytes) > 0 ? Number(x.bytes) : (Number(x?.size) > 0 ? Number(x.size) : String(x?.content || '').length);
     for (const f of files) {
-      if (f.size > 10 * 1024 * 1024) { showToast('文件「' + f.name + '」超过 10MB 上限，已跳过', true); continue; }
+      const singleMaxBytes = typeof ATT_SINGLE_FILE_MAX_BYTES === 'number' ? ATT_SINGLE_FILE_MAX_BYTES : 25 * 1024 * 1024;
+      if (f.size > singleMaxBytes) { showToast('文件「' + f.name + '」超过 ' + Math.round(singleMaxBytes / 1024 / 1024) + 'MB 上限，已跳过', true); continue; }
+      const usedBytes = existingLib.filter((x) => x && x.name !== f.name).reduce((acc, x) => acc + fileBytes(x), 0)
+        + inputs.filter((x) => x.name !== f.name).reduce((acc, x) => acc + fileBytes(x), 0);
+      if (usedBytes + f.size > basketMaxBytes) {
+        showToast('共享文件库总容量已达 ' + Math.round(basketMaxBytes / 1024 / 1024) + 'MB 上限，已跳过「' + f.name + '」', true);
+        continue;
+      }
       try { inputs.push({ name: f.name, content: await f.text(), bytes: f.size, enabled: true }); } catch {}
     }
     if (inputs.length === 0) return;

@@ -161,7 +161,7 @@ const MKW_StudioWorkspace = (function () {
     if (patch.status) proj.status = String(patch.status);
     if (patch.ownerDept) proj.ownerDept = String(patch.ownerDept);
     if (Array.isArray(patch.targets)) proj.targets = patch.targets.slice(0, 40);
-    if (String(patch.summary || '').trim()) proj.summary = String(patch.summary).slice(0, 4000);
+    if (String(patch.summary || '').trim()) proj.summary = String(patch.summary).slice(0, 100000);
     if (Array.isArray(patch.participants)) proj.participants = Array.from(new Set(patch.participants.map(String)));
     proj.updatedAt = now; proj.lastActivityAt = now;
     schedulePersist();
@@ -188,7 +188,7 @@ const MKW_StudioWorkspace = (function () {
       ownerDept: fromDept,
       title: String(opts.title || (opts.goal || '协作同步').slice(0, 36)),
       goal: String(opts.goal || opts.userIntent || ''),
-      summary: String(opts.planText || opts.summary || '').slice(0, 4000),
+      summary: String(opts.planText || opts.summary || '').slice(0, 100000),
       targets: Array.isArray(opts.targets) ? opts.targets : [],
     });
     const id = makeId('brief');
@@ -350,7 +350,7 @@ const MKW_StudioWorkspace = (function () {
     if (!toDept) return null;
     return { toDept };
   }
-  function extractLatestPlan(history, maxChars = 6000) {
+  function extractLatestPlan(history, maxChars = 100000) {
     const arr = Array.isArray(history) ? history : [];
     const picked = [];
     for (let i = arr.length - 1; i >= 0 && picked.length < 4; i--) {

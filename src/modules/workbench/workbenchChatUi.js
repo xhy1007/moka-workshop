@@ -490,7 +490,7 @@ function bindWbChatMsgHandlers(rootEl, modal) {
       if (activeChatCardKey) saveCardChatSession(activeChatCardKey, chatHistory, chatSummary).catch(() => {});
       showToast(att.muted
         ? `已休眠「${att.name}」，后续对话不再发送全文（点 ↻ 可随时唤醒）`
-        : `已唤醒「${att.name}」，下轮对话将在 80万 Token 预算内自动带上`);
+        : `已唤醒「${att.name}」，下轮对话将在 100万 Token 预算内自动带上`);
       updateWbBudgetBadge(modal);
       renderChatLog(modal);
     });

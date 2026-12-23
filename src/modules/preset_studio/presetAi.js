@@ -1303,16 +1303,8 @@ ${authorityLines.join('\n')}
       forceMode,
     });
 
-    // 按 80万 Token 安全预算从最新轮次往回倒推保活携带正文的历史附件，同时与本轮文件篮按文件名去重防重复发送
-    const estFn = typeof estimateAttachmentTokens === 'function' ? estimateAttachmentTokens : estimateTokens;
-    const budgetCap = typeof ATT_HISTORY_BUDGET_TOKENS === 'number' ? ATT_HISTORY_BUDGET_TOKENS : 800000;
+    // 1M 上下文策略：不按预算暗中折叠历史附件正文；仅保留显式休眠、闲聊轻装和本轮同名附件去重，超 1M 由发送前 Toast 提醒玩家自行取舍
     const curAttNameSet = new Set((Array.isArray(attachments) ? attachments : []).map((a) => String(a?.name || '').trim()).filter(Boolean));
-    let usedBaseTokens = estFn(PRESET_AI_SYSTEM_PROMPT) + estFn(ctxText) + estFn(summary) + estFn(cleanText);
-    for (const m of rawRecent) {
-      const plain = m.role === 'assistant' ? stripPresetCot(m.content) : String(m.content || '');
-      usedBaseTokens += estFn(plain.slice(0, 24000));
-    }
-    let remainAttBudget = Math.max(0, budgetCap - usedBaseTokens);
     const aliveHistAttMap = new Map();
     const msgAliveFlags = rawRecent.map(() => new Set());
     for (let i = rawRecent.length - 1; i >= 0; i--) {
@@ -1322,13 +1314,9 @@ ${authorityLines.join('\n')}
         const a = m.sentAttachments[j];
         const aName = String(a?.name || '').trim();
         if (!a || a.muted || !a.content || (aName && curAttNameSet.has(aName))) continue;
-        const t = Number(a.tokens) || estFn(a.content);
-        if (t <= remainAttBudget) {
-          remainAttBudget -= t;
-          msgAliveFlags[i].add(j);
-          if (aName && !aliveHistAttMap.has(aName)) {
-            aliveHistAttMap.set(aName, { id: a.id, name: aName, content: String(a.content), tokens: t });
-          }
+        msgAliveFlags[i].add(j);
+        if (aName && !aliveHistAttMap.has(aName)) {
+          aliveHistAttMap.set(aName, { id: a.id, name: aName, content: String(a.content), tokens: Number(a.tokens) || 0 });
         }
       }
     }
@@ -1399,7 +1387,7 @@ ${authorityLines.join('\n')}
       const foldedNoCot = (m.role === 'assistant' && typeof foldOldJsonPatchBlocksForApi === 'function')
         ? foldOldJsonPatchBlocksForApi(noCot)
         : noCot;
-      let content = foldedNoCot.slice(0, usedCasualModel ? 1600 : 24000);
+      let content = usedCasualModel ? foldedNoCot.slice(0, 1600) : foldedNoCot;
       if (m.role === 'user' && Array.isArray(m.sentAttachments) && m.sentAttachments.length > 0) {
         const aliveBlocks = [];
         const foldedNames = [];
@@ -1409,7 +1397,7 @@ ${authorityLines.join('\n')}
             aliveBlocks.push(`<用户上传附件 filename="${a.name || 'attachment.txt'}" chars="${String(a.content).length}">\n${String(a.content)}\n</用户上传附件>`);
           } else {
             const dupTag = a.name && curAttNameSet.has(String(a.name).trim()) ? '（已在本轮文件篮发送）' : '';
-            foldedNames.push(`${a.name || '附件'}${usedCasualModel ? '（闲聊模式已省略正文）' : (a.muted ? '（已休眠）' : (dupTag || (a.content ? '（超80万预算自动折叠）' : '')))}`);
+            foldedNames.push(`${a.name || '附件'}${usedCasualModel ? '（闲聊模式已省略正文）' : (a.muted ? '（已休眠）' : dupTag)}`);
           }
         });
         if (aliveBlocks.length > 0) content += '\n\n' + aliveBlocks.join('\n\n');
@@ -3225,7 +3213,7 @@ ${authorityLines.join('\n')}
         m.archivedInSummary = true;
       }
       const merged = [String(summary || ''), lines.join('\n')].filter(Boolean).join('\n');
-      const nextSummary = typeof trimMemoryLines === 'function' ? trimMemoryLines(merged, 8000) : merged.slice(-8000);
+      const nextSummary = typeof trimMemoryLines === 'function' ? trimMemoryLines(merged, 100000) : merged.slice(-100000);
       return { changed: true, mode, summary: nextSummary, archivedCount: toArchive.length };
     }
 
@@ -3236,7 +3224,7 @@ ${authorityLines.join('\n')}
     try {
       const transcript = toArchive.map((m) => {
         const body = m.role === 'user' ? String(m.content || '') : stripPresetCot(m.content);
-        return `${tagOf(m)}：${body.slice(0, 2000)}`;
+        return `${tagOf(m)}：${body}`;
       }).join('\n\n');
       const sumPrompt = typeof buildMemoryCompressionMessages === 'function'
         ? buildMemoryCompressionMessages('preset', summary, transcript, presetName ? `【当前预设】${presetName}` : '')

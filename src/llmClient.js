@@ -203,7 +203,7 @@ async function testApiConnection(cfg) {
   const reply = await sendChatCompletion(cfg, [
     { role: 'system', content: '你是连接测试助手，只需简短回复“连接成功”。' },
     { role: 'user', content: '请回复连接成功' },
-  ], { maxTokens: 32, stream: false, source: '连通性测试' });
+  ], { maxTokens: 256, stream: false, source: '连通性测试' });
   return reply;
 }
 
@@ -253,7 +253,8 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
   const useStream = overrides.stream !== undefined ? Boolean(overrides.stream) : (ep.stream !== false);
   const sendTemp = overrides.sendTemperature !== undefined ? Boolean(overrides.sendTemperature) : (ep.sendTemperature !== false);
   const tools = Array.isArray(overrides.tools) && overrides.tools.length > 0 ? overrides.tools : null;
-  const maxTokens = overrides.maxTokens ?? ep.maxTokens ?? 65536;
+  const rawMaxTokens = overrides.maxTokens !== undefined ? overrides.maxTokens : ep.maxTokens;
+  const maxTokens = normalizeMaxTokensValue(rawMaxTokens, DEFAULT_OUTPUT_MAX_TOKENS);
   const source = overrides.source || '对话请求';
   const approxChars = estimateMessagesChars(messages);
   const t0 = Date.now();
@@ -269,9 +270,9 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
   const body = {
     model: ep.model.trim(),
     messages: messages.map(serializeRelayMessage),
-    max_tokens: maxTokens,
     stream: useStream,
   };
+  if (maxTokens > 0) body.max_tokens = maxTokens;
   if (sendTemp) {
     body.temperature = overrides.temperature ?? ep.temperature ?? 1;
   }
@@ -509,7 +510,7 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
       } catch {}
     };
 
-    const NON_SSE_BODY_CAP = 200 * 1024;
+    const NON_SSE_BODY_CAP = 4 * 1024 * 1024;
     let nonSseHead = '';
     let sawSseDataLine = false;
     try {
@@ -730,7 +731,7 @@ async function sendViaSTProfile(cfg, messages, overrides = {}) {
     throw new Error('请先在「接口」中选择一个酒馆 Chat Completion 连接预设');
   }
 
-  const maxTokens = overrides.maxTokens ?? 65536;
+  const maxTokens = normalizeMaxTokensValue(overrides.maxTokens, DEFAULT_OUTPUT_MAX_TOKENS);
   const t0 = Date.now();
   const baseLog = {
     source: overrides.source || '酒馆预设',
@@ -745,7 +746,7 @@ async function sendViaSTProfile(cfg, messages, overrides = {}) {
     res = await svc.sendRequest(
       profileId,
       messages.map((m) => ({ role: m.role, content: Array.isArray(m.content) ? m.content.filter((p) => p?.type === 'text').map((p) => p.text).join('\n') : String(m.content || '') })),
-      maxTokens,
+      maxTokens > 0 ? maxTokens : undefined,
       {
         stream: false,
         signal: overrides.signal,
@@ -926,15 +927,23 @@ function getDisplayStreamTool() {
   };
 }
 
-// 附件 Token 预算与拦截门槛（对齐 1M 上下文窗口，为输出与系统提示预留 20万 缓冲）
-const ATT_WARN_TOKENS = 350000;
-const ATT_HARD_MAX_TOKENS = 800000;
-const ATT_HISTORY_BUDGET_TOKENS = 800000;
-const ATT_SINGLE_FILE_MAX_BYTES = 10 * 1024 * 1024;
-const ATT_BASKET_TOTAL_MAX_BYTES = 25 * 1024 * 1024;
-const ATT_PRESEND_GUARD_BYTES = 5 * 1024 * 1024;
-const ATT_PRESEND_GUARD_TOKENS = 1000000;
+// 1M 上下文窗口的提示阈值与文件容量限制（只提示不拦截）
+const ATT_WARN_TOKENS = 800000;
+const ATT_HARD_MAX_TOKENS = 1000000;
+const ATT_HISTORY_BUDGET_TOKENS = 1000000;
+const ATT_SINGLE_FILE_MAX_BYTES = 25 * 1024 * 1024;
+const ATT_BASKET_TOTAL_MAX_BYTES = 50 * 1024 * 1024;
 const ATT_IMAGE_SLIDING_WINDOW = 4;
+const MAX_OUTPUT_TOKENS_CAP = 60000;
+const DEFAULT_OUTPUT_MAX_TOKENS = 60000;
+function normalizeMaxTokensValue(raw, fallback = DEFAULT_OUTPUT_MAX_TOKENS) {
+  if (raw === undefined || raw === null) return fallback;
+  if (raw === '') return 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  if (n <= 0) return 0;
+  return Math.min(MAX_OUTPUT_TOKENS_CAP, Math.round(n));
+}
 
 function classifyUpstreamPayloadError(errOrMsg) {
   if (!errOrMsg) return null;
@@ -972,7 +981,7 @@ const ATT_TOK_EST_CACHE_MAX = 3000;
 function estimateAttachmentTokens(text) {
   const s = String(text || '');
   if (!s) return 0;
-  const useCache = s.length >= 64;
+  const useCache = s.length >= 64 && s.length <= 100000;
   if (useCache) {
     const hit = _attTokEstCache.get(s);
     if (hit !== undefined) return hit;
@@ -1363,7 +1372,7 @@ const CLEAN_ASSISTANT_DISP_CACHE_MAX = 360;
 function cleanAssistantDisplayText(rawText, matchObjFn) {
   const raw = String(rawText || '');
   if (!raw) return { text: '', jsonBlocks: [] };
-  const canCache = raw.length <= 350000;
+  const canCache = raw.length <= 100000;
   const fnKey = typeof matchObjFn === 'function' ? String(matchObjFn) : '';
   const cacheKey = canCache ? `${fnKey}\u0000${raw}` : '';
   if (canCache && _cleanAssistantDispCache.has(cacheKey)) {
@@ -1744,7 +1753,7 @@ function buildModulePresetSplit(cfg, moduleKey) {
   return { prefix: before, suffix: after, presetLabel: route.presetLabel, useToolSink: false, presetId: route.presetId };
 }
 
-function trimMemoryLines(text, maxChars = 6000) {
+function trimMemoryLines(text, maxChars = 100000) {
   const raw = String(text || '').trim();
   if (!raw || raw.length <= maxChars) return raw;
   const lines = raw.split('\n').filter((l) => l.trim().length > 0);
@@ -2958,7 +2967,6 @@ async function compressPersonaMemoryIfNeeded(personaId, personaDisplayName = '',
       compMsgs,
       {
         temperature: 0.3,
-        maxTokens: 4096,
         source: `[个人记忆压缩 · ${pName}]`,
         jbFlow: 'memory',
         cleanJbWrappers: true,

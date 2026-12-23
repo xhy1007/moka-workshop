@@ -3004,7 +3004,7 @@ const MKW_Personas = (() => {
     return common.join('\n');
   }
 
-  const PERSONA_MEMORY_INJECTION_WARN_TOKENS = 100000;
+  const PERSONA_MEMORY_INJECTION_WARN_TOKENS = 300000;
 
   async function estimateCrossCardMemoryInjection({ dept = 'preset', cardKey = '', currentUserText = '', workModeLite = false } = {}) {
     const active = getActivePersona(dept, cardKey);

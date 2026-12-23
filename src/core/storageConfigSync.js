@@ -1014,7 +1014,12 @@ function deepMergeConfig(saved) {
         model: String(ep.model || '').trim(),
         models: Array.isArray(ep.models) ? ep.models.map(String).filter(Boolean) : [],
         temperature: Number.isFinite(Number(ep.temperature)) ? Number(ep.temperature) : 1,
-        maxTokens: Number.isFinite(Number(ep.maxTokens)) ? Number(ep.maxTokens) : 65536,
+        maxTokens: (() => {
+          const n = Number(ep.maxTokens);
+          if (!Number.isFinite(n)) return 60000;
+          if (n <= 0) return 0;
+          return Math.min(60000, Math.round(n));
+        })(),
         stream: ep.stream !== false,
         sendTemperature: ep.sendTemperature !== false,
         supportsVision: ep.supportsVision !== false,

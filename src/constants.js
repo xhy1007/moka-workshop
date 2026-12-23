@@ -32,7 +32,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.7.0';
+const EXT_VERSION = '2.7.2';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -118,7 +118,7 @@ const DEFAULT_CONFIG = {
       model: 'gpt-4o-mini',
       models: [],
       temperature: 1,
-      maxTokens: 65536,
+      maxTokens: 60000,
       stream: true,
       sendTemperature: true,
       supportsVision: true,

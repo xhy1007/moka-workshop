@@ -4,7 +4,7 @@ const MKW_PresetStudioTemplates = (function () {
   const { fmtTok, fmtWanTok, fmtBytes, estTok } = MKW_PresetStudioHelpers;
 
   function renderViewerModalHtml(state) {
-    const { viewerState, pendingGuardSend, computeGlobalTokenBudget, getCurPresetName, stagedOps, curDraftEntries, curSelectedIds } = state || {};
+    const { viewerState, computeGlobalTokenBudget, getCurPresetName, stagedOps, curDraftEntries, curSelectedIds } = state || {};
     if (!viewerState) return '';
     const overlayStyle = 'position:absolute;inset:0;z-index:40;display:flex;flex-direction:column;padding:4px;background:rgba(15,23,42,0.48);border-radius:10px;box-sizing:border-box;';
     const cardStyle = 'width:100%;height:100%;max-height:100%;display:flex;flex-direction:column;background:var(--tr-card,#fff);border:1px solid var(--tr-bd);border-radius:10px;overflow:hidden;box-sizing:border-box;';
@@ -131,7 +131,7 @@ const MKW_PresetStudioTemplates = (function () {
     if (viewerState.mode === 'budget_breakdown') {
       const b = computeGlobalTokenBudget();
       const lvColor = b.level === 'high' ? '#dc2626' : (b.level === 'warn' ? '#d97706' : 'var(--tr-tx)');
-      const lvLabel = b.level === 'high' ? '高负载（>80万）' : (b.level === 'warn' ? '偏高（35万~80万）' : '正常（<35万）');
+      const lvLabel = b.level === 'high' ? '高负载（>100万）' : (b.level === 'warn' ? '偏高（80万~100万）' : '正常（<80万）');
       const rows = [
         { label: `基础底座（系统提示词 + 人设 + 记忆${b.toolsEnabled ? ' + 工具定义' : ''}）`, val: fmtWanTok(b.base) },
         { label: '预设上下文（目标预设 + 参考预设）', val: fmtWanTok(b.presets) },
@@ -142,7 +142,7 @@ const MKW_PresetStudioTemplates = (function () {
           val: b.isIndexLikely ? `${fmtWanTok(b.basket)}（原文 ${fmtWanTok(b.directBasketTokens)}）` : fmtWanTok(b.basket),
         },
         { label: `图片上下文（待发 + 历史自动保留，当前 ${b.imgCount}/4 张）`, val: fmtWanTok(b.images) },
-        ...(b.memoryTokens > 0 ? [{ label: '跨卡记忆注入（超过10万仅提醒，仍可发送）', val: fmtWanTok(b.memoryTokens) }] : []),
+        ...(b.memoryTokens > 0 ? [{ label: '跨卡记忆注入（超过30万仅提醒，仍可发送）', val: fmtWanTok(b.memoryTokens) }] : []),
       ];
       return `
         <div id="mkw_ps_viewer" style="${overlayStyle}justify-content:center;align-items:center;">
@@ -167,54 +167,6 @@ const MKW_PresetStudioTemplates = (function () {
               <div class="tr-muted" style="font-size:11px;line-height:1.45;">
                 本统计仅为发送前参考估算，<strong>绝不硬性拦截发送</strong>；切换值班人设时会自动按当前人设可见历史重新计算。
               </div>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-
-    if (viewerState.mode === 'presend_guard' && pendingGuardSend) {
-      const g = pendingGuardSend;
-      const sizeStr = fmtBytes(g.directBytes);
-      const tokStr = fmtWanTok(g.directTokens);
-      return `
-        <div id="mkw_ps_viewer" style="${overlayStyle}justify-content:center;align-items:center;">
-          <div class="ws-view-sheet" style="width:100%;max-width:380px;background:var(--tr-card,#fff);border:1px solid var(--tr-bd);border-radius:18px;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,0.18);">
-            <div style="${headStyle}">
-              <div style="font-weight:700;font-size:13.5px;">⚠️ 发送前大体积防误触确认</div>
-              <button type="button" class="tr-btn xs sec" id="mkw_ps_guard_cancel">取消</button>
-            </div>
-            <div style="padding:12px;display:flex;flex-direction:column;gap:10px;font-size:12px;line-height:1.55;">
-              <div style="padding:7px 9px;border-radius:8px;background:rgba(245,158,11,0.1);border:1px solid rgba(217,119,6,0.35);color:#92400e;">
-                当前直灌上下文约 <strong>${esc(tokStr)} tokens</strong>${g.fileCount > 0 ? `（含文件篮 ${g.fileCount} 份，约 <strong>${esc(sizeStr)}</strong>）` : ''}。
-              </div>
-              ${g.isProfileMode ? `
-                <div style="font-size:11.5px;color:#b91c1c;">
-                  当前为<strong>酒馆连接预设（Profile）模式</strong>，暂不支持工具按需目录精读；直接全文发送大文件极易触发 <strong>HTTP 413/400</strong> 报错。建议切换到「自定义 API」并开启统筹工具，或先取消勾选/精简超大文件。
-                </div>
-                <div style="display:flex;flex-direction:column;gap:6px;margin-top:2px;">
-                  <button type="button" class="tr-btn xs warn" id="mkw_ps_guard_direct" style="width:100%;justify-content:center;">仍强行发送</button>
-                  <button type="button" class="tr-btn xs sec" id="mkw_ps_guard_cancel_btn" style="width:100%;justify-content:center;">返回调整勾选</button>
-                </div>
-              ` : (g.isToolsOn ? `
-                <div class="tr-muted" style="font-size:11.5px;">
-                  已检测到你开启了统筹只读工具。建议优先使用<strong>按需目录发送</strong>，首轮仅发文件清单，由工具按需精读相关片段，省流量且避免触发上游 413/400 限制。
-                </div>
-                <div style="display:flex;flex-direction:column;gap:6px;margin-top:2px;">
-                  <button type="button" class="tr-btn xs" id="mkw_ps_guard_index" style="width:100%;justify-content:center;">⚡ 【推荐】按需目录发送（首轮仅发清单，工具按需精读）</button>
-                  <button type="button" class="tr-btn xs warn" id="mkw_ps_guard_direct" style="width:100%;justify-content:center;">仍全文直灌</button>
-                  <button type="button" class="tr-btn xs sec" id="mkw_ps_guard_cancel_btn" style="width:100%;justify-content:center;">取消</button>
-                </div>
-              ` : `
-                <div style="font-size:11.5px;color:#b91c1c;">
-                  当前未开启统筹工具，直接强行全文直灌可能导致：<strong>手机端卡顿</strong>、触发反代/网关 <strong>HTTP 413 请求体过大</strong>，或超出上游模型上下文窗口报错（HTTP 400）。
-                </div>
-                <div style="display:flex;flex-direction:column;gap:6px;margin-top:2px;">
-                  <button type="button" class="tr-btn xs" id="mkw_ps_guard_enable_tools" style="width:100%;justify-content:center;">🔧 开启工具并按需发送（推荐）</button>
-                  <button type="button" class="tr-btn xs warn" id="mkw_ps_guard_direct" style="width:100%;justify-content:center;">仍强行发送</button>
-                  <button type="button" class="tr-btn xs sec" id="mkw_ps_guard_cancel_btn" style="width:100%;justify-content:center;">返回调整勾选</button>
-                </div>
-              `)}
             </div>
           </div>
         </div>
@@ -619,7 +571,7 @@ const MKW_PresetStudioTemplates = (function () {
             <button type="button" class="tr-btn xs sec" id="mkw_ps_close_drawer" style="height:24px;min-height:24px;padding:0 7px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;">收起</button>
           </div>
         </div>
-        <div class="tr-muted" style="font-size:10.5px;">上传内容进入共享文件库；× 仅取消统筹引用（不影响策划），🗑️ 从共享库永久删除（单文件上限 10MB / 总上限 25MB）。共享库共 ${sharedLib.length} 份。</div>
+        <div class="tr-muted" style="font-size:10.5px;">上传内容进入共享文件库；× 仅取消统筹引用（不影响策划），🗑️ 从共享库永久删除（单文件上限 25MB / 总上限 50MB）。共享库共 ${sharedLib.length} 份。</div>
         <div id="mkw_ps_basket_list" style="flex:1 1 0%;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:4px;">
           ${basketFiles.length === 0
             ? '<div class="tr-muted" style="font-size:11.5px;padding:6px 2px;">文件篮为空，点击「+ 上传文件」或左下角 📎 添加任意 JSON / 脚本 / 文本文件。</div>'

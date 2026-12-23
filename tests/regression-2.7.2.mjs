@@ -10,9 +10,9 @@ const llmSrc = fs.readFileSync(path.join(ROOT, 'src/llmClient.js'), 'utf8');
 
 // ---------- 静态检查 ----------
 const constantsSrc = fs.readFileSync(path.join(ROOT, 'src/constants.js'), 'utf8');
-assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.7\.0'/);
-const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.7.0.js'), 'utf8');
-assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.7.0'), '构建产物头部版本必须为 2.7.0');
+assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.7\.2'/);
+const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.7.2.js'), 'utf8');
+assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.7.2'), '构建产物头部版本必须为 2.7.2');
 assert.ok(!builtJs.includes('tr_act_diagnose'), '策划页隐藏诊断按钮应已移除');
 assert.ok(!builtJs.includes('syncWorkModeUi'), '隐藏诊断按钮的同步逻辑应已移除');
 assert.ok(!llmSrc.includes('tr_act_diagnose'));
@@ -241,7 +241,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.equal(noCtx.mode, 'casual', '没有任何上下文时不应强行判工作');
 }
 
-// 2.7.0：总开关已开但未配端点/端点失效时，纯日常话仍应走闲聊，不得懒判工作
+// 2.7.1：总开关已开但未配端点/端点失效时，纯日常话仍应走闲聊，不得懒判工作
 {
   const emptyEndpointCfg = { casualChatRouting: { enabled: true, api: '', supportsVision: true, routerMode: 'local' }, endpoints: [] };
   for (const mk of ['preset', 'card_mod', 'diag']) {
@@ -272,7 +272,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.ok(llmSrcNow.includes("via: 'hybrid_gray'"), '灰区应走单次闲聊判定模式');
 }
 
-// 2.7.0：灰区单次调用——不再预发二分类请求，只有模型输出工作标记才静默转工作模型
+// 2.7.1：灰区单次调用——不再预发二分类请求，只有模型输出工作标记才静默转工作模型
 {
   const hybridCfg = {
     casualChatRouting: { enabled: true, api: 'ep:e1', supportsVision: true, routerMode: 'hybrid' },
@@ -714,7 +714,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
     && lorebookSrc.indexOf('../../../../scripts/world-info.js') < lorebookSrc.indexOf('../../../world-info.js'), '世界书探测应优先 scripts/world-info.js');
 }
 
-// 2.7.0：最近工作追问兜底，不能因为少了“哪里改错了”就误判闲聊
+// 2.7.1：最近工作追问兜底，不能因为少了“哪里改错了”就误判闲聊
 {
   const recentWorkTurn = { role: 'assistant', ts: Date.now(), routeKind: 'work' };
   for (const text of ['怎么比之前还乱了，先解释一下', '怎么比之前还乱了，先解释一下，是哪里改错了']) {
@@ -725,7 +725,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.equal(casual.mode, 'casual', '普通解释请求仍需保持闲聊');
 }
 
-// 2.7.0：新增世界书条目定位（数据库尾部排除、显式锚点、相似锚点、兜底）
+// 2.7.1：新增世界书条目定位（数据库尾部排除、显式锚点、相似锚点、兜底）
 {
   const lorebookSrc = fs.readFileSync(path.join(ROOT, 'src/lorebookService.js'), 'utf8');
   const sortFn = (lorebookSrc.match(/function sortEntriesInHostOrder[\s\S]*?\n}\n/) || [''])[0];
@@ -777,7 +777,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.equal(sim.built.displayIndex, 1.5, '相似普通条目应作为锚点');
 }
 
-// 2.7.0：元数据 patch 自动改判 update + NAI 权重校验兼容
+// 2.7.1：元数据 patch 自动改判 update + NAI 权重校验兼容
 {
   const pvSrc = fs.readFileSync(path.join(ROOT, 'src/patchValidator.js'), 'utf8');
   const entries = { '1': { uid: 1, comment: '角色甲', content: '旧正文', order: 100, position: 1, displayIndex: 1 } };
@@ -821,7 +821,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.ok(naiBad[0]._warnings.some((w) => w.includes('中文权重')), '中文权重/全角冒号应给出非阻断警告');
 }
 
-// 2.7.0：UI、上下文与 NAI 静态护栏
+// 2.7.1：UI、上下文与 NAI 静态护栏
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const wbUi = read('src/modules/workbench/workbenchWorldbookUi.js');
@@ -849,11 +849,11 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   }
 }
 
-// 2.7.0：在线更新后无入口修复（入口版本参数、先销毁旧实例再注入样式、热启动兜底、事件补挂）
+// 2.7.1：在线更新后无入口修复（入口版本参数、先销毁旧实例再注入样式、热启动兜底、事件补挂）
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const entrySrc = read('index.js');
-  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.7.0';"), '扩展入口必须带版本号防缓存参数');
+  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.7.2';"), '扩展入口必须带版本号防缓存参数');
   const buildSrc = read('scripts/build.mjs');
   assert.ok(buildSrc.includes('v=${VERSION}') && buildSrc.includes('index.js'), '构建脚本应自动重写入口版本参数');
   const idxTopDispose = builtJs.indexOf('topWin.__trtpWanengDispose');
@@ -864,7 +864,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
 }
 
 
-// 2.7.0：P1 备份导入 baseUrl query 密钥 / P2 TauriTavern --tt-inset-* 安全区
+// 2.7.1：P1 备份导入 baseUrl query 密钥 / P2 TauriTavern --tt-inset-* 安全区
 {
   const storageSrcP1 = fs.readFileSync(path.join(ROOT, 'src/core/storagePersonaMemory.js'), 'utf8');
   const uiSrcP2 = fs.readFileSync(path.join(ROOT, 'src/modules/workbench/workbenchUiHelpers.js'), 'utf8');
@@ -992,8 +992,172 @@ assert.equal(ins.safeBottom, 48, 'safeBottom 仍应受 48 上限约束');
 // 构建产物确实包含修复标记
 assert.ok(builtJs.includes('backupEndpointUrlKey'), '构建产物应包含 P1 备份 URL 归一化修复');
 assert.ok(builtJs.includes('--tt-inset-top'), '构建产物应包含 P2 TT 安全区读取');
-assert.ok(builtJs.includes("EXT_VERSION = '2.7.0'"), '构建产物应为 2.7.0');
-  console.log('PASS 2.7.0 fixes: P1 DESK-15b / P2 TT-03');
+assert.ok(builtJs.includes("EXT_VERSION = '2.7.2'"), '构建产物应为 2.7.2');
+  console.log('PASS 2.7.1 fixes: P1 DESK-15b / P2 TT-03');
 }
 
-console.log('PASS 2.7.0 regression: sourceFromFile + QA rules/coverage/status + budget key + existing regressions');
+
+// 2.7.1：1M 上下文 / 60K 输出 / 25MB 单文件 / 50MB 文件篮 / 去除隐性截断
+{
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const llm = read('src/llmClient.js');
+  assert.ok(llm.includes('const ATT_WARN_TOKENS = 800000;'), 'ATT_WARN_TOKENS 应为 800000');
+  assert.ok(llm.includes('const ATT_HARD_MAX_TOKENS = 1000000;'), 'ATT_HARD_MAX_TOKENS 应为 1000000');
+  assert.ok(llm.includes('const ATT_HISTORY_BUDGET_TOKENS = 1000000;'), 'ATT_HISTORY_BUDGET_TOKENS 应为 1000000');
+  assert.ok(llm.includes('const ATT_SINGLE_FILE_MAX_BYTES = 25 * 1024 * 1024;'), '单文件上限应为 25MB');
+  assert.ok(llm.includes('const ATT_BASKET_TOTAL_MAX_BYTES = 50 * 1024 * 1024;'), '文件篮总上限应为 50MB');
+  assert.ok(!llm.includes('ATT_PRESEND_GUARD_BYTES'), '发送前字节拦截常量应已移除');
+  assert.ok(llm.includes('if (maxTokens > 0) body.max_tokens = maxTokens;'), '0/空 maxTokens 时不应写 max_tokens');
+  assert.ok(llm.includes('maxTokens: 256'), '连通性测试应为 256');
+  assert.ok(!llm.includes('maxTokens: 4096'), '个人记忆压缩不应固定 4096');
+  const normSrc = 'const MAX_OUTPUT_TOKENS_CAP = 60000; const DEFAULT_OUTPUT_MAX_TOKENS = 60000;\n'
+    + (llm.match(/function normalizeMaxTokensValue\([\s\S]*?\n\}/) || [''])[0]
+    + '\nglobalThis.__N = { normalizeMaxTokensValue };';
+  const normSb = {};
+  vm.runInNewContext(normSrc, normSb, { filename: 'normalizeMaxTokens.test.js' });
+  const N = normSb.__N.normalizeMaxTokensValue;
+  assert.equal(N(undefined), 60000, '未设置 maxTokens 默认 60000');
+  assert.equal(N(0), 0, '0 表示不传');
+  assert.equal(N(''), 0, '空字符串表示不传');
+  assert.equal(N(65536), 60000, '旧值 65536 应钳制 60000');
+  assert.equal(N(300), 300);
+  assert.equal(N(-1), 0);
+
+  // UI 阈值/标签全部走常量，不再残留 80万/35万/10万旧文案
+  const presetUi = read('src/modules/preset_studio/presetStudioUi.js');
+  assert.ok(!presetUi.includes('total > 800000') && !presetUi.includes('total >= 350000'), '统筹顶栏不得再硬编码 80万/35万');
+  assert.ok(presetUi.includes('ATT_HARD_MAX_TOKENS') && presetUi.includes('ATT_WARN_TOKENS'), '统筹阈值应引用常量');
+  assert.ok(presetUi.includes('已超过 1M 参考线'), '超 1M 应改为非阻塞提示');
+  assert.ok(!presetUi.includes('ATT_PRESEND_GUARD_'), '不应再引用 presend guard 常量');
+  const fmt = read('src/modules/workbench/workbenchChatFormat.js');
+  assert.ok(!fmt.includes('total > 800000') && !fmt.includes('total >= 350000'), '策划预算徽章不得再硬编码 80万/35万');
+  assert.ok(fmt.includes('记忆超30万') && fmt.includes('超过30万'), '记忆提示文案应改为 30万');
+  const inputEv = read('src/modules/workbench/workbenchChatInputEvents.js');
+  assert.ok(!inputEv.includes('> 800000') && !inputEv.includes('>= 350000') && !inputEv.includes('>80万'), '策划输入栏不得再硬编码旧阈值');
+  assert.ok(inputEv.includes('>100万') && inputEv.includes('≥80万'), '策划输入栏标签应更新');
+  const personas = read('src/core/personas.js');
+  assert.ok(personas.includes('PERSONA_MEMORY_INJECTION_WARN_TOKENS = 300000'), '跨卡记忆提示线应为 30万');
+  const diagUi = read('src/modules/diag_assistant/autoDiagUi.js');
+  assert.ok(diagUi.includes('超过30万'), '质检记忆提示文案应改为 30万');
+
+  // 隐性截断移除
+  const presetAi = read('src/modules/preset_studio/presetAi.js');
+  assert.ok(!presetAi.includes('slice(0, usedCasualModel ? 1600 : 24000)') && !presetAi.includes('plain.slice(0, 24000)'), '统筹工作历史不得再按 24000 字符截断');
+  assert.ok(presetAi.includes('usedCasualModel ? foldedNoCot.slice(0, 1600) : foldedNoCot'), '工作历史应完整，闲聊可保留轻装');
+  assert.ok(!presetAi.includes('trimMemoryLines(merged, 8000)') && presetAi.includes('trimMemoryLines(merged, 100000)'), '统筹记忆摘要应改 100000');
+  const promptSrc = read('src/modules/workbench/workbenchChatPrompt.js');
+  assert.ok(!promptSrc.includes('slice(0, 16000)') && !promptSrc.includes('已截断'), '策划技术资产不得再按 16000 字符截断');
+  assert.ok(!fmt.includes('16000'), '策划预算估算不应再按 16000 截断');
+  const ctxSrc = read('src/contextCollector.js');
+  assert.ok(!ctxSrc.includes('MAX_CHAT_FLOOR_CHARS'), '楼层字符硬上限应移除');
+  assert.ok(!ctxSrc.includes('slice(0, 6000)') && !ctxSrc.includes('slice(0, 1500)') && !ctxSrc.includes('slice(0, 8000)'), '角色卡字段不得再按旧上限截断');
+  assert.ok(!ctxSrc.includes('Math.min(50, Number(ctxCfg.recentFloors)'), '最近楼层不得再硬性限制 50 层');
+  assert.ok(!ctxSrc.includes('const maxRows = 600'), '世界书结构清单不得截到 600 条');
+  const applyFlow = read('src/modules/workbench/workbenchApplyFlow.js');
+  assert.ok(!applyFlow.includes('max="50"') && !applyFlow.includes('Math.min(50'), '楼层输入框不得限制 50 层');
+  assert.ok(!autoDiagSrc.includes('e.content.slice(0, 600)'), '质检规则白名单应扫描完整条目内容');
+  assert.ok(!autoDiagSrc.includes('cardInfo.fields.description).slice(0, 4000)'), '质检角色卡设定不得按 4000 截断');
+  assert.ok(!autoDiagSrc.includes("String(m.content || '')).slice(0, 1200)"), '质检房间历史不得按 1200 截断');
+  assert.ok(autoDiagSrc.includes('trimMemoryLines(merged, 100000)'), '质检记忆摘要应改 100000');
+  const wsSrc = read('src/core/studioWorkspace.js');
+  assert.ok(wsSrc.includes('extractLatestPlan(history, maxChars = 100000)'), '统筹计划提取默认上限应改 100000');
+  assert.ok(!wsSrc.includes('slice(0, 4000)'), '项目摘要不得再截到 4000');
+  const chatMemSrc = read('src/modules/workbench/workbenchChatMemory.js');
+  assert.ok(chatMemSrc.includes('trimMemoryLines(merged, 100000)'), '策划记忆摘要应改 100000');
+  assert.ok(!chatMemSrc.includes('.slice(0, 2000)'), '策划记忆压缩 transcript 不得按 2000 截断');
+
+  // 文件大小/上传入口与文案
+  const wbUiSrc = read('src/modules/workbench/workbenchUiHelpers.js');
+  assert.ok(!wbUiSrc.includes('10 * 1024 * 1024'), '策划上传不得再硬编码 10MB');
+  assert.ok(wbUiSrc.includes('ATT_SINGLE_FILE_MAX_BYTES') && wbUiSrc.includes('ATT_BASKET_TOTAL_MAX_BYTES'), '策划上传应使用新常量');
+  assert.ok(wbUiSrc.includes('单文件上限 25MB'), '策划文件篮文案应为 25MB');
+  assert.ok(!inputEv.includes('10 * 1024 * 1024'), '策划聊天附件不得再硬编码 10MB');
+  const tplSrc = read('src/modules/preset_studio/presetStudioTemplates.js');
+  assert.ok(tplSrc.includes('单文件上限 25MB / 总上限 50MB'), '统筹文件篮文案应为 25MB/50MB');
+  assert.ok(!presetUi.includes('超过 10MB') && !presetUi.includes('25MB 上限'), '统筹上传提示文案不应写死旧值');
+
+  // 输出上限默认/UI/旧配置
+  assert.ok(!read('src/constants.js').includes('maxTokens: 65536'), '默认端点 maxTokens 应为 60000');
+  assert.ok(!read('src/core/storageConfigSync.js').includes('65536'), '旧配置归一化应使用 60000');
+  const settingsEv = read('src/modules/workbench/workbenchSettingsEvents.js');
+  assert.ok(!settingsEv.includes('65536'), '端点保存不得再用 65536 默认');
+  assert.ok(settingsEv.includes("Math.min(60000") && settingsEv.includes("if (raw === '' || raw === null || raw === undefined) return 0;"), "0/空应允许并钳制 60000");
+  assert.ok(read('src/modules/workbench/workbenchModalShell.js').includes('min="0" max="60000"'), 'maxTokens 输入框应支持 0 并封顶 60000');
+
+  // 工具读取不静默截断
+  const toolSrc = read('src/core/toolEngine.js');
+  assert.ok(!toolSrc.includes('const maxSliceChars = 16000') && !toolSrc.includes('slice.slice(0, maxSliceChars)'), '文件篮文本读取不得按 16000 字符静默截断');
+  assert.ok(toolSrc.includes('nextStartLine'), '文件篮文本读取应返回续读行号');
+  assert.ok(toolSrc.includes('const MAX_JSON_SLICE = 1000000'), 'JSON 路径读取上限应提高并带提示');
+  assert.ok(toolSrc.includes('jsonPath 继续分片读取') || toolSrc.includes('JSON 路径'), 'JSON 截断应提供提示');
+  assert.ok(toolSrc.includes('uid: { type:') && toolSrc.includes('wantFullContent') && toolSrc.includes('fullContent: wantFullContent'), '世界书检索应支持 bookName+uid/完整正文');
+  assert.ok(!toolSrc.includes("resultText: JSON.stringify({ path: pStr || '(root)', value: safeValue }, null, 2).slice(0, 16000)"), '变量树读取不应截断');
+  assert.ok(!toolSrc.includes('.slice(0, 42000)'), '预设检索完整正文不应再按 42000 截断');
+}
+
+// 2.7.2：修复 2.7.1 测试报告检出的运行时/死代码/截断问题
+{
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const llm = read('src/llmClient.js');
+  assert.ok(llm.includes('const NON_SSE_BODY_CAP = 4 * 1024 * 1024;'), '非 SSE 兜底响应体上限应提升到 4MB');
+  assert.ok(!llm.includes('const NON_SSE_BODY_CAP = 200 * 1024;'), '不得保留 200KB 非 SSE 响应截断');
+
+  const pm = read('src/modules/diag_assistant/presetManager.js');
+  assert.match(pm, /async function applyPresetExtensionOperations[\s\S]*?const cleanClone = String\(cloneAsName \|\| ''\)\.trim\(\);/, '预设扩展操作应声明 cleanClone');
+
+  const ad = read('src/modules/diag_assistant/autoDiag.js');
+  assert.ok(!ad.includes('        isAuto,\n        targetFloor'), 'aiMsgObj 不应重复 isAuto 键');
+  assert.ok(!ad.includes('try {\n        const isPureChatTurn'), 'isPureChatTurn 应提升到 try 外');
+  assert.ok(ad.indexOf('const isPureChatTurn =') < ad.indexOf('if (!isAuto && !isCasualMode && !isPureChatTurn'), 'isPureChatTurn 必须先声明后使用');
+
+  const pu = read('src/modules/preset_studio/presetStudioUi.js');
+  assert.ok(pu.indexOf('const syncMutedBasketToHistory') > -1 && pu.indexOf('const syncMutedBasketToHistory') < pu.indexOf('function render(renderOpts'), 'syncMutedBasketToHistory 应在 render 外层作用域声明');
+  assert.ok(!pu.includes('pendingGuardSend') && !pu.includes('presend_guard'), '统筹页不应残留 presend_guard 死代码');
+  const pt = read('src/modules/preset_studio/presetStudioTemplates.js');
+  assert.ok(!pt.includes('pendingGuardSend') && !pt.includes('presend_guard'), '模板不应残留 presend_guard 死代码');
+  const ue = read('src/modules/undercurrent/undercurrentEngine.js');
+  assert.ok(!ue.includes('logWarn('), '暗流删楼异常处理不得引用未定义 logWarn');
+  assert.ok(ue.includes("console.warn('[幕后工坊·暗流] handleMessageDeleted 异常:'"), '应使用 console.warn 记录删楼异常');
+
+  const wbInput = read('src/modules/workbench/workbenchChatInputEvents.js');
+  assert.ok(wbInput.includes('wbBudgetNow') && wbInput.includes('已超过 1M 参考线'), '策划发送入口应提示超 1M');
+
+  const toolSrc = read('src/core/toolEngine.js');
+  assert.ok(!toolSrc.includes('.slice(0, 18000)') && !toolSrc.includes('.slice(0, 16000)'), '工具结果不得再做 JSON 字符串切片');
+  assert.ok(!toolSrc.includes('.slice(0, 24000)') && !toolSrc.includes('.slice(0, 8192)'), '文件篮/正则工具不得保留过窄截断');
+  assert.ok(!toolSrc.includes("sanitizeSensitiveString(String(m.mes || ''), 1800)"), '楼层采样不得每层截 1800 字');
+  assert.ok(toolSrc.includes("sanitizeSensitiveString(String(m.mes || ''), 0)"), '楼层采样应去敏但不截断');
+  assert.ok(toolSrc.includes('const MAX_JSON_SLICE = 1000000'), 'JSON 路径截断提示阈值应提升到 1M 字符');
+  assert.ok(toolSrc.includes('默认 30000，上限 100000'), '资产全文读取分页上限应提高');
+
+  assert.ok(!pu.includes('24000') && !pu.includes('90000') && !pu.includes('12000'), '插件导入不应保留配置/源码/manifest 截断');
+  const pai = read('src/modules/preset_studio/presetAi.js');
+  assert.ok(!pai.includes('超100万预算自动折叠'), '统筹历史附件不应再按预算自动折叠');
+  const wbh = read('src/modules/workbench/workbenchChatHistory.js');
+  assert.ok(!wbh.includes('超预算自动折叠'), '策划历史附件不应再按预算自动折叠');
+
+  const sandbox = {
+    console, setTimeout, clearTimeout, structuredClone,
+    getSTContext: () => ({ chat: [{ is_user: false, mes: 'A'.repeat(9000) + 'TAIL_MARKER' }] }),
+    getTopWin: () => ({}),
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(toolSrc + '\nglobalThis.__TOOLS__ = MKW_PresetTools;', sandbox, { filename: 'toolEngine-2.7.2.test.js' });
+  const T = sandbox.__TOOLS__;
+  const callTool = async (name, args, ctxBag = {}) => T.executeTool({ function: { name, arguments: JSON.stringify(args) } }, { moduleKey: 'preset', ...ctxBag });
+  const rxRes = await callTool('test_regex_live', { findRegex: 'TAIL_MARKER', sampleText: 'B'.repeat(9000) + 'TAIL_MARKER' });
+  assert.equal(rxRes.ok, true, 'test_regex_live 应执行成功');
+  assert.ok(rxRes.resultText.includes('"index": 9000') || rxRes.resultText.includes('"index":9000'), 'test_regex_live 应能在 8192 字之后命中');
+  const floorRes = await callTool('sample_chat_floors', { startFloor: 0, endFloor: 0 });
+  assert.equal(floorRes.ok, true, 'sample_chat_floors 应执行成功');
+  const floorObj = JSON.parse(floorRes.resultText);
+  assert.equal(floorObj.returned[0].text.length, 9000 + 'TAIL_MARKER'.length, 'sample_chat_floors 应返回完整楼层正文');
+  const bigPool = Array.from({ length: 500 }, (_, i) => ({ name: 'file_' + String(i).padStart(4, '0') + '_' + 'x'.repeat(30) + '.json', content: '{}', bytes: 2 }));
+  const listRes = await callTool('read_file_basket', {}, { attachments: bigPool });
+  assert.equal(listRes.ok, true, 'read_file_basket 应执行成功');
+  const listObj = JSON.parse(listRes.resultText);
+  assert.equal(listObj.count, 500, 'read_file_basket 目录应返回完整文件数');
+  assert.equal(listObj.files.length, 500, 'read_file_basket 目录 JSON 不应被切坏');
+}
+
+console.log('PASS 2.7.2 regression: runtime fixes + no-silent-truncation + workbench 1M toast');

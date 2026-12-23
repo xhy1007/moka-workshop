@@ -63,17 +63,8 @@ async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCo
       return false;
     });
 
-    // 按安全预算从最新轮次往回倒推保活历史文本附件，并计算全自动 4 图滑动窗口
-    const estAttFn = typeof estimateAttachmentTokens === 'function' ? estimateAttachmentTokens : (t) => Math.ceil(String(t || '').length / 3);
-    const attBudgetCap = typeof ATT_HISTORY_BUDGET_TOKENS === 'number' ? ATT_HISTORY_BUDGET_TOKENS : 800000;
+    // 1M 上下文策略：历史文本附件不再按预算自动折叠，仅保留显式休眠/闲聊轻装；图片沿用明确的 4 图滑动窗口
     const imgWindowCap = (typeof ATT_IMAGE_SLIDING_WINDOW === 'number' && ATT_IMAGE_SLIDING_WINDOW > 0) ? ATT_IMAGE_SLIDING_WINDOW : 4;
-    let wbUsedTokens = estAttFn(systemPrompt) + estAttFn(chatSummary);
-    visibleActivePool.forEach((m, idx) => {
-      const isRecent = idx >= visibleActivePool.length - 4;
-      const t = m.role === 'assistant' && !isRecent ? slimHistoricalReply(m.content) : String(m.content || '');
-      wbUsedTokens += estAttFn(t);
-    });
-    let wbRemainBudget = Math.max(0, attBudgetCap - wbUsedTokens);
     const wbAliveFlags = visibleActivePool.map(() => new Set());
     const wbAliveImgFlags = visibleActivePool.map(() => new Set());
     let wbKeptImgCount = 0;
@@ -88,15 +79,10 @@ async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCo
         if (a.kind === 'text' && a.text) {
           if (isLatestUser) {
             wbAliveFlags[i].add(j);
-            wbRemainBudget = Math.max(0, wbRemainBudget - (Number(a.tokens) || estAttFn(a.text)));
             continue;
           }
           if (a.muted) continue;
-          const toks = Number(a.tokens) || estAttFn(a.text);
-          if (toks <= wbRemainBudget) {
-            wbRemainBudget -= toks;
-            wbAliveFlags[i].add(j);
-          }
+          wbAliveFlags[i].add(j);
         } else if (a.kind === 'image' && a.dataUrl) {
           if (!allowHistImgInMode) continue;
           if (isLatestUser) {
@@ -143,7 +129,7 @@ async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCo
             if (!wbUseCasualRoute && wbAliveFlags[idx].has(j) && a.text) {
               aliveTextBlocks.push(`<用户上传附件 filename="${a.name}">\n${a.text}\n</用户上传附件>`);
             } else {
-              foldedNames.push(`${a.name}${wbUseCasualRoute ? '（闲聊模式已省略正文）' : (a.muted ? '（已休眠）' : '（超预算自动折叠）')}`);
+              foldedNames.push(`${a.name}${wbUseCasualRoute ? '（闲聊模式已省略正文）' : (a.muted ? '（已休眠）' : '（无正文）')}`);
             }
           } else if (a.kind === 'image') {
             if (wbAliveImgFlags[idx].has(j) && a.dataUrl) {

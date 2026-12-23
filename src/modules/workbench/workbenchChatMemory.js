@@ -34,7 +34,7 @@ async function autoCompressChatMemoryIfNeeded(modal) {
       m.archivedInSummary = true;
     }
     const merged = [chatSummary, lines.join('\n')].filter(Boolean).join('\n');
-    chatSummary = typeof trimMemoryLines === 'function' ? trimMemoryLines(merged, 8000) : merged.slice(-8000);
+    chatSummary = typeof trimMemoryLines === 'function' ? trimMemoryLines(merged, 100000) : merged.slice(-100000);
     schedulePersistChatSession();
     if (modal) renderChatLog(modal);
     return;
@@ -45,7 +45,7 @@ async function autoCompressChatMemoryIfNeeded(modal) {
   autoCompressingMem = true;
   const cardKeyAtStart = activeChatCardKey;
   try {
-    const transcript = toArchive.map((m) => `${tagOf(m)}：${slimHistoricalReply(m.content).slice(0, 2000)}`).join('\n\n');
+    const transcript = toArchive.map((m) => `${tagOf(m)}：${slimHistoricalReply(m.content)}`).join('\n\n');
     const sumPrompt = typeof buildMemoryCompressionMessages === 'function'
       ? buildMemoryCompressionMessages('card_mod', chatSummary, transcript)
       : [

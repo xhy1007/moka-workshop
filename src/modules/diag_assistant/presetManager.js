@@ -1369,6 +1369,7 @@ const MKW_PresetManager = (function () {
     const activeName = getActivePresetName();
     const targetName = String(targetPresetName || activeName || '').trim();
     const saveName = String(cloneAsName || targetName).trim();
+    const cleanClone = String(cloneAsName || '').trim();
     const list = Array.isArray(ops) ? ops : [];
     if (!targetName || list.length === 0) return { ok: false, appliedCount: 0, blocked: ['没有可应用的预设资产操作'] };
     let rawObj = await readRawPresetObjectSilently(targetName);
