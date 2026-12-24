@@ -9,10 +9,11 @@ import { assembleBundle, JS_MODULE_ORDER } from '../src/assembler.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
-const VERSION = '2.7.3';
+const VERSION = '2.7.7';
 const REPO_OWNER = 'xhy1007';
 const REPO_NAME = 'moka-workshop';
 const CHANGELOG = [
+  '2.7.7：分流双向兜底（A+B，仅玩家开启混合分流 hybrid 时生效，纯脚本 local 不触发模型判定）：本地仅靠工作名词命中的弱工作先降级灰区交由闲聊模型单次判定+直接回复；真正进入工作模型的手动轮次增加工作模型同轮自检隐藏标记，判定闲聊时直接闲聊回复且气泡改为闲聊、跳过工作补丁/记忆/诊断副作用；判定闲聊时禁止调用工具，检测到标记立即停止工具循环，不产生额外请求。',
   '2.7.3：套皮规范三部门统一升级：区分通用资料库与独立资料库的「单书去重、两书独立不互斥」规则；新增「七维视觉锚点定死」外貌要求；NAI 权重升级为正负权重组合拳（局部特征正权重纠偏 + 冲突特征负权重剥离）；同步选角/统筹/策划提示词与默认标准。',
   '2.7.2：修复 2.7.1 测试报告问题：非 SSE 响应体上限提升至 4MB；修复预设扩展操作 cleanClone、质检 isPureChatTurn 作用域、统筹跨页删文件同步附件作用域与暗流删楼日志未定义运行时报错；清理重复键与 presend_guard 死代码；策划页补齐超 1M 非阻塞 Toast；清理工具只读结果与插件导入的静默截断，历史附件不再按预算自动折叠。',
   '2.7.1：1M 上下文完整化：提高上下文/记忆提示阈值并消除统筹/策划/质检多处隐性截断；统一输出上限 60000 tokens（0/留空不传 max_tokens）；文件篮总容量 50MB、单文件 25MB；超 1M 改为非阻塞 Toast；质检保持规则筛选漏斗并放开命中的完整正文。',

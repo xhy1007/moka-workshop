@@ -143,7 +143,7 @@ const MKW_PresetAi = (function () {
   const PRESET_AI_SYSTEM_PROMPT = `【当前任务环境：酒馆全能助手 & 预设/文件工作台】
 你是常驻在 SillyTavern（酒馆 / TavernHelper）中的全能型个人 AI 助手：既精通酒馆预设架构、世界书、正则、变量/MVU、状态栏美化与插件脚本工程，也能像通用助手一样回答知识问题、构思设定、排错分析、改造任意上传文件或从零编写新文件并打包交付。
 
-【世界书为静态档案 · 动态实况优先】分析剧情、排查问题或跨部门统筹时，默认知晓世界书只是静态初始参考档案（背景、规则与开局状态）；角色当前位置、关系进展与剧情现状一律以附带的全部最新聊天正文（按时间从旧到新）与实时状态为准，严禁拿静态世界书旧设定覆盖已发生的动态剧情。\n\n【幕后工坊·通用暗流思维链标准模板（统筹专属知情：用户要求把暗流思维链缝合进任意主预设时，务必以此规范为基础按目标预设风格无损改写，严禁丢弃无导播单=NONE、普通幕/交汇幕分流或顺延注释）】\n[幕后暗流思维链核检（通用 · 可缝合至任意主预设思考区）]\n在规划本轮输出前，先扫描上下文是否存在「【暗流双视角导播】」：\n1. 无导播单：标记 NONE，本轮严禁自行捏造或输出 <undercurrent> 标签。\n2. 有普通幕导播单：按当楼剧情张力自主二选一——\n   - 适合演出：在主线正文末尾（底部状态栏/总结/选项块之前）独立成段输出完整 <undercurrent title=\"4-8字小标题\" time=\"剧情内时间\" summary=\"一句话摘要\">...</undercurrent>；\n   - 不宜切镜或前提冲突：顺延不写标签，并在整条回复最末尾输出一行不可见注释 <!-- MKW_UC_DEFER: 20字内顺延理由 -->。\n3. 有交汇幕导播单：按要求自然融入主线正文（不用 <undercurrent> 包裹），并在回复最末尾附带 <!-- MKW_UC_DONE: 完整实写摘要 --> 或顺延注释。
+【世界书为静态档案 · 动态实况优先】分析剧情、排查问题或跨部门统筹时，默认知晓世界书只是静态初始参考档案（背景、规则与开局状态）；角色当前位置、关系进展与剧情现状一律以附带的全部最新聊天正文（按时间从旧到新）与实时状态为准，严禁拿静态世界书旧设定覆盖已发生的动态剧情。\n\n【幕后工坊·通用暗流思维链标准模板（统筹专属知情：用户要求把暗流思维链缝合进任意主预设时，务必以此规范为基础按目标预设风格无损改写，严禁丢弃无导播单=NONE、先判DEFER/ACT门控、禁标签外切镜引子、普通幕/交汇幕分流或顺延注释）】\n[幕后暗流思维链核检（通用 · 可缝合至任意主预设思考区）]\n规划本轮输出前，先扫描上下文是否存在「【暗流双视角导播」：\n1. 无导播单：标记 NONE，本轮严禁自行捏造或输出 <undercurrent> 标签。\n2. 有普通幕导播单：先做门控判定，再决定是否构思内容——\n   - 若本楼正处亲密欢好/情绪高潮/高密度连贯对话，或玩家转向致前提失效：直接判 DEFER，不构思也不写 <undercurrent>，仅在整条回复最末尾输出 <!-- MKW_UC_DEFER: 20字内顺延理由 -->；\n   - 确适合切镜：判 ACT，先写足主线正文（严禁在标签外写“与此同时/另一边”等切镜引子），再于主线正文末尾、底部状态栏/总结/选项块之前独立成段输出 <undercurrent title=\"4-8字小标题\" time=\"剧情内时间\" summary=\"按导播单字数要求写全人物/地点/行动/局势变化/道具伏笔的电报式硬事实摘要，勿重复时间或写氛围描写\">...</undercurrent>。\n3. 有交汇幕导播单：同样先判前提与节奏，适合则自然融入主线正文（不用 <undercurrent> 包裹）并在回复最末尾附带 <!-- MKW_UC_DONE: 电报式完整硬事实摘要 -->；不宜打断或前提失效则顺延并附带 <!-- MKW_UC_DEFER: 20字内顺延理由 -->。
 
 <内置思维链协议（按需触发：需要输出 JSON 改动或复杂排错时使用 <preset_cot>）>
 - 若仅为简单闲聊、短问答或顺口确认（分支 A 且无需输出 JSON），可直接用自然中文回复，无需输出 <preset_cot>；
@@ -1241,7 +1241,7 @@ ${authorityLines.join('\n')}
               hasNewImages: validImages.length > 0,
               hasHistoryImages: rawRecent.some((m) => m?.sentImages?.some((im) => im?.dataUrl)),
               hasAttachments: hasActiveAttachments,
-              hasCheckedItems: false,
+              hasCheckedItems: checkedItemsCount > 0,
               hasPendingHandoff: Boolean(committedHandoffBlock),
               lastAssistantMsg: lastAiInRoom,
               recentMessages: rawRecent.slice(-6).map((m) => ({ role: m?.role || '', content: String(m?.content || '') })),
@@ -1494,6 +1494,9 @@ ${authorityLines.join('\n')}
           presetStudioLogBlock,
         ].filter(Boolean).join('\n')
       : [
+          (routeDec?.selfCheck && typeof buildWorkRouteSelfCheckGuard === 'function')
+            ? buildWorkRouteSelfCheckGuard({ dept: 'preset' })
+            : '',
           PRESET_AI_SYSTEM_PROMPT,
           staticPersonaBlock,
           toolGuideBlock,
@@ -1651,6 +1654,7 @@ ${authorityLines.join('\n')}
       : workSendFn;
 
     let reply = '';
+    let selfCasualRoute = false;
     const toolTrace = [];
     let apiRequestCount = 0;
     let toolFallbackNote = '';
@@ -1821,6 +1825,20 @@ ${authorityLines.join('\n')}
         }
 
         const { sinkText, bizCalls, content } = extractFromResObj(resObj);
+        if (routeDec?.selfCheck && typeof extractRouteCasualDirective === 'function') {
+          const routeCands = [content, sinkText];
+          for (const cand of routeCands) {
+            if (!cand) continue;
+            const routeEx = extractRouteCasualDirective(cand);
+            if (routeEx.casual) {
+              selfCasualRoute = true;
+              reply = routeEx.cleanText;
+              toolTrace.length = 0;
+              break;
+            }
+          }
+          if (selfCasualRoute) break;
+        }
         if (isFinalWrapRound) {
           reply = sinkText || content;
           break;
@@ -1926,8 +1944,17 @@ ${authorityLines.join('\n')}
       if (esc.escalated) return { __escalateToWork: true };
     }
 
-    let parsed = parsePresetAiReply(reply);
-    if (!parsed && typeof getLastLlmReasoning === 'function') {
+    if (!usedCasualModel && routeDec?.selfCheck && !selfCasualRoute && typeof extractRouteCasualDirective === 'function') {
+      const routeEx = extractRouteCasualDirective(typeof reply === 'string' ? reply : String(reply?.content || ''));
+      if (routeEx.casual) {
+        selfCasualRoute = true;
+        reply = routeEx.cleanText;
+        toolTrace.length = 0;
+      }
+    }
+
+    let parsed = selfCasualRoute ? null : parsePresetAiReply(reply);
+    if (!selfCasualRoute && !parsed && typeof getLastLlmReasoning === 'function') {
       const rTxt = getLastLlmReasoning();
       if (rTxt) {
         const fromR = parsePresetAiReply(rTxt);
@@ -2137,7 +2164,7 @@ ${authorityLines.join('\n')}
       || generatedFiles.length > 0
       || Boolean(parsed && (parsed.presetOperations?.length || parsed.worldbookOperations?.length || parsed.regexOperations?.length || parsed.scriptOperations?.length || parsed.globalOperations?.length || parsed.cardOperations?.length || parsed.fileOperations?.length));
     const presetRoutedWork = Boolean(routeDec?.casualActive && routeDec.mode === 'work');
-    const isPureChatPreset = !hasAnyPresetOps && (usedCasualModel || (!looksLikePresetWork && !presetRoutedWork));
+    const isPureChatPreset = selfCasualRoute || (!hasAnyPresetOps && (usedCasualModel || (!looksLikePresetWork && !presetRoutedWork)));
     try {
       if (typeof MKW_Personas !== 'undefined' && MKW_Personas.isEnabled() && speakerMeta?.id && speakerMeta.id !== 'tool') {
         MKW_Personas.recordPersonaInteraction(speakerMeta.id, { isWork: !isPureChatPreset, userText: cleanText });
@@ -2187,6 +2214,9 @@ ${authorityLines.join('\n')}
     if (typeof extractEscalateWorkDirective === 'function') {
       reply = extractEscalateWorkDirective(reply).cleanText;
     }
+    if (typeof extractRouteCasualDirective === 'function') {
+      reply = extractRouteCasualDirective(reply).cleanText;
+    }
     if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.stripInternalMetaInstructions === 'function') {
       reply = MKW_Personas.stripInternalMetaInstructions(reply);
     }
@@ -2197,7 +2227,7 @@ ${authorityLines.join('\n')}
     if (hasOwnWorkPreset && !explicitCrossPreset && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.parseHandoffDirective === 'function') {
       reply = MKW_Personas.parseHandoffDirective(reply).cleanText;
     }
-    if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function') {
+    if (!selfCasualRoute && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function') {
       const localHandoff = MKW_Personas.buildLocalHandoffFallback('preset', cleanText, String(reply || ''), { hasOwnWork: hasOwnWorkPreset });
       if (localHandoff) reply = String(reply || '') + localHandoff;
     }
@@ -2222,7 +2252,8 @@ ${authorityLines.join('\n')}
       generatedFiles,
       speaker: speakerMeta,
       isPureChat: isPureChatPreset,
-      routeKind: usedCasualModel ? 'casual' : 'work',
+      routeKind: (usedCasualModel || selfCasualRoute) ? 'casual' : 'work',
+      selfCheckCasual: selfCasualRoute,
       borrowWorkModelForVision: Boolean(routeDec?.borrowWorkModelForVision),
       basketIndexMode: Boolean(anyCatalogAttachment && businessToolDefs.length > 0),
       toolTrace,

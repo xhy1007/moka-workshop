@@ -77,11 +77,11 @@ async function runChatTurn(modal, userText, opts = {}) {
       break;
     }
     if (!chatReq) return;
-    const { reply, escalatedToWork, streamMsgIdx, curChatSpeaker, toolTrace, apiRequestCount, toolFallbackNote } = chatReq;
+    const { reply, escalatedToWork, selfCasualRoute, streamMsgIdx, curChatSpeaker, toolTrace, apiRequestCount, toolFallbackNote } = chatReq;
     const { looksLikeChatWork } = builtTurn || {};
     const { wbUseCasualRoute, wbRouteDec } = preparedTurn;
     await finalizeChatTurnSuccess({
-      modal, userText, reply, escalatedToWork, streamMsgIdx, curChatSpeaker,
+      modal, userText, reply, escalatedToWork, selfCasualRoute, streamMsgIdx, curChatSpeaker,
       wbUseCasualRoute, wbRouteDec, looksLikeChatWork, curChatCardKey, curChatCardName,
       targetBook: fullCtx.targetBook, reqStreamId, reqOriginCardKey, reqOriginCardName, reqClearSeq, userMsgIdx, reqAbortCtrl,
       toolTrace, apiRequestCount, toolFallbackNote, promptContext: chatPromptContext,

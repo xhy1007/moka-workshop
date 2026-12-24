@@ -2,7 +2,7 @@
 // 策划页聊天回复收尾：解析/清洗、会话写入、跨卡隔离、Persona 记忆/台账、后台压缩与提示（重构批次12自 workbench/ui.js 拆出）
 
 async function finalizeChatTurnSuccess({
-  modal, userText, reply, escalatedToWork, streamMsgIdx, curChatSpeaker,
+  modal, userText, reply, escalatedToWork, selfCasualRoute = false, streamMsgIdx, curChatSpeaker,
   wbUseCasualRoute, wbRouteDec, looksLikeChatWork, curChatCardKey, curChatCardName,
   targetBook, reqStreamId, reqOriginCardKey, reqOriginCardName, reqClearSeq, userMsgIdx, reqAbortCtrl,
   toolTrace, apiRequestCount, toolFallbackNote, promptContext,
@@ -16,12 +16,12 @@ async function finalizeChatTurnSuccess({
     }));
     const safeApiRequestCount = Math.max(0, Number(apiRequestCount) || 0);
     const safeToolFallbackNote = String(toolFallbackNote || '');
-    let textParsedOps = parseOperationsFromReply(reply);
-    if (!textParsedOps && typeof getLastLlmReasoning === 'function') {
+    let textParsedOps = selfCasualRoute ? null : parseOperationsFromReply(reply);
+    if (!selfCasualRoute && !textParsedOps && typeof getLastLlmReasoning === 'function') {
       const rTxt = getLastLlmReasoning();
       if (rTxt) textParsedOps = parseOperationsFromReply(rTxt);
     }
-    const parsedOps = normalizeChatReplyOperations(textParsedOps);
+    const parsedOps = selfCasualRoute ? null : normalizeChatReplyOperations(textParsedOps);
 
     // 若生成期间用户清空了对话，直接丢弃迟到回包，绝不复活旧消息
     if (wbChatClearSeq !== reqClearSeq) {
@@ -30,6 +30,9 @@ async function finalizeChatTurnSuccess({
     }
     if (typeof extractEscalateWorkDirective === 'function') {
       reply = extractEscalateWorkDirective(reply).cleanText;
+    }
+    if (typeof extractRouteCasualDirective === 'function') {
+      reply = extractRouteCasualDirective(reply).cleanText;
     }
     if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.stripInternalMetaInstructions === 'function') {
       reply = MKW_Personas.stripInternalMetaInstructions(reply);
@@ -42,11 +45,11 @@ async function finalizeChatTurnSuccess({
     if (hasOwnWorkChat && !explicitCrossChat && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.parseHandoffDirective === 'function') {
       reply = MKW_Personas.parseHandoffDirective(reply).cleanText;
     }
-    if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function') {
+    if (!selfCasualRoute && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function') {
       const localHandoff = MKW_Personas.buildLocalHandoffFallback('chat', userText, String(reply || ''), { hasOwnWork: hasOwnWorkChat });
       if (localHandoff) reply = String(reply || '') + localHandoff;
     }
-    const effectiveWbCasual = wbUseCasualRoute && !escalatedToWork;
+    const effectiveWbCasual = Boolean((wbUseCasualRoute && !escalatedToWork) || selfCasualRoute);
     const wbRoutedWork = escalatedToWork || Boolean(wbRouteDec?.casualActive && wbRouteDec.mode === 'work');
     const isPureChatWb = totalOpsCheck === 0 && !parsedOps && (effectiveWbCasual || (!looksLikeChatWork && !wbRoutedWork));
     const finalAssistantMsg = {
@@ -101,6 +104,7 @@ async function finalizeChatTurnSuccess({
         chatHistory[streamMsgIdx].content = reply;
         chatHistory[streamMsgIdx].parsedOps = parsedOps;
         chatHistory[streamMsgIdx].speaker = curChatSpeaker;
+        chatHistory[streamMsgIdx].routeKind = effectiveWbCasual ? 'casual' : 'work';
         chatHistory[streamMsgIdx]._isPureChat = isPureChatWb;
         chatHistory[streamMsgIdx].toolTrace = safeToolTrace;
         chatHistory[streamMsgIdx].apiRequestCount = safeApiRequestCount;

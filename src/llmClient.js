@@ -1892,12 +1892,36 @@ function cleanupDeletedRouteRefs(cfg, { deletedEpId = '', deletedPresetId = '' }
 
 
 const MKW_ESCALATE_WORK_TOKEN = '[MKW_ESCALATE_WORK]';
+const MKW_ROUTE_CASUAL_TOKEN = '[MKW_ROUTE_CASUAL]';
 
 function extractEscalateWorkDirective(rawText) {
   const src = String(rawText || '');
   const escalated = /\[MKW_ESCALATE_WORK\]/i.test(src);
   const cleanText = escalated ? src.replace(/\[MKW_ESCALATE_WORK\]\s*/gi, '').trim() : src;
   return { escalated, cleanText };
+}
+
+function extractRouteCasualDirective(rawText) {
+  const src = String(rawText || '');
+  const casual = /\[MKW_ROUTE_CASUAL\]/i.test(src);
+  const cleanText = casual ? src.replace(/\[MKW_ROUTE_CASUAL\]\s*/gi, '').trim() : src;
+  return { casual, cleanText };
+}
+
+// 2.7.7：工作模型同轮自检协议（仅在玩家开启混合分流 routerMode=hybrid 时注入）。
+// 判定为闲聊时必须直接回复并输出隐藏标记，禁止调用任何工具，避免工具循环产生额外请求。
+function buildWorkRouteSelfCheckGuard({ dept = 'preset' } = {}) {
+  const deptName = dept === 'chat' ? '策划' : (dept === 'diag' ? '质检' : '统筹');
+  return [
+    '【本轮工作路由自检（最高优先级，覆盖下方工作流程）】',
+    `你当前位于「${deptName}」工作通道，但玩家这句话可能只是日常闲聊/调侃角色卡人物/调侃工坊功能。`,
+    '在调用任何工具、输出任何 JSON/补丁/代码块/工程模板之前，先独立判断本轮是否真的需要实际工作处理（修改、诊断、生成、对比、应用、排查等）。',
+    '如果只是日常闲聊、表达情绪、随口吐槽或调侃，没有明确工作要求：',
+    '- 禁止调用任何工具（包括业务只读工具与 display_stream），禁止输出 JSON、代码块、补丁、分析清单或工程模板；',
+    `- 直接按你的角色口吻自然简短回复玩家，并在回复最开头单独输出隐藏标记 ${MKW_ROUTE_CASUAL_TOKEN}（正文不要解释或提及该标记）。`,
+    '如果确实需要工作处理：正常执行工作流程，绝对不要输出该标记。',
+    '注意：一旦你决定调用工具，就视为本轮是工作，不要再追加该标记；只要判定为闲聊，就绝不允许调用工具或继续工具轮次。',
+  ].join('\n');
 }
 
 function normalizeCasualChatRouting(raw) {
@@ -2642,24 +2666,26 @@ async function decideCasualOrWorkRoute({
   // 总开关只看 enabled：开了但未配专用端点/端点失效时仍应走本地分流，由 sendCasualChatCompletion 兜底走各模块默认模型；
   // 只有总开关关闭才视为“分流未开启”。
   if (!cr.enabled) {
-    return { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+    return { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false, route: null, selfCheck: false, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
   if (isAuto) {
-    return { mode: 'work', via: 'local_rule', reason: '自动诊断固定走工作', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+    return { mode: 'work', via: 'local_rule', reason: '自动诊断固定走工作', casualActive: true, route: null, selfCheck: false, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
   if (hasPendingHandoff) {
-    return { mode: 'work', via: 'local_rule', reason: '携带跨部门交接单', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+    return { mode: 'work', via: 'local_rule', reason: '携带跨部门交接单', casualActive: true, route: null, selfCheck: false, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
   const clean = String(userText || '').trim();
   const isEmptyOrImgPlaceholder = !clean || clean === '请查看附带的图片。' || clean === '请分析我上传的附件并给出建议。';
   if (isEmptyOrImgPlaceholder) {
-    return { mode: 'work', via: 'local_rule', reason: hasNewImages ? '仅传图默认走工作' : '空指令默认走工作', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+    return { mode: 'work', via: 'local_rule', reason: hasNewImages ? '仅传图默认走工作' : '空指令默认走工作', casualActive: true, route: null, selfCheck: false, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
 
   const hasStrongAnchor = ST_STRONG_OBJECT_REGEX.test(clean);
   const hasWeakAnchor = ST_WEAK_OBJECT_REGEX.test(clean);
   const hasActionVerb = MODERN_ACTION_VERB_REGEX.test(clean);
   const hasStrongDirective = STRONG_DIRECTIVE_REGEX.test(clean);
+  const hardWorkSignal = Boolean(hasNewImages || hasAttachments || hasCheckedItems);
+  const canModelSelfCheck = Boolean(cr.routerMode === 'hybrid' && !hardWorkSignal);
   if (STOP_WORK_REGEX.test(clean) && !hasStrongDirective) {
     return {
       mode: 'casual', via: 'local_rule', reason: '主动叫停工作切回闲聊',
@@ -2682,8 +2708,27 @@ async function decideCasualOrWorkRoute({
   const deptHit = Boolean((hardWorkRegex && hardWorkRegex.test(clean)) || SHARED_DEPT_WORK_REGEX.test(clean));
   const strongCombo = hasStrongAnchor && (hasActionVerb || hasStrongDirective);
   const weakCombo = hasWeakAnchor && hasStrongDirective;
-  if (strongCombo || weakCombo || ST_STRONG_ISSUE_REGEX.test(clean) || deptHit || SHARED_OFFICE_WORK_REGEX.test(clean)) {
-    return { mode: 'work', via: 'local_rule', reason: hasNewImages ? '带图命中工作意图' : '命中工作意图', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+  const issueHit = ST_STRONG_ISSUE_REGEX.test(clean);
+  const officeHit = SHARED_OFFICE_WORK_REGEX.test(clean);
+  if (strongCombo || weakCombo || issueHit || deptHit || officeHit) {
+    // 2.7.7：混合模式下，仅靠纯名词命中工作（无动作/无问题/无强指令）先降级灰区，
+    // 由闲聊模型单次判定并直接回复；纯脚本模式（routerMode=local）仍直接按工作路由，绝不进入模型判定。
+    const looseDeptHit = Boolean(deptHit && !strongCombo && !weakCombo && !issueHit && !officeHit && !hardWorkSignal);
+    if (looseDeptHit && cr.routerMode === 'hybrid') {
+      return {
+        mode: 'casual',
+        via: 'hybrid_work_gray',
+        gray: true,
+        workHint: true,
+        reason: '工作词疑似闲聊，交由闲聊模型单次判定',
+        casualActive: true,
+        route: cr,
+        selfCheck: false,
+        borrowWorkModelForVision: false,
+        stripHistoryImagesForNonVision: Boolean(!hasNewImages && hasHistoryImages && !cr.supportsVision),
+      };
+    }
+    return { mode: 'work', via: 'local_rule', reason: hasNewImages ? '带图命中工作意图' : '命中工作意图', casualActive: true, route: null, selfCheck: canModelSelfCheck, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
 
   // 2.4.1：动态当前卡上下文 + 任务意图双因子（纯脚本，不调用模型）。
@@ -2718,7 +2763,7 @@ async function decideCasualOrWorkRoute({
     && (hasDynamicAnchorInInput || hasReferentialInput || hasContextDomainAnchor)
   );
   if (dynamicTwoFactorHit || evaluationTwoFactorHit) {
-    return { mode: 'work', via: 'local_rule', reason: hasNewImages ? '带图命中当前卡上下文工作意图' : '命中当前卡上下文工作意图', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+    return { mode: 'work', via: 'local_rule', reason: hasNewImages ? '带图命中当前卡上下文工作意图' : '命中当前卡上下文工作意图', casualActive: true, route: null, selfCheck: canModelSelfCheck, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
 
   const prevHasPendingWork = Boolean(
@@ -2744,10 +2789,10 @@ async function decideCasualOrWorkRoute({
   const isStrongFollowup = WORK_FOLLOWUP_HEAD_REGEX.test(clean) || WORK_FOLLOWUP_BODY_REGEX.test(clean) || WORK_FOLLOWUP_COMPLAINT_REGEX.test(clean);
   const isWeakAck = WORK_FOLLOWUP_WEAK_ACK_REGEX.test(clean);
   if (prevHasPendingWork && (isStrongFollowup || isWeakAck) && !CASUAL_CLOSING_REGEX.test(clean)) {
-    return { mode: 'work', via: 'local_rule', reason: '承接上轮待办', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+    return { mode: 'work', via: 'local_rule', reason: '承接上轮待办', casualActive: true, route: null, selfCheck: canModelSelfCheck, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
   if (prevWasRecentWork && isStrongFollowup && !CASUAL_CLOSING_REGEX.test(clean)) {
-    return { mode: 'work', via: 'local_rule', reason: '承接上轮工作讨论', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+    return { mode: 'work', via: 'local_rule', reason: '承接上轮工作讨论', casualActive: true, route: null, selfCheck: canModelSelfCheck, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
   const borrowWorkModelForVision = Boolean(hasNewImages && !cr.supportsVision);
   const stripHistoryImagesForNonVision = Boolean(!hasNewImages && hasHistoryImages && !cr.supportsVision);
@@ -2764,6 +2809,7 @@ async function decideCasualOrWorkRoute({
         : (stripHistoryImagesForNonVision ? '灰区闲聊(历史图已省略)' : '灰区交由闲聊模型单次判定'),
       casualActive: true,
       route: cr,
+      selfCheck: false,
       borrowWorkModelForVision,
       stripHistoryImagesForNonVision,
     };

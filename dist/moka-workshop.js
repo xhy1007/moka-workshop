@@ -1,5 +1,5 @@
 /**
- * 幕后工坊 2.7.3（完全兼容旧版数据与备份）
+ * 幕后工坊 2.7.7（完全兼容旧版数据与备份）
  * 兼容：TT酒馆（安卓/iOS/桌面）与 SillyTavern 1.19+
  */
 (() => {
@@ -87,7 +87,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.7.3';
+const EXT_VERSION = '2.7.7';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -12554,12 +12554,36 @@ function cleanupDeletedRouteRefs(cfg, { deletedEpId = '', deletedPresetId = '' }
 
 
 const MKW_ESCALATE_WORK_TOKEN = '[MKW_ESCALATE_WORK]';
+const MKW_ROUTE_CASUAL_TOKEN = '[MKW_ROUTE_CASUAL]';
 
 function extractEscalateWorkDirective(rawText) {
   const src = String(rawText || '');
   const escalated = /\[MKW_ESCALATE_WORK\]/i.test(src);
   const cleanText = escalated ? src.replace(/\[MKW_ESCALATE_WORK\]\s*/gi, '').trim() : src;
   return { escalated, cleanText };
+}
+
+function extractRouteCasualDirective(rawText) {
+  const src = String(rawText || '');
+  const casual = /\[MKW_ROUTE_CASUAL\]/i.test(src);
+  const cleanText = casual ? src.replace(/\[MKW_ROUTE_CASUAL\]\s*/gi, '').trim() : src;
+  return { casual, cleanText };
+}
+
+// 2.7.7：工作模型同轮自检协议（仅在玩家开启混合分流 routerMode=hybrid 时注入）。
+// 判定为闲聊时必须直接回复并输出隐藏标记，禁止调用任何工具，避免工具循环产生额外请求。
+function buildWorkRouteSelfCheckGuard({ dept = 'preset' } = {}) {
+  const deptName = dept === 'chat' ? '策划' : (dept === 'diag' ? '质检' : '统筹');
+  return [
+    '【本轮工作路由自检（最高优先级，覆盖下方工作流程）】',
+    `你当前位于「${deptName}」工作通道，但玩家这句话可能只是日常闲聊/调侃角色卡人物/调侃工坊功能。`,
+    '在调用任何工具、输出任何 JSON/补丁/代码块/工程模板之前，先独立判断本轮是否真的需要实际工作处理（修改、诊断、生成、对比、应用、排查等）。',
+    '如果只是日常闲聊、表达情绪、随口吐槽或调侃，没有明确工作要求：',
+    '- 禁止调用任何工具（包括业务只读工具与 display_stream），禁止输出 JSON、代码块、补丁、分析清单或工程模板；',
+    `- 直接按你的角色口吻自然简短回复玩家，并在回复最开头单独输出隐藏标记 ${MKW_ROUTE_CASUAL_TOKEN}（正文不要解释或提及该标记）。`,
+    '如果确实需要工作处理：正常执行工作流程，绝对不要输出该标记。',
+    '注意：一旦你决定调用工具，就视为本轮是工作，不要再追加该标记；只要判定为闲聊，就绝不允许调用工具或继续工具轮次。',
+  ].join('\n');
 }
 
 function normalizeCasualChatRouting(raw) {
@@ -13304,24 +13328,26 @@ async function decideCasualOrWorkRoute({
   // 总开关只看 enabled：开了但未配专用端点/端点失效时仍应走本地分流，由 sendCasualChatCompletion 兜底走各模块默认模型；
   // 只有总开关关闭才视为“分流未开启”。
   if (!cr.enabled) {
-    return { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+    return { mode: 'work', via: 'fallback', reason: '分流未开启', casualActive: false, route: null, selfCheck: false, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
   if (isAuto) {
-    return { mode: 'work', via: 'local_rule', reason: '自动诊断固定走工作', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+    return { mode: 'work', via: 'local_rule', reason: '自动诊断固定走工作', casualActive: true, route: null, selfCheck: false, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
   if (hasPendingHandoff) {
-    return { mode: 'work', via: 'local_rule', reason: '携带跨部门交接单', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+    return { mode: 'work', via: 'local_rule', reason: '携带跨部门交接单', casualActive: true, route: null, selfCheck: false, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
   const clean = String(userText || '').trim();
   const isEmptyOrImgPlaceholder = !clean || clean === '请查看附带的图片。' || clean === '请分析我上传的附件并给出建议。';
   if (isEmptyOrImgPlaceholder) {
-    return { mode: 'work', via: 'local_rule', reason: hasNewImages ? '仅传图默认走工作' : '空指令默认走工作', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+    return { mode: 'work', via: 'local_rule', reason: hasNewImages ? '仅传图默认走工作' : '空指令默认走工作', casualActive: true, route: null, selfCheck: false, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
 
   const hasStrongAnchor = ST_STRONG_OBJECT_REGEX.test(clean);
   const hasWeakAnchor = ST_WEAK_OBJECT_REGEX.test(clean);
   const hasActionVerb = MODERN_ACTION_VERB_REGEX.test(clean);
   const hasStrongDirective = STRONG_DIRECTIVE_REGEX.test(clean);
+  const hardWorkSignal = Boolean(hasNewImages || hasAttachments || hasCheckedItems);
+  const canModelSelfCheck = Boolean(cr.routerMode === 'hybrid' && !hardWorkSignal);
   if (STOP_WORK_REGEX.test(clean) && !hasStrongDirective) {
     return {
       mode: 'casual', via: 'local_rule', reason: '主动叫停工作切回闲聊',
@@ -13344,8 +13370,27 @@ async function decideCasualOrWorkRoute({
   const deptHit = Boolean((hardWorkRegex && hardWorkRegex.test(clean)) || SHARED_DEPT_WORK_REGEX.test(clean));
   const strongCombo = hasStrongAnchor && (hasActionVerb || hasStrongDirective);
   const weakCombo = hasWeakAnchor && hasStrongDirective;
-  if (strongCombo || weakCombo || ST_STRONG_ISSUE_REGEX.test(clean) || deptHit || SHARED_OFFICE_WORK_REGEX.test(clean)) {
-    return { mode: 'work', via: 'local_rule', reason: hasNewImages ? '带图命中工作意图' : '命中工作意图', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+  const issueHit = ST_STRONG_ISSUE_REGEX.test(clean);
+  const officeHit = SHARED_OFFICE_WORK_REGEX.test(clean);
+  if (strongCombo || weakCombo || issueHit || deptHit || officeHit) {
+    // 2.7.7：混合模式下，仅靠纯名词命中工作（无动作/无问题/无强指令）先降级灰区，
+    // 由闲聊模型单次判定并直接回复；纯脚本模式（routerMode=local）仍直接按工作路由，绝不进入模型判定。
+    const looseDeptHit = Boolean(deptHit && !strongCombo && !weakCombo && !issueHit && !officeHit && !hardWorkSignal);
+    if (looseDeptHit && cr.routerMode === 'hybrid') {
+      return {
+        mode: 'casual',
+        via: 'hybrid_work_gray',
+        gray: true,
+        workHint: true,
+        reason: '工作词疑似闲聊，交由闲聊模型单次判定',
+        casualActive: true,
+        route: cr,
+        selfCheck: false,
+        borrowWorkModelForVision: false,
+        stripHistoryImagesForNonVision: Boolean(!hasNewImages && hasHistoryImages && !cr.supportsVision),
+      };
+    }
+    return { mode: 'work', via: 'local_rule', reason: hasNewImages ? '带图命中工作意图' : '命中工作意图', casualActive: true, route: null, selfCheck: canModelSelfCheck, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
 
   // 2.4.1：动态当前卡上下文 + 任务意图双因子（纯脚本，不调用模型）。
@@ -13380,7 +13425,7 @@ async function decideCasualOrWorkRoute({
     && (hasDynamicAnchorInInput || hasReferentialInput || hasContextDomainAnchor)
   );
   if (dynamicTwoFactorHit || evaluationTwoFactorHit) {
-    return { mode: 'work', via: 'local_rule', reason: hasNewImages ? '带图命中当前卡上下文工作意图' : '命中当前卡上下文工作意图', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+    return { mode: 'work', via: 'local_rule', reason: hasNewImages ? '带图命中当前卡上下文工作意图' : '命中当前卡上下文工作意图', casualActive: true, route: null, selfCheck: canModelSelfCheck, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
 
   const prevHasPendingWork = Boolean(
@@ -13406,10 +13451,10 @@ async function decideCasualOrWorkRoute({
   const isStrongFollowup = WORK_FOLLOWUP_HEAD_REGEX.test(clean) || WORK_FOLLOWUP_BODY_REGEX.test(clean) || WORK_FOLLOWUP_COMPLAINT_REGEX.test(clean);
   const isWeakAck = WORK_FOLLOWUP_WEAK_ACK_REGEX.test(clean);
   if (prevHasPendingWork && (isStrongFollowup || isWeakAck) && !CASUAL_CLOSING_REGEX.test(clean)) {
-    return { mode: 'work', via: 'local_rule', reason: '承接上轮待办', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+    return { mode: 'work', via: 'local_rule', reason: '承接上轮待办', casualActive: true, route: null, selfCheck: canModelSelfCheck, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
   if (prevWasRecentWork && isStrongFollowup && !CASUAL_CLOSING_REGEX.test(clean)) {
-    return { mode: 'work', via: 'local_rule', reason: '承接上轮工作讨论', casualActive: true, route: null, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
+    return { mode: 'work', via: 'local_rule', reason: '承接上轮工作讨论', casualActive: true, route: null, selfCheck: canModelSelfCheck, borrowWorkModelForVision: false, stripHistoryImagesForNonVision: false };
   }
   const borrowWorkModelForVision = Boolean(hasNewImages && !cr.supportsVision);
   const stripHistoryImagesForNonVision = Boolean(!hasNewImages && hasHistoryImages && !cr.supportsVision);
@@ -13426,6 +13471,7 @@ async function decideCasualOrWorkRoute({
         : (stripHistoryImagesForNonVision ? '灰区闲聊(历史图已省略)' : '灰区交由闲聊模型单次判定'),
       casualActive: true,
       route: cr,
+      selfCheck: false,
       borrowWorkModelForVision,
       stripHistoryImagesForNonVision,
     };
@@ -32567,17 +32613,292 @@ const MKW_AutoDiag = (function () {
     return { overflow, lines };
   }
 
-  function hasPotentialTagAnomaly(mesText) {
-    const t = String(mesText || '');
-    if (!t) return false;
+  // v2.7.4 暗流零改动防护（4 层联动：提示词红线 + 探针剥离 + 补丁拦截 + 写回指纹校验；自动与手动均生效）
+  const UNDERCURRENT_MARKER_RE = /<\/?undercurrent\b|MKW_UC_(?:DONE|DEFER|CLOSE|REVEAL)\b/i;
+
+  function extractUndercurrentSpans(text) {
+    const src = String(text || '');
+    if (!src) return [];
+    const spans = [];
+    const pushSpan = (start, end) => {
+      if (end <= start) return;
+      for (const s of spans) {
+        if (start >= s.start && end <= s.end) return;
+      }
+      spans.push({ start, end, text: src.slice(start, end) });
+    };
+    const patterns = [
+      /<undercurrent\b[^>]*>[\s\S]*?<\/undercurrent>/gi,
+      /<!--\s*MKW_UC_(?:DONE|DEFER|CLOSE|REVEAL)\b[\s\S]*?-->/gi,
+      /<\/?undercurrent\b[^>]*>/gi,
+    ];
+    for (const pat of patterns) {
+      pat.lastIndex = 0;
+      let m;
+      while ((m = pat.exec(src)) !== null) {
+        pushSpan(m.index, m.index + m[0].length);
+        if (m[0].length === 0) pat.lastIndex += 1;
+      }
+    }
+    spans.sort((a, b) => a.start - b.start);
+    return spans;
+  }
+
+  function stripUndercurrentForProbe(text) {
+    return String(text || '')
+      .replace(/<undercurrent\b[^>]*>[\s\S]*?<\/undercurrent>/gi, '')
+      .replace(/<!--\s*MKW_UC_(?:DONE|DEFER|CLOSE|REVEAL)\b[\s\S]*?-->/gi, '')
+      .replace(/<\/?undercurrent\b[^>]*>/gi, '');
+  }
+
+  function getUndercurrentFingerprint(text) {
+    return extractUndercurrentSpans(text).map((s) => s.text);
+  }
+
+  function isUndercurrentFingerprintEqual(fpA, fpB) {
+    if (!Array.isArray(fpA) || !Array.isArray(fpB) || fpA.length !== fpB.length) return false;
+    for (let i = 0; i < fpA.length; i++) {
+      if (fpA[i] !== fpB[i]) return false;
+    }
+    return true;
+  }
+
+  function isPatchTouchingUndercurrent(mesText, patch) {
+    if (!patch || typeof patch !== 'object') return false;
+    const findStr = typeof patch.find === 'string' ? patch.find : '';
+    const replaceStr = typeof patch.replace === 'string' ? patch.replace : String(patch.replace ?? '');
+    if (UNDERCURRENT_MARKER_RE.test(findStr) || UNDERCURRENT_MARKER_RE.test(replaceStr)) return true;
+    const src = String(mesText || '');
+    if (!src || !findStr) return false;
+    const idx = src.indexOf(findStr);
+    if (idx < 0) return false;
+    const end = idx + findStr.length;
+    const spans = extractUndercurrentSpans(src);
+    for (const sp of spans) {
+      if (idx < sp.end && end > sp.start) return true;
+    }
+    const testNext = src.replace(findStr, () => replaceStr);
+    if (!isUndercurrentFingerprintEqual(spans.map((s) => s.text), getUndercurrentFingerprint(testNext))) {
+      return true;
+    }
+    return false;
+  }
+
+  function sanitizeMessageFixUndercurrent(messageFix, mesText) {
+    if (!messageFix || typeof messageFix !== 'object') return { blockedCount: 0, blocked: [] };
+    const patches = Array.isArray(messageFix.patches) ? messageFix.patches : [];
+    if (patches.length === 0) return { blockedCount: 0, blocked: [] };
+    const kept = [];
+    const blocked = [];
+    for (const p of patches) {
+      if (isPatchTouchingUndercurrent(mesText, p)) {
+        blocked.push({
+          find: String(p?.find || '').slice(0, 120),
+          replace: '[已拦截：质检严禁改动暗流区块或回执注释]',
+        });
+      } else {
+        kept.push(p);
+      }
+    }
+    if (blocked.length > 0) {
+      messageFix.patches = kept;
+      messageFix.undercurrentBlockedCount = (Number(messageFix.undercurrentBlockedCount) || 0) + blocked.length;
+      if (kept.length === 0) {
+        messageFix.needed = false;
+      }
+    }
+    return { blockedCount: blocked.length, blocked };
+  }
+
+  function isSelfWorkshopAssetForDiag(nm, id) {
+    if (typeof MKW_PresetTools !== 'undefined' && typeof MKW_PresetTools.isSelfWorkshopAsset === 'function') {
+      return MKW_PresetTools.isSelfWorkshopAsset(nm, id);
+    }
+    return /幕后工坊|魔卡工坊|万能助手|st-waneng-assistant|backstage-workshop/i.test(`${nm || ''} ${id || ''}`);
+  }
+
+  function isUndercurrentRegexForDiag(rx) {
+    if (!rx || typeof rx !== 'object') return false;
+    return /undercurrent|mkw_uc|暗流/i.test(`${rx.scriptName || rx.name || ''}\n${rx.findRegex || ''}`);
+  }
+
+  // v2.7.4 自动诊断本地探针仅提取角色卡局部显示正则（跳过禁用、纯提示词、自身资产与暗流正则；不扫全局与预设）
+  function getCardLocalDisplayRegexes(cardInfo) {
+    if (!cardInfo?.available || !Array.isArray(cardInfo.regexScripts)) return [];
+    return cardInfo.regexScripts.filter((r) => {
+      if (!r || r.disabled) return false;
+      if (isSelfWorkshopAssetForDiag(r.scriptName, r.id)) return false;
+      if (isUndercurrentRegexForDiag(r)) return false;
+      if (!String(r.findRegex || '').trim()) return false;
+      if (Array.isArray(r.placement) && r.placement.length > 0 && !r.placement.includes(2)) return false;
+      if (r.promptOnly === true && r.markdownOnly !== true) return false;
+      return true;
+    });
+  }
+
+  function compileStRegexSafe(findRegexStr) {
+    const raw = String(findRegexStr || '').trim();
+    if (!raw) return null;
+    try {
+      if (raw.startsWith('/')) {
+        const lastSlash = raw.lastIndexOf('/');
+        if (lastSlash > 0) {
+          const pattern = raw.slice(1, lastSlash);
+          const rawFlags = raw.slice(lastSlash + 1);
+          const validFlags = Array.from(new Set((rawFlags.match(/[gimsu]/g) || []).concat(['g']))).join('');
+          return new RegExp(pattern, validFlags);
+        }
+      }
+      return new RegExp(raw, 'g');
+    } catch {
+      return null;
+    }
+  }
+
+  function escapeRegExpForDiag(str) {
+    return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function extractRegexProbeHints(rx) {
+    const raw = String(rx?.findRegex || '');
+    const outerTags = [];
+    const seenTags = new Set();
+    const IGNORE_TAGS = /^(?:div|span|p|br|hr|img|a|b|i|u|em|strong|details|summary|table|thead|tbody|tr|td|th|style|script|ul|ol|li|h[1-6]|pre|code|blockquote|StatusPlaceHolderImpl|undercurrent|update(?:variable)?)$/i;
+    const tagRe = /<([a-zA-Z\u4e00-\u9fff][\w\u4e00-\u9fff-]{1,24})(?:\\b|\s|>|\[)/g;
+    let tm;
+    while ((tm = tagRe.exec(raw)) !== null) {
+      const tagName = tm[1];
+      const key = tagName.toLowerCase();
+      if (!IGNORE_TAGS.test(tagName) && !seenTags.has(key)) {
+        seenTags.add(key);
+        outerTags.push(tagName);
+      }
+    }
+
+    const fieldAnchors = [];
+    const seenAnchors = new Set();
+    const pushAnchor = (kind, label) => {
+      const clean = String(label || '').trim();
+      if (clean.length < 2 || clean.length > 18) return;
+      if (/[\\()?*+{}^$]/.test(clean)) return;
+      const k = `${kind}:${clean}`;
+      if (!seenAnchors.has(k)) {
+        seenAnchors.add(k);
+        fieldAnchors.push({ kind, label: clean });
+      }
+    };
+    const bracketRe = /(?:\\\[|\[\\\[【\])(?:\\s\*)?([\u4e00-\u9fffA-Za-z][\u4e00-\u9fffA-Za-z0-9_]{1,14})(?:\\s\*)?(?:\\\||\[\|｜\])/g;
+    let bm;
+    while ((bm = bracketRe.exec(raw)) !== null) {
+      pushAnchor('bracket', bm[1]);
+    }
+    const colonRe = /(?:^|\\s\*|\s|>)([\u4e00-\u9fffA-Za-z][\u4e00-\u9fffA-Za-z0-9_]{1,14})(?:\\s\*)?(?::|：|\[:：\])/g;
+    let cm;
+    while ((cm = colonRe.exec(raw)) !== null) {
+      pushAnchor('colon', cm[1]);
+    }
+    return { outerTags: outerTags.slice(0, 6), fieldAnchors: fieldAnchors.slice(0, 8) };
+  }
+
+  function probeLocalCosmeticAnomalies(mesText, cardInfo = null) {
+    const clean = stripUndercurrentForProbe(mesText);
+    const reasons = [];
+    const matchedCardRegexes = [];
+    let baseAnomaly = false;
+    if (!clean) {
+      return { hasAnomaly: false, baseAnomaly: false, reasons, matchedCardRegexes };
+    }
+
     const pairs = ['think', 'thinking', 'content', 'details', 'UpdateVariable'];
     for (const tag of pairs) {
-      const opens = (t.match(new RegExp(`<${tag}\\b[^>]*>`, 'gi')) || []).length;
-      const closes = (t.match(new RegExp(`</${tag}>`, 'gi')) || []).length;
-      if (opens !== closes) return true;
+      const opens = (clean.match(new RegExp(`<${tag}\\b[^>]*>`, 'gi')) || []).length;
+      const closes = (clean.match(new RegExp(`</${tag}>`, 'gi')) || []).length;
+      if (opens !== closes) {
+        baseAnomaly = true;
+        reasons.push(`基础标签 <${tag}> 开闭数量不匹配（开 ${opens} / 闭 ${closes}）`);
+      }
     }
-    if (/<(?:div|table|style|script)\b[^>]*>/i.test(t) && !/<StatusPlaceHolderImpl\s*\/>/i.test(t)) return true;
-    return false;
+    if (/<(?:div|table|style|script)\b[^>]*>/i.test(clean) && !/<StatusPlaceHolderImpl\s*\/>/i.test(clean)) {
+      baseAnomaly = true;
+      reasons.push('正文出现疑似未渲染的原生 HTML 标签（div/table/style/script）');
+    }
+
+    const localDisplayRegexes = getCardLocalDisplayRegexes(cardInfo);
+    for (const rx of localDisplayRegexes) {
+      const hints = extractRegexProbeHints(rx);
+      if (hints.outerTags.length === 0 && hints.fieldAnchors.length < 2) continue;
+
+      const rxName = String(rx.scriptName || '未命名局部正则');
+      const compiled = compileStRegexSafe(rx.findRegex);
+      let matchCount = 0;
+      const matchedSpans = [];
+      if (compiled) {
+        compiled.lastIndex = 0;
+        let m;
+        let guard = 0;
+        while ((m = compiled.exec(clean)) !== null && guard < 40) {
+          guard += 1;
+          matchCount += 1;
+          matchedSpans.push([m.index, m.index + m[0].length]);
+          if (m[0].length === 0) compiled.lastIndex += 1;
+        }
+      }
+
+      let rxTriggered = false;
+      for (const tag of hints.outerTags) {
+        const esc = escapeRegExpForDiag(tag);
+        const opens = (clean.match(new RegExp(`<${esc}(?:\s[^>]*)?>`, 'gi')) || []).length;
+        const closes = (clean.match(new RegExp(`</${esc}>`, 'gi')) || []).length;
+        if (opens !== closes) {
+          rxTriggered = true;
+          reasons.push(`局部正则「${rxName}」的标签 <${tag}> 未闭合或数量不匹配（开 ${opens} / 闭 ${closes}）`);
+        } else if (opens > 0 && compiled && matchCount < opens) {
+          rxTriggered = true;
+          reasons.push(`局部正则「${rxName}」存在 ${opens} 处 <${tag}> 区块，但仅成功匹配 ${matchCount} 处（内部字段或格式疑似损坏）`);
+        }
+      }
+
+      if (!rxTriggered && hints.fieldAnchors.length >= 2) {
+        let unmatchedText = clean;
+        if (matchedSpans.length > 0) {
+          let cursor = 0;
+          let buf = '';
+          for (const [s, e] of matchedSpans) {
+            if (s > cursor) buf += clean.slice(cursor, s);
+            cursor = Math.max(cursor, e);
+          }
+          if (cursor < clean.length) buf += clean.slice(cursor);
+          unmatchedText = buf;
+        }
+        let anchorHits = 0;
+        for (const anc of hints.fieldAnchors) {
+          const escA = escapeRegExpForDiag(anc.label);
+          const hitRe = anc.kind === 'bracket'
+            ? new RegExp(`[\[【]\s*${escA}\s*[|｜]`)
+            : new RegExp(`(?:^|[\n>])\s*${escA}\s*[:：]`);
+          if (hitRe.test(unmatchedText)) anchorHits += 1;
+        }
+        if (anchorHits >= 2) {
+          rxTriggered = true;
+          reasons.push(`正文疑似裸露局部正则「${rxName}」的 ${anchorHits} 个结构字段但未命中正则（可能漏写外层标签或字段名错误）`);
+        }
+      }
+
+      if (rxTriggered) {
+        matchedCardRegexes.push(rx);
+      }
+    }
+
+    return {
+      hasAnomaly: baseAnomaly || matchedCardRegexes.length > 0,
+      baseAnomaly,
+      reasons,
+      matchedCardRegexes,
+    };
+  }
+
+  function hasPotentialTagAnomaly(mesText, cardInfo = null) {
+    return probeLocalCosmeticAnomalies(mesText, cardInfo).hasAnomaly;
   }
 
   async function collectDiagContext(floorIdx, userPrompt = '', skipKeys = [], isAuto = false) {
@@ -32588,8 +32909,9 @@ const MKW_AutoDiag = (function () {
       ? MKW_VariableBridge.detectCardVariableProfile()
       : { isVariableCard: false, kind: 'text_card' };
 
-    const runMsg = Boolean(settings.enableMsgFix);
-    const runVar = Boolean(settings.enableVarFix && profile.isVariableCard);
+    // v2.7.4 自动诊断严格遵守轨道开关；手动触发（诊本楼/输入框/重跑）无视开关全轨兜底（纯文字卡仍安全跳过变量轨）
+    const runMsg = isAuto ? Boolean(settings.enableMsgFix) : true;
+    const runVar = isAuto ? Boolean(settings.enableVarFix && profile.isVariableCard) : Boolean(profile.isVariableCard);
     const rawCtxVal = Number(settings.contextFloors);
     const ctxFloorCount = ({ 1: 2, 2: 2, 3: 4, 4: 4, 5: 6, 6: 6, 8: 8 })[rawCtxVal] || 4;
 
@@ -32608,6 +32930,7 @@ const MKW_AutoDiag = (function () {
       '【世界书为静态档案 · 实时演化优先】世界书与角色卡设定仅代表开局静态参考档案；角色当前的位置移动、关系演变、实力成长、物品归属与数值状态一律以当前存档基准态 stat_data 与最新正文演化为准，严禁拿世界书的初始静态值去错误回滚或否定已经发生的动态变化。',
       '【第2步·按规则逐项结算（核心）】',
       '  (1) 规则包中每一条规则都必须执行：规则明确要求的日期推进、每日新闻、周期计数、跨夜结算、数值/称号/阶段联动、物品获得/消耗/归属转移、数组上限裁剪、删除/覆盖/重置等，都以「剧情发生前的完整变量快照（基准态 stat_data）」为基准，结合本轮正文和必要前情逐项结算。规则本身就是依据：规则要求每天更新日期、超过 5 条删除最早、达到阈值改称号时，不需要正文逐字写出结果，必须自己计算。',
+      '  (1b) 【基础实况字段每楼必核（以状态栏/stat_data 已有字段为前提）】仅当 stat_data 或状态栏中实际存在对应字段时才核对与更新，没有的字段一律跳过、严禁凭空造新键名。凡 stat_data 中已有的以下 6 类基础实况，即使规则包未单独写明细则或仅写了“跨夜/每日结算”，只要本轮正文已明确落地变化就必须立即产出 variableOps 同步：① 时空坐标（当前时分/时段、日期、第几天、当前地点/场景/所处世界——日内时分与转场必须与“跨午夜每日结算”拆开判定，严禁因未跨午夜连带将时分与地点划为 not_triggered）；② 人物实时位置与在场/离队/留守状态；③ 明确发生的换装、装备穿戴/卸下、战损、切形态及显性生理/伤病状态；④ 正文明确已收下/花掉/消耗/送出/损坏/打造完成的物品、金钱与装备（仍在他人手里或仅提及未正式交付的不抢先入包）；⑤ 已明确达成的关系身份定性变化与当前任务/目标/关键情报进度；⑥ 带上下限数值的区间钳制及跨阈值后的配套文字档位同步。缺乏具体依据的复杂拆分数值（如新角色完整四维表）仍标 blocked，绝不瞎编。',
       '  (2) 允许规则驱动的概括/派生：每日新闻、阶段称号、周期汇总等允许根据本轮剧情提炼；只要规则要求且有正文/前情依据，就属于必做更新，不能以「需要推算」「低置信」放进待确认建议。',
       isAuto
         ? '  (3) 【自动诊断极速模式】只聚焦可直接执行的确定性规则结算与技术修复！只有规则要求但确实完全缺失依据的字段才在 ruleAudit 标为 blocked（一句话写清缺什么即可）；严禁分析、展开或输出任何「待确认建议」（variableSuggestions 与 messageSuggestions 必须严格输出空数组 []），最大限度减少废话、提高结算速度。'
@@ -32619,7 +32942,7 @@ const MKW_AutoDiag = (function () {
       '  - set：设置字段/叶值（对象或数组值按整体覆盖）；delta：数值增减；replace：整体覆盖已有对象/数组/标量，不深度合并；remove：删除字段（数组删除请优先给最终数组 replace）；reset：按初始变量重置整棵树或指定子树（整树 reset 可省略 path）。',
       '  - 严格沿用现有变量树的原键名、原层级与原数据类型；不擅自新增规则没允许的顶层字段；操作按数组顺序执行。',
       '  - 没有规则触发时 variableOps 可以为空，但仍必须输出 ruleAudit，并保证上方程序能唤起本轮状态栏。',
-      '【第4步·正文/美化审校红线】明确区分两类组件：(1) MVU 仪表盘/状态栏由 stat_data 变量驱动，归变量轨管，绝不在正文手写状态栏；(2) 主预设自带的正文美化块（如「场景概览」「抉择时刻」等剧情卡片）由正文模型生成——只要外层标签闭合、能被正则正常渲染，严禁改动其中的任何描写或选项文案！仅当开启正文轨且出现未闭合 <think>、爆思维链、美化标签残缺/未闭合导致裸露源码等纯技术异常时，才可只修补外层标签壳并原样保留内部文字；若无格式异常，messageFix.needed 必须为 false 且 patches 为 []。',
+      '【第4步·正文/美化审校红线与暗流零改动铁律】明确区分三类组件：(1) MVU 仪表盘/状态栏由 stat_data 变量驱动，归变量轨管，绝不在正文手写状态栏；(2) 角色卡或主预设自带的正文美化块（如战斗检定、敌人面板、「场景概览」「抉择时刻」等）由正文模型生成——只要能被正则正常渲染，严禁改动其中的任何描写或选项文案！仅当开启正文轨且出现未闭合 <think>、爆思维链、美化标签残缺/未闭合或字段名拼错导致裸露源码等纯技术异常时，才可只修补外层标签壳或损坏的字段标识并原样保留内部剧情文字；若无格式异常，messageFix.needed 必须为 false 且 patches 为 []；(3) 【暗流零改动铁律（自动与手动均生效）】本楼若含《幕后工坊·暗流》的 <undercurrent>...</undercurrent> 区块或 <!-- MKW_UC_DONE/DEFER/CLOSE/REVEAL: ... --> 注释，严禁在任何情况下修改、删除、改写、移动或将其任何片段写入 messageFix.patches 的 find/replace 中，也严禁将其判定为视角跳跃、OOC 或标签异常。',
       isAuto
         ? '【第5步·自动诊断直出 JSON 格式】为最大限度提速，请跳过前置中文长说明，直接输出一个严格 ```json 代码块（ruleAudit 必须逐条覆盖全部规则、variableOps 必须一条不漏、summary 用一句话交代结果）：'
         : '【第5步·双段输出格式】先输出自然清晰的中文结算说明（说明哪些规则已执行、哪些未触发、哪些阻塞；不要背诵内部规则词），然后在回复最末尾静默附带一个严格 ```json 代码块：',
@@ -32646,7 +32969,7 @@ const MKW_AutoDiag = (function () {
     ].join('\n');
 
     const parts = [
-      `本次诊断开启轨道：正文/美化诊断=${runMsg ? '开启' : '关闭'}；变量诊断=${runVar ? '开启' : '关闭'}。`
+      `本次诊断模式：${isAuto ? '自动诊断（严格按开关执行）' : '手动诊本楼（无视开关全轨兜底，暗流零改动）'}；开启轨道：正文/美化诊断=${runMsg ? '开启' : '关闭'}；变量诊断=${runVar ? '开启' : '关闭'}。`
     ];
     const tokenStats = { total: 0, floors: 0, card: 0, regex: 0, vars: 0, wb: 0, note: 0 };
     let ruleAuditTargets = [];
@@ -32680,86 +33003,99 @@ const MKW_AutoDiag = (function () {
       pushPart('card', `=== 角色卡基础设定参考 ===\n${String(cardInfo.fields.description)}`);
     }
 
-    const needCosmeticRegexRef = runMsg && (!isAuto || hasPotentialTagAnomaly(aiMsg?.mes || ''));
+    const localCosmeticProbe = runMsg
+      ? probeLocalCosmeticAnomalies(aiMsg?.mes || '', cardInfo)
+      : { hasAnomaly: false, baseAnomaly: false, reasons: [], matchedCardRegexes: [] };
+    const needCosmeticRegexRef = runMsg && (!isAuto || localCosmeticProbe.hasAnomaly);
     if (needCosmeticRegexRef) {
-      const isSelfAsset = (nm, id) => (typeof MKW_PresetTools !== 'undefined' && typeof MKW_PresetTools.isSelfWorkshopAsset === 'function')
-        ? MKW_PresetTools.isSelfWorkshopAsset(nm, id)
-        : /幕后工坊|魔卡工坊|万能助手|st-waneng-assistant|backstage-workshop/i.test(`${nm || ''} ${id || ''}`);
+      if (localCosmeticProbe.hasAnomaly && localCosmeticProbe.reasons.length > 0) {
+        pushPart('regex', `=== 本地美化探针告警（仅扫描角色卡局部显示正则，已自动排除暗流区块） ===\n${localCosmeticProbe.reasons.map((r) => `- ${r}`).join('\n')}`);
+      }
 
       if (cardInfo?.available) {
-        const rxList = (cardInfo.regexScripts || [])
-          .filter((r) => !r.disabled && !isSelfAsset(r.scriptName, r.id))
+        const localDisplayAll = getCardLocalDisplayRegexes(cardInfo);
+        const prioritized = isAuto && localCosmeticProbe.matchedCardRegexes.length > 0
+          ? [
+              ...localCosmeticProbe.matchedCardRegexes,
+              ...localDisplayAll.filter((r) => !localCosmeticProbe.matchedCardRegexes.includes(r)),
+            ]
+          : (isAuto
+              ? localDisplayAll
+              : (cardInfo.regexScripts || []).filter((r) => r && !r.disabled && !isSelfWorkshopAssetForDiag(r.scriptName, r.id) && !isUndercurrentRegexForDiag(r)));
+        const rxList = prioritized
           .slice(0, 16)
           .map((r) => `- [${r.scriptName || '未命名'}] find: ${r.findRegex} | replace骨架: ${String(r.replaceString || '').slice(0, 500)}`);
         if (rxList.length > 0) {
-          pushPart('regex', `=== 角色卡已启用局部正则格式参考（只读，请勿修改正则本身，仅修正文使其匹配） ===\n${rxList.join('\n')}`);
+          pushPart('regex', `=== 角色卡已启用局部${isAuto ? '显示' : ''}正则格式参考（只读，请勿修改正则本身，仅修正文使其匹配） ===\n${rxList.join('\n')}`);
         }
       }
 
-      // v1.6.2 补充只读收集已启用的全局正则与当前活跃预设绑定正则，避免全局/预设美化规则盲诊
-      const extraRxLines = [];
-      try {
-        const ctxNow = typeof getSTContext === 'function' ? getSTContext() : null;
-        const gRx = Array.isArray(ctxNow?.extensionSettings?.regex) ? ctxNow.extensionSettings.regex : [];
-        gRx.filter((r) => r && !r.disabled && !isSelfAsset(r.scriptName, r.id)).slice(0, 14).forEach((r) => {
-          extraRxLines.push(`- [全局·${r.scriptName || '未命名'}] find: ${r.findRegex || ''} | replace骨架: ${String(r.replaceString || '').slice(0, 380)}`);
-        });
-      } catch {}
-      try {
-        const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
-        const activePreset = topWin?.TavernHelper?.getPreset?.('in_use');
-        const pRx = [
-          ...(Array.isArray(activePreset?.extensions?.SPreset?.RegexBinding?.regexes) ? activePreset.extensions.SPreset.RegexBinding.regexes : []),
-          ...(Array.isArray(activePreset?.extensions?.regex_scripts) ? activePreset.extensions.regex_scripts : []),
-        ];
-        pRx.filter((r) => r && !r.disabled && !isSelfAsset(r.scriptName || r.name, r.id)).slice(0, 12).forEach((r) => {
-          extraRxLines.push(`- [预设·${r.scriptName || r.name || '未命名'}] find: ${r.findRegex || ''} | replace骨架: ${String(r.replaceString || '').slice(0, 380)}`);
-        });
-      } catch {}
-      if (extraRxLines.length > 0) {
-        pushPart('regex', `=== 全局及当前预设已启用正则格式参考（只读，请勿修改正则本身，仅修正文使其匹配） ===\n${extraRxLines.join('\n')}`);
-      }
-      // v1.8.16 按标签名精准摘录主预设中的美化格式定义（不塞整套主预设，仅用于美化外壳写坏时对照修壳）
-      try {
-        const topWinP = typeof getTopWin === 'function' ? getTopWin() : window;
-        const activePresetP = topWinP?.TavernHelper?.getPreset?.('in_use');
-        const allPrompts = Array.isArray(activePresetP?.prompts) ? activePresetP.prompts : [];
-        if (allPrompts.length > 0 && extraRxLines.length > 0) {
-          const tagTokens = new Set();
-          const rxJoined = extraRxLines.join('\n');
-          const xmlMatches = rxJoined.match(/<([a-zA-Z][\w-]{1,24})>/g) || [];
-          xmlMatches.forEach((m) => {
-            const name = m.slice(1, -1);
-            if (!/^(div|span|p|br|details|summary|table|tr|td|style|script|think|UpdateVariable)$/i.test(name)) {
-              tagTokens.add(name);
-            }
+      // v2.7.4 全局正则、预设正则与主预设美化片段仅在手动诊本楼兜底时注入，自动诊断不扫描不注入以控耗时
+      if (!isAuto) {
+        const extraRxLines = [];
+        try {
+          const ctxNow = typeof getSTContext === 'function' ? getSTContext() : null;
+          const gRx = Array.isArray(ctxNow?.extensionSettings?.regex) ? ctxNow.extensionSettings.regex : [];
+          gRx.filter((r) => r && !r.disabled && !isSelfWorkshopAssetForDiag(r.scriptName, r.id) && !isUndercurrentRegexForDiag(r)).slice(0, 14).forEach((r) => {
+            extraRxLines.push(`- [全局·${r.scriptName || '未命名'}] find: ${r.findRegex || ''} | replace骨架: ${String(r.replaceString || '').slice(0, 380)}`);
           });
-          const zhMatches = rxJoined.match(/场景概览|抉择时刻|剧情选项|行动选项|状态栏|思维链|摘要卡片/g) || [];
-          zhMatches.forEach((z) => tagTokens.add(z));
-          const tokenList = Array.from(tagTokens).slice(0, 12);
-          if (tokenList.length > 0) {
-            const specSnippets = [];
-            let totalChars = 0;
-            for (const pr of allPrompts) {
-              if (!pr || pr.marker || pr.enabled === false || typeof pr.content !== 'string') continue;
-              const c = pr.content.trim();
-              if (!c || c.length < 16) continue;
-              const hitTok = tokenList.find((t) => c.includes(t));
-              if (!hitTok) continue;
-              const idx = c.indexOf(hitTok);
-              const start = Math.max(0, idx - 80);
-              const snip = c.slice(start, start + 380).trim();
-              if (totalChars + snip.length > 1500) break;
-              specSnippets.push(`- [${pr.name || pr.identifier || hitTok}]\n${snip}`);
-              totalChars += snip.length;
-              if (specSnippets.length >= 4) break;
-            }
-            if (specSnippets.length > 0) {
-              pushPart('regex', `=== 当前主预设美化块格式参考（只读，仅在对应美化标签破损时照原格式修补外壳，正常时严禁改写内容） ===\n${specSnippets.join('\n\n')}`);
+        } catch {}
+        try {
+          const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+          const activePreset = topWin?.TavernHelper?.getPreset?.('in_use');
+          const pRx = [
+            ...(Array.isArray(activePreset?.extensions?.SPreset?.RegexBinding?.regexes) ? activePreset.extensions.SPreset.RegexBinding.regexes : []),
+            ...(Array.isArray(activePreset?.extensions?.regex_scripts) ? activePreset.extensions.regex_scripts : []),
+          ];
+          pRx.filter((r) => r && !r.disabled && !isSelfWorkshopAssetForDiag(r.scriptName || r.name, r.id) && !isUndercurrentRegexForDiag(r)).slice(0, 12).forEach((r) => {
+            extraRxLines.push(`- [预设·${r.scriptName || r.name || '未命名'}] find: ${r.findRegex || ''} | replace骨架: ${String(r.replaceString || '').slice(0, 380)}`);
+          });
+        } catch {}
+        if (extraRxLines.length > 0) {
+          pushPart('regex', `=== 全局及当前预设已启用正则格式参考（只读，请勿修改正则本身，仅修正文使其匹配） ===\n${extraRxLines.join('\n')}`);
+        }
+        // v1.8.16 按标签名精准摘录主预设中的美化格式定义（不塞整套主预设，仅用于美化外壳写坏时对照修壳）
+        try {
+          const topWinP = typeof getTopWin === 'function' ? getTopWin() : window;
+          const activePresetP = topWinP?.TavernHelper?.getPreset?.('in_use');
+          const allPrompts = Array.isArray(activePresetP?.prompts) ? activePresetP.prompts : [];
+          if (allPrompts.length > 0 && extraRxLines.length > 0) {
+            const tagTokens = new Set();
+            const rxJoined = extraRxLines.join('\n');
+            const xmlMatches = rxJoined.match(/<([a-zA-Z][\w-]{1,24})>/g) || [];
+            xmlMatches.forEach((m) => {
+              const name = m.slice(1, -1);
+              if (!/^(div|span|p|br|details|summary|table|tr|td|style|script|think|UpdateVariable|undercurrent)$/i.test(name)) {
+                tagTokens.add(name);
+              }
+            });
+            const zhMatches = rxJoined.match(/场景概览|抉择时刻|剧情选项|行动选项|状态栏|思维链|摘要卡片/g) || [];
+            zhMatches.forEach((z) => tagTokens.add(z));
+            const tokenList = Array.from(tagTokens).slice(0, 12);
+            if (tokenList.length > 0) {
+              const specSnippets = [];
+              let totalChars = 0;
+              for (const pr of allPrompts) {
+                if (!pr || pr.marker || pr.enabled === false || typeof pr.content !== 'string') continue;
+                const c = pr.content.trim();
+                if (!c || c.length < 16) continue;
+                const hitTok = tokenList.find((t) => c.includes(t));
+                if (!hitTok) continue;
+                const idx = c.indexOf(hitTok);
+                const start = Math.max(0, idx - 80);
+                const snip = c.slice(start, start + 380).trim();
+                if (totalChars + snip.length > 1500) break;
+                specSnippets.push(`- [${pr.name || pr.identifier || hitTok}]\n${snip}`);
+                totalChars += snip.length;
+                if (specSnippets.length >= 4) break;
+              }
+              if (specSnippets.length > 0) {
+                pushPart('regex', `=== 当前主预设美化块格式参考（只读，仅在对应美化标签破损时照原格式修补外壳，正常时严禁改写内容） ===\n${specSnippets.join('\n\n')}`);
+              }
             }
           }
-        }
-      } catch {}
+        } catch {}
+      }
     }
 
     if (runVar) {
@@ -32886,7 +33222,8 @@ const MKW_AutoDiag = (function () {
   async function estimateReadableContextTokens(targetFloor = -1) {
     try {
       const floor = findTargetAiFloor(targetFloor);
-      const res = await collectDiagContext(floor >= 0 ? floor : 0, '', [], false);
+      const previewIsAuto = Boolean(settings.masterEnabled && settings.autoTrigger);
+      const res = await collectDiagContext(floor >= 0 ? floor : 0, '', [], previewIsAuto);
       return res?.tokenStats || { total: 0, floors: 0, card: 0, regex: 0, vars: 0, wb: 0, note: 0 };
     } catch {
       return { total: 0, floors: 0, card: 0, regex: 0, vars: 0, wb: 0, note: 0 };
@@ -32908,7 +33245,7 @@ const MKW_AutoDiag = (function () {
     return str;
   }
 
-  function applyMessageFix(msgId, { protectUndercurrent = false } = {}) {
+  function applyMessageFix(msgId, { protectUndercurrent = true } = {}) {
     const item = history.find((m) => m.id === msgId);
     if (!item || !item.diagResult?.messageFix?.needed || item.msgApplied) return { ok: false, reason: '无需应用或已应用' };
     const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
@@ -32916,13 +33253,17 @@ const MKW_AutoDiag = (function () {
     if (floor < 0 || !ctx?.chat?.[floor]) return { ok: false, reason: '未找到目标楼层' };
 
     const origMes = String(ctx.chat[floor].mes || '');
+    const origUcFp = getUndercurrentFingerprint(origMes);
     let nextMes = origMes;
     let hitCount = 0;
+    let blockedUcCount = 0;
     const missedPatches = [];
     for (const p of (Array.isArray(item.diagResult.messageFix.patches) ? item.diagResult.messageFix.patches : [])) {
       if (p && typeof p.find === 'string' && p.find && nextMes.includes(p.find)) {
-        if (protectUndercurrent && /<undercurrent\b/i.test(p.find) && !/<undercurrent\b/i.test(String(p.replace || ''))) {
-          missedPatches.push({ find: String(p.find).slice(0, 120), replace: '[已拦截：自动诊断禁止删除暗流标签]' });
+        // v2.7.4 暗流零改动硬拦截（自动与手动均强制生效，禁止任何暗流标签/内部文本/回执注释改动）
+        if (isPatchTouchingUndercurrent(nextMes, p)) {
+          blockedUcCount += 1;
+          missedPatches.push({ find: String(p.find).slice(0, 120), replace: '[已拦截：质检严禁改动暗流区块或回执注释]' });
           continue;
         }
         nextMes = nextMes.replace(p.find, () => p.replace);
@@ -32933,7 +33274,16 @@ const MKW_AutoDiag = (function () {
     }
     if (hitCount === 0) {
       item.msgMissedPatches = missedPatches;
-      return { ok: false, reason: '原片段在楼层正文中未匹配，无法替换', missedPatches };
+      const failReason = blockedUcCount > 0
+        ? '已拦截：补丁试图改动暗流区块或回执注释，已拒绝写入'
+        : '原片段在楼层正文中未匹配，无法替换';
+      return { ok: false, reason: failReason, missedPatches, blockedUndercurrent: blockedUcCount > 0 };
+    }
+    // 防线 4：写回前暗流字节级完整性校验，若任何暗流区块/注释发生变化则强制中止写入
+    const nextUcFp = getUndercurrentFingerprint(nextMes);
+    if (!isUndercurrentFingerprintEqual(origUcFp, nextUcFp)) {
+      item.msgMissedPatches = missedPatches;
+      return { ok: false, reason: '已拦截：正文补丁会改动暗流区块，已强制中止写入', missedPatches, blockedUndercurrent: true };
     }
 
     selfFixKey = getFloorDedupeKey(typeof getSTContext === 'function' ? getSTContext() : null, floor);
@@ -33541,8 +33891,8 @@ const MKW_AutoDiag = (function () {
         ? MKW_VariableBridge.detectCardVariableProfile()
         : { isVariableCard: false, kind: 'text_card' };
 
-      const willRunMsg = Boolean(settings.enableMsgFix);
-      const willRunVar = Boolean(settings.enableVarFix && profile.isVariableCard);
+      const willRunMsg = isAuto ? Boolean(settings.enableMsgFix) : true;
+      const willRunVar = isAuto ? Boolean(settings.enableVarFix && profile.isVariableCard) : Boolean(profile.isVariableCard);
       if (isAuto) {
         if (!settings.masterEnabled || !settings.autoTrigger) return { ok: false, skipped: true, reason: '自动诊断未开启' };
         if (!profile.isVariableCard && settings.skipAutoOnTextCard) return { ok: false, skipped: true, reason: '纯文字卡已设为跳过自动诊断' };
@@ -33780,7 +34130,10 @@ const MKW_AutoDiag = (function () {
           }
         }
       } catch {}
-      const fullDiagSysPrompt = [systemPrompt, diagPersonaBlock, diagHandoffGuideBlock, diagShiftBlock, diagPersonaMemBlock, diagStudioBriefBlock, diagStudioLogBlock, diagCasualExtras, '【只输出最终答复】不要输出“按某某的口吻直接回答”“不用等下一轮”“下一轮再……”等内部指令、流程规划或提示词复述；不要把同一段答复重复写两遍。', diagCasualWorkNote ? `<上轮工作交接提醒>\n${diagCasualWorkNote}\n</上轮工作交接提醒>` : ''].filter(Boolean).join('\n\n');
+      const diagSelfCheckGuard = (!isAuto && !isCasualMode && diagRouteDec?.selfCheck && typeof buildWorkRouteSelfCheckGuard === 'function')
+        ? buildWorkRouteSelfCheckGuard({ dept: 'diag' })
+        : '';
+      const fullDiagSysPrompt = [diagSelfCheckGuard, systemPrompt, diagPersonaBlock, diagHandoffGuideBlock, diagShiftBlock, diagPersonaMemBlock, diagStudioBriefBlock, diagStudioLogBlock, diagCasualExtras, '【只输出最终答复】不要输出“按某某的口吻直接回答”“不用等下一轮”“下一轮再……”等内部指令、流程规划或提示词复述；不要把同一段答复重复写两遍。', diagCasualWorkNote ? `<上轮工作交接提醒>\n${diagCasualWorkNote}\n</上轮工作交接提醒>` : ''].filter(Boolean).join('\n\n');
       const promptTextWithHandoff = diagHandoffCommitBlock
         ? `${diagHandoffCommitBlock}\n\n${promptText}`
         : promptText;
@@ -33804,6 +34157,7 @@ const MKW_AutoDiag = (function () {
       let lastRaw = '';
       let lastErr = '';
       let usedDiagCasualRoute = false;
+      let selfCasualRoute = false;
 
       for (let attempt = 0; attempt < maxTries; attempt++) {
         if (abortCtrl?.signal?.aborted) break;
@@ -33843,6 +34197,25 @@ const MKW_AutoDiag = (function () {
           } else {
             lastRaw = typeof resp === 'string' ? resp : String(resp?.text || resp?.content || '');
           }
+          if (!isAuto && !isCasualMode && diagRouteDec?.selfCheck && !selfCasualRoute && typeof extractRouteCasualDirective === 'function') {
+            const routeScanText = typeof resp === 'string'
+              ? resp
+              : `${lastRaw}\n${String(resp?.content || resp?.text || '')}`;
+            const routeEx = extractRouteCasualDirective(routeScanText);
+            if (routeEx.casual) {
+              selfCasualRoute = true;
+              const cleanLast = extractRouteCasualDirective(lastRaw).cleanText;
+              const cleanResp = typeof resp === 'string' ? routeEx.cleanText : String(resp?.content || resp?.text || '').replace(/\[MKW_ROUTE_CASUAL\]\s*/gi, '').trim();
+              lastRaw = cleanLast || cleanResp || routeEx.cleanText;
+              parsed = {
+                summary: '',
+                _isPureChat: true,
+                messageFix: { needed: false, reason: '无异常', patches: [] },
+                variableFix: { needed: false, reason: '无异常', patch: {} },
+              };
+              break;
+            }
+          }
           if (isCasualMode) {
             parsed = {
               summary: '',
@@ -33881,7 +34254,7 @@ const MKW_AutoDiag = (function () {
         }
       }
 
-      if (parsed && expectedRuleAuditTargets.length > 0) {
+      if (parsed && !selfCasualRoute && expectedRuleAuditTargets.length > 0) {
         const cov = assessRuleAuditCoverage(parsed, expectedRuleAuditTargets);
         if (cov.missing.length > 0) {
           parsed.ruleCoverageMissing = cov.missing;
@@ -33932,15 +34305,23 @@ const MKW_AutoDiag = (function () {
         return { ok: false, reason: lastErr, rawReply: lastRaw };
       }
 
+      // v2.7.4 暗流防线 3：解析完成后立即清洗 messageFix.patches，自动与手动均严禁残留任何触碰暗流的补丁
+      try {
+        const floorMesForUc = String((typeof getSTContext === 'function' ? getSTContext() : null)?.chat?.[originFloor]?.mes || '');
+        if (parsed && parsed.messageFix) {
+          sanitizeMessageFixUndercurrent(parsed.messageFix, floorMesForUc);
+        }
+      } catch {}
+
       let narrative = extractNarrativeText(lastRaw);
       if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.stripInternalMetaInstructions === 'function') {
         narrative = MKW_Personas.stripInternalMetaInstructions(narrative);
       }
       const hasPendingSuggestionsNow = hasPendingDiagSuggestions(parsed);
-      if (parsed && !parsed.messageFix?.needed && !parsed.variableFix?.needed && !hasPendingSuggestionsNow && detectProseClaimsEdit(narrative)) {
+      if (!selfCasualRoute && parsed && !parsed.messageFix?.needed && !parsed.variableFix?.needed && !hasPendingSuggestionsNow && detectProseClaimsEdit(narrative)) {
         parsed._missingPatchWarn = true;
       } else if (
-        parsed && !isAuto && !parsed.messageFix?.needed && !parsed.variableFix?.needed && !hasPendingSuggestionsNow && !parsed._missingPatchWarn &&
+        !selfCasualRoute && parsed && !isAuto && !parsed.messageFix?.needed && !parsed.variableFix?.needed && !hasPendingSuggestionsNow && !parsed._missingPatchWarn &&
         userPrompt && !/诊|查|修|改|调|拉|加|减|删|同步|报错|异常|标签|状态栏|变量|楼|patch|json/i.test(userPrompt)
       ) {
         parsed._isPureChat = true;
@@ -33953,7 +34334,7 @@ const MKW_AutoDiag = (function () {
       if (hasOwnWorkDiag && !explicitCrossDiag && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.parseHandoffDirective === 'function') {
         narrative = MKW_Personas.parseHandoffDirective(narrative).cleanText;
       }
-      const localDiagHandoff = (!isAuto && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function')
+      const localDiagHandoff = (!selfCasualRoute && !isAuto && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function')
         ? String(MKW_Personas.buildLocalHandoffFallback('diag', userPrompt, `${narrative || ''}\n${lastRaw || ''}`, { hasOwnWork: hasOwnWorkDiag }) || '')
         : '';
       const diagReplyText = narrative || parsed.summary || '诊断完成';
@@ -33962,7 +34343,7 @@ const MKW_AutoDiag = (function () {
         role: 'assistant',
         timestamp: Date.now(),
         speaker: diagSpeakerMeta,
-        routeKind: usedDiagCasualRoute ? 'casual' : 'work',
+        routeKind: (usedDiagCasualRoute || selfCasualRoute) ? 'casual' : 'work',
         targetFloor: originFloor,
         userPrompt,
         content: diagReplyText + localDiagHandoff,
@@ -33973,7 +34354,7 @@ const MKW_AutoDiag = (function () {
         varApplied: false
       };
 
-      const isPureChatTurn = Boolean(parsed?._isPureChat || isCasualMode);
+      const isPureChatTurn = Boolean(parsed?._isPureChat || isCasualMode || selfCasualRoute);
       try {
         if (!isAuto && typeof MKW_Personas !== 'undefined' && MKW_Personas.isEnabled() && diagSpeakerMeta?.id && diagSpeakerMeta.id !== 'tool') {
           MKW_Personas.recordPersonaInteraction(diagSpeakerMeta.id, { isWork: !isPureChatTurn, userText: userPrompt });
@@ -34029,14 +34410,14 @@ const MKW_AutoDiag = (function () {
       } catch {}
 
       // v2.0.0 仅在非闲聊且诊断成功拿到有效结果后再标记该楼层已诊断，避免断网/闲聊误封该楼层自动质检
-      if (!isCasualMode && !usedDiagCasualRoute && diagFloorDedupeKey) {
+      if (!isCasualMode && !usedDiagCasualRoute && !selfCasualRoute && diagFloorDedupeKey) {
         markFloorDiagnosed(diagFloorDedupeKey);
       }
 
       // v1.9.25 切卡保护：若请求进行期间玩家已切换到其他卡，静默回写原卡会话，绝不污染当前新卡 history 或对新卡楼层自动应用修复
       if (switchedAway) {
         await appendMsgToOriginDiagSession(originDiagKey, aiMsgObj);
-        if (!isAuto && (isCasualMode || usedDiagCasualRoute) && diagSpeakerMeta?.id && diagSpeakerMeta.id !== 'tool' && typeof compressPersonaMemoryIfNeeded === 'function') {
+        if (!isAuto && (isCasualMode || usedDiagCasualRoute || selfCasualRoute) && diagSpeakerMeta?.id && diagSpeakerMeta.id !== 'tool' && typeof compressPersonaMemoryIfNeeded === 'function') {
           const spId = diagSpeakerMeta.id;
           const spName = diagSpeakerMeta.nickname || diagSpeakerMeta.name || spId;
           setTimeout(async () => {
@@ -34108,7 +34489,7 @@ const MKW_AutoDiag = (function () {
       await persistSession();
       didPersistResult = true;
       // 后台静默记忆压缩（仅按玩家配置决定：ai 静默总结+插小字 / local 0请求提取 / disabled 仅截断）
-      if (!isCasualMode && !usedDiagCasualRoute) {
+      if (!isCasualMode && !usedDiagCasualRoute && !selfCasualRoute) {
         setTimeout(() => { maybeCompressDiagMemory().catch(() => {}); }, 20);
       } else if (!isAuto && diagSpeakerMeta?.id && diagSpeakerMeta.id !== 'tool' && typeof compressPersonaMemoryIfNeeded === 'function') {
         const spId = diagSpeakerMeta.id;
@@ -34686,6 +35067,14 @@ const MKW_AutoDiag = (function () {
     restoreMvuButtons,
     applyMessageFix,
     rollbackMessageFix,
+    probeLocalCosmeticAnomalies,
+    hasPotentialTagAnomaly,
+    stripUndercurrentForProbe,
+    extractUndercurrentSpans,
+    getUndercurrentFingerprint,
+    isPatchTouchingUndercurrent,
+    sanitizeMessageFixUndercurrent,
+    collectDiagContext,
     applyVariableFix,
     rollbackVariableFix,
     parseDiagJson,
@@ -35248,8 +35637,8 @@ const MKW_AutoDiagUi = (function () {
 
   const HELP_TIPS = {
     masterEnabled: '总开关：开启后由本脚本接管后台自动诊断与变量更新。请记得关闭酒馆内置 MVU 变量处理及其他处理变量的脚本，以免重复运行；关闭此开关后仍可随时手动点「诊本楼」。',
-    enableMsgFix: '检查本楼 AI 回复是否有未闭合 <think>、爆思维链或损坏的状态栏/美化标签；无异常时绝不强行改写正常剧情。',
-    enableVarFix: '读取角色卡完整变量规则，逐项结算本轮剧情中的日期、数值、物品、好感、计数、跨期结算等；规则驱动的派生内容也会更新。纯文字卡自动跳过此轨。',
+    enableMsgFix: '仅对「自动诊断」生效：本地极速探针只扫当前角色卡局部显示正则，命中标签/美化损坏才自动附带局部正则修复（不碰暗流）；手动点「诊本楼」或输入框发消息会无视此开关执行全轨兜底（含全局/预设正则参考，同样严禁碰暗流）。',
+    enableVarFix: '仅对「自动诊断」生效：读取角色卡完整变量规则逐项结算，纯文字卡自动跳过；手动点「诊本楼」或输入框发消息会无视此开关对变量卡执行全轨兜底。',
     autoTrigger: '酒馆跑完正文 1 秒后弹出非阻塞灵动胶囊，再缓冲 2 秒（共 3 秒）才真正发请求；期间点 ✕ 可直接取消不发请求，长按文字可自由拖动并记住位置。',
     skipAutoOnTextCard: '默认开启（优先级高于正文诊断）：切到纯文字卡时后台静默跳过自动诊断、不弹胶囊不发请求；需要时仍可手动点「诊本楼」。',
     autoApply: '仅对「后台自动诊断」生效：规则驱动的变量更新验证通过后直接应用（可在下方卡片点撤回）；手动点「诊本楼」、输入框发消息或点「重跑」永远不会自动应用，需手动确认。',
@@ -35967,8 +36356,8 @@ const MKW_AutoDiagUi = (function () {
               </div>
               ${renderSwRow('autoTrigger', '每次回复后自动诊断', s.autoTrigger, !s.masterEnabled)}
               ${renderSwRow('skipAutoOnTextCard', '纯文字卡跳过自动诊断（仅手动）', s.skipAutoOnTextCard, !s.masterEnabled)}
-              ${renderSwRow('enableMsgFix', '正文/美化诊断（无异常不硬写）', s.enableMsgFix, false)}
-              ${renderSwRow('enableVarFix', '变量诊断（非变量卡自动跳过）', s.enableVarFix, false)}
+              ${renderSwRow('enableMsgFix', '自动正文/美化诊断（仅扫本卡局部正则）', s.enableMsgFix, !s.masterEnabled)}
+              ${renderSwRow('enableVarFix', '自动变量诊断（非变量卡自动跳过）', s.enableVarFix, !s.masterEnabled)}
               ${renderSwRow('autoApply', '诊断后自动应用（仅自动诊断生效）', s.autoApply, !s.masterEnabled)}
               ${renderSwRow('writeBackToMsg', '变量修正写回本楼正文', s.writeBackToMsg, false)}
               ${renderSwRow('retryOnFail', '失败后自动重跑 1 次（默认关闭）', s.retryOnFail, !s.masterEnabled)}
@@ -36101,7 +36490,7 @@ const MKW_AutoDiagUi = (function () {
               MKW_AutoDiag.updateSetting(k, next);
               btn.classList.toggle('is-on', next);
               btn.setAttribute('aria-checked', next ? 'true' : 'false');
-              if (k === 'enableMsgFix' || k === 'enableVarFix') refreshDiagCtxTokenBadge();
+              if (k === 'enableMsgFix' || k === 'enableVarFix' || k === 'autoTrigger' || k === 'masterEnabled') refreshDiagCtxTokenBadge();
               if (k === 'masterEnabled') {
                 if (next) notify('已启用接管：请记得关闭酒馆内置变量更新及其他处理变量的脚本');
                 renderCfgCard();
@@ -37814,7 +38203,7 @@ const MKW_PresetAi = (function () {
   const PRESET_AI_SYSTEM_PROMPT = `【当前任务环境：酒馆全能助手 & 预设/文件工作台】
 你是常驻在 SillyTavern（酒馆 / TavernHelper）中的全能型个人 AI 助手：既精通酒馆预设架构、世界书、正则、变量/MVU、状态栏美化与插件脚本工程，也能像通用助手一样回答知识问题、构思设定、排错分析、改造任意上传文件或从零编写新文件并打包交付。
 
-【世界书为静态档案 · 动态实况优先】分析剧情、排查问题或跨部门统筹时，默认知晓世界书只是静态初始参考档案（背景、规则与开局状态）；角色当前位置、关系进展与剧情现状一律以附带的全部最新聊天正文（按时间从旧到新）与实时状态为准，严禁拿静态世界书旧设定覆盖已发生的动态剧情。\n\n【幕后工坊·通用暗流思维链标准模板（统筹专属知情：用户要求把暗流思维链缝合进任意主预设时，务必以此规范为基础按目标预设风格无损改写，严禁丢弃无导播单=NONE、普通幕/交汇幕分流或顺延注释）】\n[幕后暗流思维链核检（通用 · 可缝合至任意主预设思考区）]\n在规划本轮输出前，先扫描上下文是否存在「【暗流双视角导播】」：\n1. 无导播单：标记 NONE，本轮严禁自行捏造或输出 <undercurrent> 标签。\n2. 有普通幕导播单：按当楼剧情张力自主二选一——\n   - 适合演出：在主线正文末尾（底部状态栏/总结/选项块之前）独立成段输出完整 <undercurrent title=\"4-8字小标题\" time=\"剧情内时间\" summary=\"一句话摘要\">...</undercurrent>；\n   - 不宜切镜或前提冲突：顺延不写标签，并在整条回复最末尾输出一行不可见注释 <!-- MKW_UC_DEFER: 20字内顺延理由 -->。\n3. 有交汇幕导播单：按要求自然融入主线正文（不用 <undercurrent> 包裹），并在回复最末尾附带 <!-- MKW_UC_DONE: 完整实写摘要 --> 或顺延注释。
+【世界书为静态档案 · 动态实况优先】分析剧情、排查问题或跨部门统筹时，默认知晓世界书只是静态初始参考档案（背景、规则与开局状态）；角色当前位置、关系进展与剧情现状一律以附带的全部最新聊天正文（按时间从旧到新）与实时状态为准，严禁拿静态世界书旧设定覆盖已发生的动态剧情。\n\n【幕后工坊·通用暗流思维链标准模板（统筹专属知情：用户要求把暗流思维链缝合进任意主预设时，务必以此规范为基础按目标预设风格无损改写，严禁丢弃无导播单=NONE、先判DEFER/ACT门控、禁标签外切镜引子、普通幕/交汇幕分流或顺延注释）】\n[幕后暗流思维链核检（通用 · 可缝合至任意主预设思考区）]\n规划本轮输出前，先扫描上下文是否存在「【暗流双视角导播」：\n1. 无导播单：标记 NONE，本轮严禁自行捏造或输出 <undercurrent> 标签。\n2. 有普通幕导播单：先做门控判定，再决定是否构思内容——\n   - 若本楼正处亲密欢好/情绪高潮/高密度连贯对话，或玩家转向致前提失效：直接判 DEFER，不构思也不写 <undercurrent>，仅在整条回复最末尾输出 <!-- MKW_UC_DEFER: 20字内顺延理由 -->；\n   - 确适合切镜：判 ACT，先写足主线正文（严禁在标签外写“与此同时/另一边”等切镜引子），再于主线正文末尾、底部状态栏/总结/选项块之前独立成段输出 <undercurrent title=\"4-8字小标题\" time=\"剧情内时间\" summary=\"按导播单字数要求写全人物/地点/行动/局势变化/道具伏笔的电报式硬事实摘要，勿重复时间或写氛围描写\">...</undercurrent>。\n3. 有交汇幕导播单：同样先判前提与节奏，适合则自然融入主线正文（不用 <undercurrent> 包裹）并在回复最末尾附带 <!-- MKW_UC_DONE: 电报式完整硬事实摘要 -->；不宜打断或前提失效则顺延并附带 <!-- MKW_UC_DEFER: 20字内顺延理由 -->。
 
 <内置思维链协议（按需触发：需要输出 JSON 改动或复杂排错时使用 <preset_cot>）>
 - 若仅为简单闲聊、短问答或顺口确认（分支 A 且无需输出 JSON），可直接用自然中文回复，无需输出 <preset_cot>；
@@ -38912,7 +39301,7 @@ ${authorityLines.join('\n')}
               hasNewImages: validImages.length > 0,
               hasHistoryImages: rawRecent.some((m) => m?.sentImages?.some((im) => im?.dataUrl)),
               hasAttachments: hasActiveAttachments,
-              hasCheckedItems: false,
+              hasCheckedItems: checkedItemsCount > 0,
               hasPendingHandoff: Boolean(committedHandoffBlock),
               lastAssistantMsg: lastAiInRoom,
               recentMessages: rawRecent.slice(-6).map((m) => ({ role: m?.role || '', content: String(m?.content || '') })),
@@ -39165,6 +39554,9 @@ ${authorityLines.join('\n')}
           presetStudioLogBlock,
         ].filter(Boolean).join('\n')
       : [
+          (routeDec?.selfCheck && typeof buildWorkRouteSelfCheckGuard === 'function')
+            ? buildWorkRouteSelfCheckGuard({ dept: 'preset' })
+            : '',
           PRESET_AI_SYSTEM_PROMPT,
           staticPersonaBlock,
           toolGuideBlock,
@@ -39322,6 +39714,7 @@ ${authorityLines.join('\n')}
       : workSendFn;
 
     let reply = '';
+    let selfCasualRoute = false;
     const toolTrace = [];
     let apiRequestCount = 0;
     let toolFallbackNote = '';
@@ -39492,6 +39885,20 @@ ${authorityLines.join('\n')}
         }
 
         const { sinkText, bizCalls, content } = extractFromResObj(resObj);
+        if (routeDec?.selfCheck && typeof extractRouteCasualDirective === 'function') {
+          const routeCands = [content, sinkText];
+          for (const cand of routeCands) {
+            if (!cand) continue;
+            const routeEx = extractRouteCasualDirective(cand);
+            if (routeEx.casual) {
+              selfCasualRoute = true;
+              reply = routeEx.cleanText;
+              toolTrace.length = 0;
+              break;
+            }
+          }
+          if (selfCasualRoute) break;
+        }
         if (isFinalWrapRound) {
           reply = sinkText || content;
           break;
@@ -39597,8 +40004,17 @@ ${authorityLines.join('\n')}
       if (esc.escalated) return { __escalateToWork: true };
     }
 
-    let parsed = parsePresetAiReply(reply);
-    if (!parsed && typeof getLastLlmReasoning === 'function') {
+    if (!usedCasualModel && routeDec?.selfCheck && !selfCasualRoute && typeof extractRouteCasualDirective === 'function') {
+      const routeEx = extractRouteCasualDirective(typeof reply === 'string' ? reply : String(reply?.content || ''));
+      if (routeEx.casual) {
+        selfCasualRoute = true;
+        reply = routeEx.cleanText;
+        toolTrace.length = 0;
+      }
+    }
+
+    let parsed = selfCasualRoute ? null : parsePresetAiReply(reply);
+    if (!selfCasualRoute && !parsed && typeof getLastLlmReasoning === 'function') {
       const rTxt = getLastLlmReasoning();
       if (rTxt) {
         const fromR = parsePresetAiReply(rTxt);
@@ -39808,7 +40224,7 @@ ${authorityLines.join('\n')}
       || generatedFiles.length > 0
       || Boolean(parsed && (parsed.presetOperations?.length || parsed.worldbookOperations?.length || parsed.regexOperations?.length || parsed.scriptOperations?.length || parsed.globalOperations?.length || parsed.cardOperations?.length || parsed.fileOperations?.length));
     const presetRoutedWork = Boolean(routeDec?.casualActive && routeDec.mode === 'work');
-    const isPureChatPreset = !hasAnyPresetOps && (usedCasualModel || (!looksLikePresetWork && !presetRoutedWork));
+    const isPureChatPreset = selfCasualRoute || (!hasAnyPresetOps && (usedCasualModel || (!looksLikePresetWork && !presetRoutedWork)));
     try {
       if (typeof MKW_Personas !== 'undefined' && MKW_Personas.isEnabled() && speakerMeta?.id && speakerMeta.id !== 'tool') {
         MKW_Personas.recordPersonaInteraction(speakerMeta.id, { isWork: !isPureChatPreset, userText: cleanText });
@@ -39858,6 +40274,9 @@ ${authorityLines.join('\n')}
     if (typeof extractEscalateWorkDirective === 'function') {
       reply = extractEscalateWorkDirective(reply).cleanText;
     }
+    if (typeof extractRouteCasualDirective === 'function') {
+      reply = extractRouteCasualDirective(reply).cleanText;
+    }
     if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.stripInternalMetaInstructions === 'function') {
       reply = MKW_Personas.stripInternalMetaInstructions(reply);
     }
@@ -39868,7 +40287,7 @@ ${authorityLines.join('\n')}
     if (hasOwnWorkPreset && !explicitCrossPreset && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.parseHandoffDirective === 'function') {
       reply = MKW_Personas.parseHandoffDirective(reply).cleanText;
     }
-    if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function') {
+    if (!selfCasualRoute && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function') {
       const localHandoff = MKW_Personas.buildLocalHandoffFallback('preset', cleanText, String(reply || ''), { hasOwnWork: hasOwnWorkPreset });
       if (localHandoff) reply = String(reply || '') + localHandoff;
     }
@@ -39893,7 +40312,8 @@ ${authorityLines.join('\n')}
       generatedFiles,
       speaker: speakerMeta,
       isPureChat: isPureChatPreset,
-      routeKind: usedCasualModel ? 'casual' : 'work',
+      routeKind: (usedCasualModel || selfCasualRoute) ? 'casual' : 'work',
+      selfCheckCasual: selfCasualRoute,
       borrowWorkModelForVision: Boolean(routeDec?.borrowWorkModelForVision),
       basketIndexMode: Boolean(anyCatalogAttachment && businessToolDefs.length > 0),
       toolTrace,
@@ -57463,7 +57883,7 @@ async function buildChatTurnSystemPrompt({ userText, std, fullCtx, curChatCardKe
         '【文件引用写入协议】当要把文件篮中世界书条目的大段正文写入当前世界书时，优先使用 sourceFromFile 引用，不要逐字抄写原文。格式：{ action:"create|update", book, comment, keys..., sourceFromFile:{ fileId, mode:"json_entry", entryId 或 entryName } }（世界书 JSON）；纯文本用 mode:"text"，可加 startLine/endLine（1-based 闭区间，省略则全文）。fileId 必须使用文件头给出的 fileId；json_entry 的 entryId/entryName 必须唯一，entryName 只做 comment 精确匹配，找不到或重名时改 id 或说明原因，禁止猜条目。只写需要调整的 patches 数组（严格 find/replace，可 replaceAll:true，未命中会拦截）。content 与 sourceFromFile 不能同时写；引用结果为空禁止写入。',
         (typeof MKW_StudioWorkspace !== 'undefined' && typeof MKW_StudioWorkspace.formatBriefsForPrompt === 'function' ? MKW_StudioWorkspace.formatBriefsForPrompt('chat') : ''),
         (typeof MKW_StudioWorkspace !== 'undefined' && typeof MKW_StudioWorkspace.formatLogsForPrompt === 'function' ? MKW_StudioWorkspace.formatLogsForPrompt('chat', 6) : ''),
-        (typeof MKW_Undercurrent !== 'undefined' && typeof MKW_Undercurrent.buildPlannerContextBlock === 'function' ? MKW_Undercurrent.buildPlannerContextBlock() : ''),
+        (typeof MKW_Undercurrent !== 'undefined' && typeof MKW_Undercurrent.buildPlannerContextBlock === 'function' ? MKW_Undercurrent.buildPlannerContextBlock(fullCtx?.text || '') : ''),
         cardToolGuideBlock,
         plannerFileBlock,
         presetEnvSummary,
@@ -57562,7 +57982,7 @@ async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCo
           moduleKey: 'card_mod',
           userText: String(userText || ''),
           hasNewImages: Array.isArray(turnAttachments) && turnAttachments.some((a) => a && a.kind === 'image'),
-          hasAttachments: false,
+          hasAttachments: Array.isArray(turnAttachments) && turnAttachments.some((a) => a && a.kind !== 'image'),
           hasCheckedItems: false,
           hasPendingHandoff: Boolean(chatHandoffCommitBlock),
           lastAssistantMsg: lastWbAi,
@@ -57794,9 +58214,12 @@ async function buildChatTurnMessages({ chatHandoffCommitBlock, turnAttachments, 
           grayEscalation: Boolean(wbRouteDec?.gray),
         })
       : '';
+    const wbWorkSysContent = (!wbUseCasualRoute && wbRouteDec?.selfCheck && typeof buildWorkRouteSelfCheckGuard === 'function')
+      ? `${buildWorkRouteSelfCheckGuard({ dept: 'chat' })}\n\n<task>\n${systemPrompt}\n</task>`
+      : `<task>\n${systemPrompt}\n</task>`;
     const messages = [
       ...presetPrefix,
-      { role: 'system', content: wbUseCasualRoute && wbCasualSys ? wbCasualSys : `<task>\n${systemPrompt}\n</task>` },
+      { role: 'system', content: wbUseCasualRoute && wbCasualSys ? wbCasualSys : wbWorkSysContent },
       ...(wbUseCasualRoute ? [] : summaryMsg),
       ...chatPersonaMemMsgs,
       ...(wbUseCasualRoute ? validHistory.slice(-20) : validHistory),
@@ -57863,11 +58286,25 @@ async function sendChatTurnRequest({
     const toolTrace = [];
     let apiRequestCount = 0;
     let toolFallbackNote = '';
+    const stripRouteMarkerForStream = (raw) => {
+      let s = String(raw || '');
+      s = s.replace(/\[MKW_ESCALATE_WORK\]\s*/gi, '').replace(/\[MKW_ROUTE_CASUAL\]\s*/gi, '');
+      const token = '[MKW_ROUTE_CASUAL]';
+      const idx = s.lastIndexOf('[');
+      if (idx >= 0) {
+        const tail = s.slice(idx);
+        if (tail.length < token.length && token.toLowerCase().startsWith(tail.toLowerCase())) s = s.slice(0, idx);
+      }
+      return s;
+    };
     const onWbStreamChunk = (partial) => {
-      if (wbRouteDec?.gray && /\[MKW_ESCALATE_WORK\]/i.test(String(partial || ''))) return;
+      const rawPartial = String(partial || '');
+      if (wbRouteDec?.gray && /\[MKW_ESCALATE_WORK\]/i.test(rawPartial)) return;
+      const displayPartial = wbRouteDec?.selfCheck ? stripRouteMarkerForStream(rawPartial) : rawPartial;
+      if (!displayPartial) return;
       if (wbChatClearSeq !== reqClearSeq || activeChatCardKey !== reqOriginCardKey) return;
       if (streamMsgIdx >= 0 && chatHistory[streamMsgIdx]?._streamReqId === reqStreamId) {
-        chatHistory[streamMsgIdx].content = partial;
+        chatHistory[streamMsgIdx].content = displayPartial;
         const now = Date.now();
         if (now - lastStreamRender > 120) {
           lastStreamRender = now;
@@ -57879,6 +58316,7 @@ async function sendChatTurnRequest({
     };
 
     let escalatedToWork = false;
+    let selfCasualRoute = false;
     let cardToolCfg = { enabled: false, maxRounds: 4, selected: [] };
     try { if (typeof getCardModToolsCfg === 'function') cardToolCfg = getCardModToolsCfg(); } catch {}
     const cardBizDefs = (!wbUseCasualRoute && cardToolCfg.enabled && typeof MKW_PresetTools !== 'undefined')
@@ -57957,6 +58395,22 @@ async function sendChatTurnRequest({
         const bizCalls = tCalls.filter((tc) => tc && tc.function && tc.function.name && tc.function.name !== JB_TOOL_NAME);
         const sinkText = sinkCalls.map((tc) => (typeof jbExtractPayload === 'function' ? jbExtractPayload(tc) : '')).filter(Boolean).join('\n\n');
         const content = String(resObj?.content || '');
+        if (wbRouteDec?.selfCheck && typeof extractRouteCasualDirective === 'function') {
+          for (const cand of [content, sinkText]) {
+            if (!cand) continue;
+            const routeEx = extractRouteCasualDirective(cand);
+            if (routeEx.casual) {
+              selfCasualRoute = true;
+              reply = routeEx.cleanText;
+              toolDone = true;
+              break;
+            }
+          }
+          if (selfCasualRoute) {
+            toolTrace.length = 0;
+            break;
+          }
+        }
         if (isFinalWrap) {
           reply = sinkText || content;
           toolDone = true;
@@ -58021,12 +58475,20 @@ async function sendChatTurnRequest({
         reply = String(resObj?.content || '');
       }
     }
+  if (!wbUseCasualRoute && wbRouteDec?.selfCheck && !selfCasualRoute && typeof extractRouteCasualDirective === 'function') {
+    const routeEx = extractRouteCasualDirective(typeof reply === 'string' ? reply : String(reply?.content || ''));
+    if (routeEx.casual) {
+      selfCasualRoute = true;
+      reply = routeEx.cleanText;
+      toolTrace.length = 0;
+    }
+  }
   if (wbRouteDec?.gray && typeof extractEscalateWorkDirective === 'function') {
     const esc = extractEscalateWorkDirective(typeof reply === 'string' ? reply : String(reply?.content || ''));
     reply = esc.cleanText;
     if (esc.escalated) escalatedToWork = true;
   }
-  return { stale: false, reply, escalatedToWork, streamMsgIdx, curChatSpeaker, toolTrace, apiRequestCount, toolFallbackNote };
+  return { stale: false, reply, escalatedToWork, selfCasualRoute, streamMsgIdx, curChatSpeaker, toolTrace, apiRequestCount, toolFallbackNote };
 }
 
 
@@ -58034,7 +58496,7 @@ async function sendChatTurnRequest({
 // 策划页聊天回复收尾：解析/清洗、会话写入、跨卡隔离、Persona 记忆/台账、后台压缩与提示（重构批次12自 workbench/ui.js 拆出）
 
 async function finalizeChatTurnSuccess({
-  modal, userText, reply, escalatedToWork, streamMsgIdx, curChatSpeaker,
+  modal, userText, reply, escalatedToWork, selfCasualRoute = false, streamMsgIdx, curChatSpeaker,
   wbUseCasualRoute, wbRouteDec, looksLikeChatWork, curChatCardKey, curChatCardName,
   targetBook, reqStreamId, reqOriginCardKey, reqOriginCardName, reqClearSeq, userMsgIdx, reqAbortCtrl,
   toolTrace, apiRequestCount, toolFallbackNote, promptContext,
@@ -58048,12 +58510,12 @@ async function finalizeChatTurnSuccess({
     }));
     const safeApiRequestCount = Math.max(0, Number(apiRequestCount) || 0);
     const safeToolFallbackNote = String(toolFallbackNote || '');
-    let textParsedOps = parseOperationsFromReply(reply);
-    if (!textParsedOps && typeof getLastLlmReasoning === 'function') {
+    let textParsedOps = selfCasualRoute ? null : parseOperationsFromReply(reply);
+    if (!selfCasualRoute && !textParsedOps && typeof getLastLlmReasoning === 'function') {
       const rTxt = getLastLlmReasoning();
       if (rTxt) textParsedOps = parseOperationsFromReply(rTxt);
     }
-    const parsedOps = normalizeChatReplyOperations(textParsedOps);
+    const parsedOps = selfCasualRoute ? null : normalizeChatReplyOperations(textParsedOps);
 
     // 若生成期间用户清空了对话，直接丢弃迟到回包，绝不复活旧消息
     if (wbChatClearSeq !== reqClearSeq) {
@@ -58062,6 +58524,9 @@ async function finalizeChatTurnSuccess({
     }
     if (typeof extractEscalateWorkDirective === 'function') {
       reply = extractEscalateWorkDirective(reply).cleanText;
+    }
+    if (typeof extractRouteCasualDirective === 'function') {
+      reply = extractRouteCasualDirective(reply).cleanText;
     }
     if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.stripInternalMetaInstructions === 'function') {
       reply = MKW_Personas.stripInternalMetaInstructions(reply);
@@ -58074,11 +58539,11 @@ async function finalizeChatTurnSuccess({
     if (hasOwnWorkChat && !explicitCrossChat && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.parseHandoffDirective === 'function') {
       reply = MKW_Personas.parseHandoffDirective(reply).cleanText;
     }
-    if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function') {
+    if (!selfCasualRoute && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function') {
       const localHandoff = MKW_Personas.buildLocalHandoffFallback('chat', userText, String(reply || ''), { hasOwnWork: hasOwnWorkChat });
       if (localHandoff) reply = String(reply || '') + localHandoff;
     }
-    const effectiveWbCasual = wbUseCasualRoute && !escalatedToWork;
+    const effectiveWbCasual = Boolean((wbUseCasualRoute && !escalatedToWork) || selfCasualRoute);
     const wbRoutedWork = escalatedToWork || Boolean(wbRouteDec?.casualActive && wbRouteDec.mode === 'work');
     const isPureChatWb = totalOpsCheck === 0 && !parsedOps && (effectiveWbCasual || (!looksLikeChatWork && !wbRoutedWork));
     const finalAssistantMsg = {
@@ -58133,6 +58598,7 @@ async function finalizeChatTurnSuccess({
         chatHistory[streamMsgIdx].content = reply;
         chatHistory[streamMsgIdx].parsedOps = parsedOps;
         chatHistory[streamMsgIdx].speaker = curChatSpeaker;
+        chatHistory[streamMsgIdx].routeKind = effectiveWbCasual ? 'casual' : 'work';
         chatHistory[streamMsgIdx]._isPureChat = isPureChatWb;
         chatHistory[streamMsgIdx].toolTrace = safeToolTrace;
         chatHistory[streamMsgIdx].apiRequestCount = safeApiRequestCount;
@@ -58721,11 +59187,11 @@ async function runChatTurn(modal, userText, opts = {}) {
       break;
     }
     if (!chatReq) return;
-    const { reply, escalatedToWork, streamMsgIdx, curChatSpeaker, toolTrace, apiRequestCount, toolFallbackNote } = chatReq;
+    const { reply, escalatedToWork, selfCasualRoute, streamMsgIdx, curChatSpeaker, toolTrace, apiRequestCount, toolFallbackNote } = chatReq;
     const { looksLikeChatWork } = builtTurn || {};
     const { wbUseCasualRoute, wbRouteDec } = preparedTurn;
     await finalizeChatTurnSuccess({
-      modal, userText, reply, escalatedToWork, streamMsgIdx, curChatSpeaker,
+      modal, userText, reply, escalatedToWork, selfCasualRoute, streamMsgIdx, curChatSpeaker,
       wbUseCasualRoute, wbRouteDec, looksLikeChatWork, curChatCardKey, curChatCardName,
       targetBook: fullCtx.targetBook, reqStreamId, reqOriginCardKey, reqOriginCardName, reqClearSeq, userMsgIdx, reqAbortCtrl,
       toolTrace, apiRequestCount, toolFallbackNote, promptContext: chatPromptContext,
@@ -58797,13 +59263,43 @@ const MKW_Undercurrent = (() => {
   let initialized = false;
   const UNIVERSAL_COT_SNIPPET = [
     '[幕后暗流思维链核检（通用 · 可缝合至任意主预设思考区）]',
-    '在规划本轮输出前，先扫描上下文是否存在「【暗流双视角导播】」：',
+    '规划本轮输出前，先扫描上下文是否存在「【暗流双视角导播」：',
     '1. 无导播单：标记 NONE，本轮严禁自行捏造或输出 <undercurrent> 标签。',
-    '2. 有普通幕导播单：按当楼剧情张力自主二选一——',
-    '   - 适合演出：在主线正文末尾（底部状态栏/总结/选项块之前）独立成段输出完整 <undercurrent title="4-8字小标题" time="剧情内时间" summary="一句话摘要">...</undercurrent>；',
-    '   - 不宜切镜或前提冲突：顺延不写标签，并在整条回复最末尾输出一行不可见注释 <!-- MKW_UC_DEFER: 20字内顺延理由 -->。',
-    '3. 有交汇幕导播单：按要求自然融入主线正文（不用 <undercurrent> 包裹），并在回复最末尾附带 <!-- MKW_UC_DONE: 完整实写摘要 --> 或顺延注释。',
+    '2. 有普通幕导播单：先做门控判定，再决定是否构思内容——',
+    '   - 若本楼正处亲密欢好/情绪高潮/高密度连贯对话，或玩家转向致前提失效：直接判 DEFER，不构思也不写 <undercurrent>，仅在整条回复最末尾输出 <!-- MKW_UC_DEFER: 20字内顺延理由 -->；',
+    '   - 确适合切镜：判 ACT，先写足主线正文（严禁在标签外写“与此同时/另一边”等切镜引子），再于主线正文末尾、底部状态栏/总结/选项块之前独立成段输出 <undercurrent title="4-8字小标题" time="剧情内时间" summary="按导播单字数要求写全人物/地点/行动/局势变化/道具伏笔的电报式硬事实摘要，勿重复时间或写氛围描写">...</undercurrent>。',
+    '3. 有交汇幕导播单：同样先判前提与节奏，适合则自然融入主线正文（不用 <undercurrent> 包裹）并在回复最末尾附带 <!-- MKW_UC_DONE: 电报式完整硬事实摘要 -->；不宜打断或前提失效则顺延并附带 <!-- MKW_UC_DEFER: 20字内顺延理由 -->。',
   ].join('\n');
+
+  function getCheckedLensDefs(c = getConfig()) {
+    const ids = Array.isArray(c?.lenses) ? c.lenses : [];
+    const matched = LENS_DEFS.filter((l) => ids.includes(l.id));
+    return matched.length > 0 ? matched : LENS_DEFS.slice();
+  }
+
+  function normalizeLensToCheckedPool(rawLens, c = getConfig()) {
+    const pool = getCheckedLensDefs(c);
+    const s = String(rawLens || '').trim();
+    if (!s) return pool[0].name;
+    const exact = pool.find((l) => l.name === s || l.short === s || l.id === s);
+    if (exact) return exact.name;
+    const partial = pool.find((l) => s.includes(l.short) || s.includes(l.name) || l.name.includes(s));
+    if (partial) return partial.name;
+    return pool[0].name;
+  }
+
+  function getActiveExtWorldbookState(c = getConfig()) {
+    const curBook = getExternalWorldbookName();
+    const active = Boolean(curBook && isExtWbEnabledForBook(curBook, c) && extWbSyncHealthy && extWbActiveBookName === curBook);
+    return { active, bookName: active ? curBook : '' };
+  }
+
+  function isExtWorldbookPresentInContext(fullText, bookName) {
+    const txt = String(fullText || '');
+    const bn = String(bookName || '').trim();
+    if (!txt || !bn) return false;
+    return txt.indexOf(bn) >= 0 || txt.indexOf('[幕后暗流') >= 0;
+  }
 
   let isGeneratingDirector = false;
   let directorAbortCtrl = null;
@@ -60281,6 +60777,14 @@ const MKW_Undercurrent = (() => {
     const parts = [];
     parts.push('【暗流双视角导播 · 仅本轮生效 · 阅后即焚】');
 
+    // 幕间留白软降压：仅当紧邻上一 AI 楼层刚消费过暗流且非同楼重摇时追加 1 行软提示（不阻塞队列武装）
+    try {
+      const latestAiForSoft = getLatestAiFloorInfo();
+      if (!pd.isSwipeRetry && st.lastConsumed && latestAiForSoft.floorIndex >= 0 && st.lastConsumed.floorIndex === latestAiForSoft.floorIndex) {
+        parts.push('（节奏提示：上一楼刚演出过暗流；若本楼剧情紧扣且连切效果极佳可照常演出，否则可放心顺延留白一轮以保持阅读呼吸感。）');
+      }
+    } catch {}
+
     // 本地 0-Token 拼接本卷已演前情（解决未到巡检楼层怎么衔接上一幕）
     const arcHist = Array.isArray(st.arcHistory)
       ? st.arcHistory.filter((h) => !pd.arcId || !h.arcId || h.arcId === pd.arcId)
@@ -60308,13 +60812,13 @@ const MKW_Undercurrent = (() => {
     };
     const wcRule = wcMap[c.wordCountRange] || wcMap['500-800'];
     const summaryRangeMap = {
-      '300-500': '150-250字完整实写摘要',
-      '500-800': '200-350字完整实写摘要',
-      '800-1200': '300-500字完整实写摘要',
-      'unlimited': '350-600字完整实写摘要（重要细节写全为止，不设硬上限）',
+      '300-500': '60-140字电报式硬事实摘要',
+      '500-800': '80-170字电报式硬事实摘要',
+      '800-1200': '100-200字电报式硬事实摘要',
+      'unlimited': '120-230字电报式硬事实摘要',
     };
     const summaryLenRule = summaryRangeMap[c.wordCountRange] || summaryRangeMap['500-800'];
-    const summarySpec = `${summaryLenRule}（须完整保留：出场人物/关键外貌与道具特征/圈层、具体地点与时间、关键行动与核心对话要点、信息或局势变化、实体道具与伏笔锚点，绝不省略关键细节）`;
+    const summarySpec = `${summaryLenRule}（电报式情报档案体，只记硬事实：人物与地点、关键行动与核心对话结论、信息/立场/局势变化、具体实体道具与未解伏笔锚点；严禁重复 time 属性里已写的时间，严禁写服饰质感、环境光影、心理抒情与收尾氛围句）`;
 
     if (pd.isConvergence) {
       parts.push([
@@ -60341,7 +60845,7 @@ const MKW_Undercurrent = (() => {
       parts.push([
         '【插入位置、兼容与隔离红线】',
         c.smartDefer
-          ? `- 【玩家输入绝对优先与精细切镜准则（Soft Defer）】暗流永远为玩家的自由输入让路：① 若玩家本轮新输入已使本幕的前提/因果失效或产生矛盾，或强行切镜会破坏玩家当楼兴致，严禁硬演——直接输出 <!-- MKW_UC_DEFER: 20字内简短顺延理由 --> 顺延（不输出 <undercurrent> 或 <!-- MKW_UC_DONE -->）；② 主角亲密/欢好戏份：严禁在主线正文中间打断，若本幕属于不冲突的独立异处暗流，可先完整写完本楼亲密主线，再静默收纳于文末 <undercurrent> 折叠标签内（或直接顺延）；③ 战斗戏份：若本幕能拉满同步压迫感可干脆短切，否则直接顺延。${(Number(pd.deferCount) || 0) >= 3 && pd.lastDeferKind === 'explicit' ? `（注：本幕已连续主动顺延 ${pd.deferCount} 楼；若仍不契合玩家当前剧情，请继续安心顺延，严禁硬插。）` : ''}`
+          ? `- 【玩家输入绝对优先与精细切镜准则（Soft Defer）】暗流永远为玩家的自由输入让路：① 若玩家本轮新输入已使本幕的前提/因果失效或产生矛盾，或强行切镜会破坏玩家当楼兴致，严禁硬演——直接输出 <!-- MKW_UC_DEFER: 20字内简短顺延理由 --> 顺延（不输出 <undercurrent> 或 <!-- MKW_UC_DONE -->）；② 主角亲密/欢好与情绪高潮戏份：默认直接顺延（输出 <!-- MKW_UC_DEFER: 20字内简短顺延理由 -->），把整楼氛围完整留给主线，严禁在亲密戏尾巴硬贴冷冰冰的异处切镜；③ 战斗戏份：若本幕能拉满同步压迫感可干脆短切，否则直接顺延。${(Number(pd.deferCount) || 0) >= 3 && pd.lastDeferKind === 'explicit' ? `（注：本幕已连续主动顺延 ${pd.deferCount} 楼；若仍不契合玩家当前剧情，请继续安心顺延，严禁硬插。）` : ''}`
           : '',
         '- 【单轮局部豁免与防重接管】正文主线严格遵循当前楼层的语言、人称与文风基调，严禁破坏主预设原有的状态栏、思维链（<thinking> 等）或格式标签；仅在 <undercurrent> 标签内部临时豁免“锁定主角视角”限制，写完即刻回归主角视角。若主预设自带“平行世界 / 群像指导 / 世界动态 / 每楼小剧场”等同类板块，本轮请由 <undercurrent> 统一承接异处群像描写，暂不额外另开同类板块，避免重复。',
         singleDualHint,
@@ -60359,19 +60863,19 @@ const MKW_Undercurrent = (() => {
 
     if (pd.isConvergence) {
       parts.push([
-        '【本轮强制二选一闭环（严禁静默遗漏）】',
-        '本轮暗流交汇幕已激活。你在结束整条回复前，必须且只能二选一执行以下闭环动作，严禁既不落盘也不写顺延理由就静默结束：',
-        `1. 交汇落盘（优先）：将本幕内容自然融入正常主线正文（不用 <undercurrent> 包裹），并在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）附带一行不可见 HTML 注释回执：<!-- MKW_UC_DONE: ${summaryLenRule}（保留人物/地点/行动/道具/伏笔） -->。`,
-        '2. 顺延本幕（仅当本轮玩家转向导致交汇前提失效或不宜打断时）：不写交汇戏，但必须在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）输出一行不可见 HTML 注释回执：<!-- MKW_UC_DEFER: 20字内具体顺延理由 -->。',
-        '⚠️ 结束输出前请自检一次：切勿在写完底部状态栏/仪表盘/选项块后遗漏回执注释——未见到 <!-- MKW_UC_DONE --> 或 <!-- MKW_UC_DEFER --> 均视为漏标故障。',
+        '【本轮二选一门控闭环（交汇或顺延完全对等，严禁静默遗漏）】',
+        '下笔前请先独立过三项交汇门槛：① 玩家本轮输入未导致交汇前提失效或偏离；② 本楼主线并非亲密欢好、情感高潮或不宜打断的连贯戏；③ 融入交汇内容不会破坏当楼阅读体验。',
+        `- 三项全过 → 交汇落盘：将本幕内容自然融入正常主线正文（不用 <undercurrent> 包裹），并在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）附带一行不可见 HTML 注释回执：<!-- MKW_UC_DONE: ${summaryLenRule}（电报式硬事实，保留人物/地点/行动/局势变化/道具伏笔） -->。`,
+        '- 任一项勉强或不符 → 顺延本幕：不写交汇戏，仅在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）输出一行不可见 HTML 注释回执：<!-- MKW_UC_DEFER: 20字内具体顺延理由 -->。',
+        '⚠️ 顺延与交汇完全等价，绝不扣分；仅禁止既不落盘也不附顺延注释的静默遗漏。',
       ].join('\n'));
     } else {
       parts.push([
-        '【本轮强制二选一闭环（严禁静默遗漏）】',
-        '本轮暗流导播已激活。你在结束整条回复前，必须且只能二选一执行以下闭环动作，严禁在思维链里规划了暗流却在最终正文中既不写标签也不写顺延理由就静默结束：',
-        `1. 演出本幕（优先）：写完主线正文后，立刻紧接在【主线正文末尾、底部状态栏/仪表盘/选项块之前】独立成段输出完整的 <undercurrent title="4-8字意象小标题" time="剧情内时间坐标" summary="${summaryLenRule}（保留人物/地点/行动/道具/伏笔）">...</undercurrent>（字数参考：${wcRule}）。`,
-        '2. 顺延本幕（仅当本轮剧情确实不适合切镜或前提冲突时）：不输出 <undercurrent>，但必须在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）输出一行不可见 HTML 注释回执：<!-- MKW_UC_DEFER: 20字内具体顺延理由 -->。',
-        '⚠️ 结束输出前请自检一次：若你在 <thinking> 中已规划本幕暗流，写完主线正文末尾时务必先落笔 <undercurrent> 再继续写底部状态栏/仪表盘/选项块，或明确在回复最末尾给出 <!-- MKW_UC_DEFER --> 理由——两者皆无视为漏标故障。',
+        '【本轮二选一门控闭环（演或顺延完全对等，严禁静默遗漏）】',
+        '下笔前请先独立过三项切镜门槛：① 玩家本轮输入未导致本幕前提失效或冲突；② 本楼主线并非亲密欢好、情感高潮或高密度连续对话；③ 切出异处镜头不会破坏当楼阅读余韵。',
+        `- 三项全过 → 演出本幕：写完完整主线正文后，在【主线正文末尾、底部状态栏/仪表盘/选项块之前】独立成段输出 <undercurrent title="4-8字意象小标题" time="剧情内时间坐标" summary="${summaryLenRule}（电报式硬事实，保留人物/地点/行动/局势变化/道具伏笔）">...</undercurrent>（字数参考：${wcRule}）。`,
+        '- 任一项勉强或不符 → 顺延本幕：不输出 <undercurrent>，仅在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）输出一行不可见 HTML 注释回执：<!-- MKW_UC_DEFER: 20字内具体顺延理由 -->。',
+        '⚠️ 顺延与演出完全等价，绝不扣分；仅禁止既不写标签也不附顺延注释的静默遗漏。',
       ].join('\n'));
     }
 
@@ -60624,32 +61128,59 @@ const MKW_Undercurrent = (() => {
 
   // ==================== 静默 LLM 导播生成（沿用策划页完整世界书与附带楼层，严禁写入 chatHistory，绝不自动重试） ====================
   async function collectWorldAndChatContextForDirector(st) {
-    // 长期账本与内置世界书摘要（v2.5.41：按单幕三态拆清「未揭晓暗流」与「已定型世界履历」+ 自动统计近期高频人物）
+    const c = getConfig();
+    // 优先沿用策划页完整上下文（世界书勾选书目/条目 + 角色卡 + 附带楼层与清洗配置，绝不做粗暴截断）
+    let plannerFullText = '';
+    let plannerCharName = '';
+    try {
+      if (typeof collectFullContext === 'function' && typeof cfg !== 'undefined' && cfg && typeof cfg === 'object') {
+        const baseCtx = cfg.context && typeof cfg.context === 'object' ? { ...cfg.context } : {};
+        // 若策划页设为“不附带楼层”，暗流自动兜底补带最近 6 楼正文，不篡改玩家策划页设置
+        if (!baseCtx.floorMode || baseCtx.floorMode === 'none') {
+          baseCtx.floorMode = 'recent';
+          baseCtx.recentFloors = Math.max(6, Number(baseCtx.recentFloors) || 6);
+        }
+        const effCfg = { ...cfg, context: baseCtx };
+        const fullCtx = await collectFullContext(effCfg);
+        plannerFullText = stripClosedUndercurrentTags(String(fullCtx?.text || '').trim());
+        plannerCharName = String(fullCtx?.charName || '未命名角色卡');
+      }
+    } catch (err) {
+      console.warn('[幕后工坊·暗流] 沿用策划完整上下文失败，回退基础采集:', err);
+    }
+
+    // 长期账本与内置世界书摘要（v2.7.5：与外部镜像世界书严格互斥——开了镜像世界书且已在上下文中带入时，不重复罗列内置底表，仅留调度元数据）
+    const extWb = getActiveExtWorldbookState(c);
+    const skipLedgerByExtWb = Boolean(extWb.active && plannerFullText && isExtWorldbookPresentInContext(plannerFullText, extWb.bookName));
     const ledgerLines = [];
     const curAiFloorsForCtx = countAiFloors();
     const pendingMilestones = (st.ledger.milestones || []).filter((m) => m && getThreadBeatStats(m).pending > 0);
     const settledMilestones = (st.ledger.milestones || []).filter((m) => m && getThreadBeatStats(m).pending === 0);
     const unresolvedList = [...(st.ledger.activeThreads || []), ...pendingMilestones].slice(0, MAX_ACTIVE_THREADS);
-    if (unresolvedList.length > 0) {
-      ledgerLines.push('【未揭晓暗流档案（含进行中与已收官待揭晓 · 可供留白/回响/翻牌）】');
-      unresolvedList.forEach((t, idx) => {
-        const tagLbl = formatThreadStatusTag(t, curAiFloorsForCtx);
-        const bLogs = Array.isArray(t.beatsLog) ? t.beatsLog : [];
-        const beatBrief = bLogs.length > 0
-          ? ' | ' + bLogs.map((b) => {
-            const bm = getBeatStateMeta(normalizeBeatState(b.beatState, b));
-            const bTimeTag = [Number(b.floorIndex) > 0 ? `第${b.floorIndex}楼` : '', b.storyTime ? String(b.storyTime).trim() : ''].filter(Boolean).join('·');
-            return `第${b.beatIndex}幕[${bm.label}${bTimeTag ? `@${bTimeTag}` : ''}]《${b.title || ''}》`;
-          }).join('；')
-          : '';
-        ledgerLines.push(`${idx + 1}. [${tagLbl}] ${t.title}：${t.summary}${t.anchor ? `（锚点：${t.anchor}）` : ''}${beatBrief}`);
-      });
-    }
-    if (settledMilestones.length > 0) {
-      ledgerLines.push('【🌍 内置世界书 · 已定型履历（最近 6 条 · 仅作既定世界背景）】');
-      settledMilestones.slice(-6).forEach((m) => {
-        ledgerLines.push(`- ${m.title}：${m.summary}`);
-      });
+    if (skipLedgerByExtWb) {
+      ledgerLines.push(`【历史暗流档案来源说明】本卡已开启外部镜像世界书「${extWb.bookName}」且已随上文世界书一并传入，请直接参阅上文镜像世界书中的暗流条目，此处不再重复罗列内置底表。`);
+    } else {
+      if (unresolvedList.length > 0) {
+        ledgerLines.push('【未揭晓暗流档案（含进行中与已收官待揭晓 · 可供留白/回响/翻牌）】');
+        unresolvedList.forEach((t, idx) => {
+          const tagLbl = formatThreadStatusTag(t, curAiFloorsForCtx);
+          const bLogs = Array.isArray(t.beatsLog) ? t.beatsLog : [];
+          const beatBrief = bLogs.length > 0
+            ? ' | ' + bLogs.map((b) => {
+              const bm = getBeatStateMeta(normalizeBeatState(b.beatState, b));
+              const bTimeTag = [Number(b.floorIndex) > 0 ? `第${b.floorIndex}楼` : '', b.storyTime ? String(b.storyTime).trim() : ''].filter(Boolean).join('·');
+              return `第${b.beatIndex}幕[${bm.label}${bTimeTag ? `@${bTimeTag}` : ''}]《${b.title || ''}》`;
+            }).join('；')
+            : '';
+          ledgerLines.push(`${idx + 1}. [${tagLbl}] ${t.title}：${t.summary}${t.anchor ? `（锚点：${t.anchor}）` : ''}${beatBrief}`);
+        });
+      }
+      if (settledMilestones.length > 0) {
+        ledgerLines.push('【🌍 内置世界书 · 已定型履历（最近 6 条 · 仅作既定世界背景）】');
+        settledMilestones.slice(-6).forEach((m) => {
+          ledgerLines.push(`- ${m.title}：${m.summary}`);
+        });
+      }
     }
     const recentVolumesForHot = [...(st.ledger.activeThreads || []), ...(st.ledger.milestones || [])]
       .sort((a, b) => (Number(b?.updatedAt || b?.resolvedAt) || 0) - (Number(a?.updatedAt || a?.resolvedAt) || 0))
@@ -60692,29 +61223,13 @@ const MKW_Undercurrent = (() => {
     }
     const ledgerText = ledgerLines.join('\n') || '（暂无历史暗流账本，本轮为首次开线）';
 
-    // 优先沿用策划页完整上下文（世界书勾选书目/条目 + 角色卡 + 附带楼层与清洗配置，绝不做粗暴截断）
-    try {
-      if (typeof collectFullContext === 'function' && typeof cfg !== 'undefined' && cfg && typeof cfg === 'object') {
-        const baseCtx = cfg.context && typeof cfg.context === 'object' ? { ...cfg.context } : {};
-        // 若策划页设为“不附带楼层”，暗流自动兜底补带最近 6 楼正文，不篡改玩家策划页设置
-        if (!baseCtx.floorMode || baseCtx.floorMode === 'none') {
-          baseCtx.floorMode = 'recent';
-          baseCtx.recentFloors = Math.max(6, Number(baseCtx.recentFloors) || 6);
-        }
-        const effCfg = { ...cfg, context: baseCtx };
-        const fullCtx = await collectFullContext(effCfg);
-        const fullText = stripClosedUndercurrentTags(String(fullCtx?.text || '').trim());
-        if (fullText) {
-          return {
-            usedPlannerFullContext: true,
-            charName: String(fullCtx?.charName || '未命名角色卡'),
-            fullContextText: fullText,
-            ledgerText,
-          };
-        }
-      }
-    } catch (err) {
-      console.warn('[幕后工坊·暗流] 沿用策划完整上下文失败，回退基础采集:', err);
+    if (plannerFullText) {
+      return {
+        usedPlannerFullContext: true,
+        charName: plannerCharName,
+        fullContextText: plannerFullText,
+        ledgerText,
+      };
     }
 
     // 兜底采集（仅在 collectFullContext 不可用时启用）
@@ -60837,11 +61352,12 @@ const MKW_Undercurrent = (() => {
 
     try {
       const ctxData = await collectWorldAndChatContextForDirector(st);
-      const activeLensNames = LENS_DEFS.filter((l) => c.lenses.includes(l.id)).map((l) => `${l.name}（${l.desc}）`).join('；');
+      const checkedLensDefs = getCheckedLensDefs(c);
+      const activeLensNames = checkedLensDefs.map((l) => `${l.name}（${l.desc}）`).join('；');
       const ratioMap = {
-        protag: '偏主角联动（提高事件余波、拼图变数、错位反差权重）',
-        balanced: '均衡（独立世界群像与主角关联约各占 50%）',
-        world: '纯世界群像（他者独立纪传/局势博弈/众生旁观占比 ≥75%，去主角中心化）',
+        protag: '偏主角联动（提高与主角过往言行、人际关系或当前事件直接因果联动的幕次占比，但仍须严格在已勾选镜头池内选题）',
+        balanced: '均衡（独立世界群像与主角关联约各占 50%，全部严格在已勾选镜头池内选题）',
+        world: '纯世界群像（≥75% 幕次去主角中心化，聚焦外部人物与世界独立运转，但仍须严格在已勾选镜头池内选题）',
       };
       const remainingBeats = st.queue && Array.isArray(st.queue.beats)
         ? st.queue.beats.filter((b) => b.status !== 'consumed')
@@ -60873,7 +61389,7 @@ const MKW_Undercurrent = (() => {
 
       const sysPrompt = [
         '你是《幕后工坊》的「暗流·总编剧（Showrunner）」大纲策划引擎。你精通美剧、电影与长篇群像小说的叙事技法，擅长写出让正文模型“拿来就能演爆”的分镜级可演大纲。',
-        `允许使用的镜头池：${activeLensNames}`,
+        `【镜头池硬红线】本卷所有幕次的 lens 字段与构思方向必须且只能严格限定在以下玩家已勾选镜头中选择，严禁选用或自造未勾选的镜头类型：${activeLensNames}`,
         `主角联动比例：${ratioMap[c.protagRatio] || ratioMap.balanced}`,
         `正文模型单幕扩写目标与场面规模：${wcBudgetDesc}（注意：此字数是给正文模型扩写用的，你输出的每幕 directorText 仅须 180–250 字高密度五要素可演骨架，严禁写成成品散文！）`,
         c.montageOnTimeSkip ? '大跳时规则：若最近正文发生数月/数年/长期休整/换地图等大跨度跳时，优先采用多线时代蒙太奇（一次快切 2-3 个阶层或暗线的变迁）。' : '',
@@ -60980,7 +61496,7 @@ const MKW_Undercurrent = (() => {
           id: uid('beat'),
           beatIndex: consumedPrefix.length + idx + 1,
           stageLabel: '',
-          lens: String(b.lens || '群像暗流'),
+          lens: normalizeLensToCheckedPool(b.lens, c),
           technique: String(b.technique || '').slice(0, 24),
           timeTag: String(b.timeTag || '').slice(0, 32),
           title: String(b.title || `暗流第${idx + 1}幕`).slice(0, 32),
@@ -61057,7 +61573,7 @@ const MKW_Undercurrent = (() => {
           : (parsed.directorText
             ? {
               title: String(parsed.title || '暗流切镜').slice(0, 32),
-              lens: String(parsed.lens || '群像暗流'),
+              lens: normalizeLensToCheckedPool(parsed.lens, c),
               anchor: String(parsed.anchor || ''),
               directorText: String(parsed.directorText || '').trim(),
               isConvergence: Boolean(parsed.isConvergence),
@@ -61075,7 +61591,7 @@ const MKW_Undercurrent = (() => {
           source: triggerSource,
           title: singleBeat.title || '暗流切镜',
           ledgerTitle: singleLedgerTitle || singleBeat.title || '暗流切镜',
-          lens: singleBeat.lens || '群像暗流',
+          lens: normalizeLensToCheckedPool(singleBeat.lens, c),
           directorText: singleBeat.directorText,
           beatIndex: 1,
           arcId: singleArcId,
@@ -61430,7 +61946,7 @@ const MKW_Undercurrent = (() => {
       const hasDefer = msg.indexOf('MKW_UC_DEFER') >= 0;
       const hasClose = msg.indexOf('MKW_UC_CLOSE') >= 0;
       const hasReveal = msg.indexOf('MKW_UC_REVEAL') >= 0;
-      if (!c.enabled && !hasUcTag && !hasDone) return '';
+      if (!c.enabled && !hasUcTag && !hasDone && !hasDefer && !hasClose && !hasReveal) return '';
       const lines = [];
       if (hasUcTag) {
         lines.push('- 本楼包含《幕后工坊·暗流》生成的 <undercurrent> 双视角群像区块，这是正常的合法切镜标签，严禁将其误报为“视角跳跃/OOC/标签故障”或写入 messageFix 删改。');
@@ -61494,7 +62010,7 @@ const MKW_Undercurrent = (() => {
   }
 
   // ==================== 策划上下文注入（策划 AI 完整感知独立暗流工作记录 + 长期账本） ====================
-  function buildPlannerContextBlock() {
+  function buildPlannerContextBlock(fullContextText = '') {
     try {
       const c = getConfig();
       const st = getScopeState();
@@ -61504,7 +62020,14 @@ const MKW_Undercurrent = (() => {
         || st.ledger.activeThreads.length > 0
         || st.ledger.milestones.length > 0
         || st.workLogs.length > 0;
-      const checkedLensesText = LENS_DEFS.filter((l) => Array.isArray(c.lenses) && c.lenses.includes(l.id)).map((l) => `${l.name}（${l.desc}）`).join('；') || '（未勾选，默认均衡）';
+      if (!hasAnyData) {
+        return [
+          '【暗流·双视角群像导播（当前未开启）】',
+          '本角色卡尚未开启暗流功能。日常讨论设定、改世界书或修卡时请勿主动提及或输出 undercurrentOperations；仅当玩家主动询问暗流或要求编排双视角幕后剧情时，再结合当前剧情讨论并提示其开启「暗流」面板。',
+        ].join('\n');
+      }
+
+      const checkedLensesText = getCheckedLensDefs(c).map((l) => `${l.name}（${l.desc}）`).join('；');
       const protagRatioLabelMap = {
         protag: '偏主角联动',
         balanced: '均衡（独立群像与主角关联约各占50%）',
@@ -61513,20 +62036,20 @@ const MKW_Undercurrent = (() => {
       const protagRatioText = protagRatioLabelMap[c.protagRatio] || protagRatioLabelMap.balanced;
       const plannerRuleBlock = [
         '【策划 AI · 总编剧级暗流意图分流与叙事规范（与后台导播一把尺子）】',
-        `- 当前暗流设置：正文扩写字数目标=${c.wordCountRange}（此字数专指未来正文模型扩写 <undercurrent> 的篇幅：300-500字聚焦单场特写；500-800字可深挖单场或双切对照；800+字可多线交错）；默认卷轴=${c.mode === 'arc' ? `${c.arcLength}幕` : '单轮1幕'}。`,
+        `- 当前暗流设置：正文扩写字数目标=${c.wordCountRange}（此字数专指未来正文模型扩写 <undercurrent> 的篇幅：300-500字聚焦单场特写；500-800字可深挖单场或双切对照；800-1200 / unlimited 可多线交错）；默认卷轴=${c.mode === 'arc' ? `${c.arcLength}幕` : '单轮1幕'}。`,
         `- 【大纲篇幅红线】你给出的每幕 directorText 只是供正文模型自由演绎的骨架，请控制在 180–250 字左右的高密度五要素可演大纲，严禁自己按 ${c.wordCountRange} 字写成成品散文或小正文（否则正文模型会照抄复述或膨胀失控）。`,
-        `- 【镜头池与主角联动偏好】玩家当前勾选的镜头类型：${checkedLensesText}；主角联动比例：${protagRatioText}。规则：玩家未在对话中点名特定类型时，默认严格在勾选的镜头池与比例内编排；若玩家当场明确点名某种桥段/视角（即使不在勾选池内），则以玩家当场要求为准。`,
+        `- 【镜头池硬红线与主角联动偏好】玩家当前已勾选镜头池：${checkedLensesText}；主角联动比例：${protagRatioText}。规则：玩家未在对话中点名特定类型时，所有幕次的 lens 字段与构思方向必须且只能严格限定在上述已勾选镜头池内，严禁选用或自造未勾选镜头；若玩家当场明确点名某种桥段/视角，则以玩家当场要求为准。`,
         '- 1) 讨论阶段：玩家想盘剧情/写群像/埋伏笔时，先结合世界书已有角色、当前楼层与长期账本正常聊，给出 2-3 个带戏剧张力的方向（并提示定稿后可做成暗流在后台演）；此阶段绝不擅自输出世界书补丁或 undercurrentOperations JSON。',
-        '- 2) 定稿出单阶段（玩家拍板“就按这条写暗流”“排成 N 幕”“出导播单”时）：必须以总编剧水准构思——像优秀悬疑/群像小说一样灵活混编非线性时间线——从三大阵营12种技法（悬疑结构：平行交叉/倒叙前史/戏剧反讽/罗生门；潜流写意：冰山留白/静水深流日常暗涌/物件漂流/市井回声；节奏形式：蒙太奇/冷开场余震/一镜深潜对话室/档卷书信碎片）跨阵营混搭，5幕卷轴允许穿插1-2幕零强冲突的呼吸侧写幕，收尾自然多变（拒绝每幕“镜头定格”），相邻幕次与相邻卷轴避免技法雷同；3幕以上卷轴既不要全卷清一色“当下同步”太扁平，也不要把主线刚过去的几十分钟按顺序重放成流水账（可用双线交错ABAB、先果后因、前史切入等结构）；坚持全卡通用的事件阶段驱动（开放式RP中玩家随时可能跨日跳时或转场）：倒叙/前史幕在 timeTag 标清过去跨度（如“人物前史·数年前”），其余推进与交汇幕严禁写具体钟点或短时死刻度（严禁“06:50/半小时后”），只写弹性推进阶段（如“阶段一·暗中起手/终局·主线交汇”），正文落笔时自动吸附当楼主线时间并严守 ≤ 主线当前时间；多幕确保因果接力，末幕不必强行撞向主角——按剧情性质与主角联动比例自主决定 `isConvergence:true`（正史交汇）或 `false`（幕后独立收官/埋雷悬停）；同时依托世界书既有设定自然融入配角/同伴/劲敌的动态成长与代价（不机械报等级、不崩设定，有实质突破或身份变化时顺带记入摘要防吃设定）；多同伴/后宫卡若玩家单独外出，可视情况克制穿插 1 处不在场熟人的独立侧写（拒绝只剩想主角的工具人）；严禁要求正文模型在 `<undercurrent>` 标签外写切镜引子；账本未结案活线只是可选弹药而非硬作业，避免连着两卷死磕同一条旧线，优先结合玩家当下处境轮换新势力与冷板凳角色。',
-        '- 2b) 定稿回复末尾附上标准 JSON 代码块：`{"undercurrentOperations":[{"action":"arm|queue|ledger","arcTitle":"可选卷名","title":"4-8字意象标题","lens":"镜头类型","technique":"所用叙事技法","timeTag":"倒叙/前史写过去跨度(如数日前/数年前)；其余推进或呼吸幕写自然事件阶段或相对时段(严禁写具体钟点，亦不必套固定起承转合序号)","anchor":"具体实体锚点","relatedActors":["牵涉人物/圈层"],"isConvergence":false,"directorText":"五要素可演大纲：1.[技法与时空] 2.[视角与欲望] 3.[冲突与翻转] 4.[锚点与潜台词/禁直白写破点] 5.[尾拍停镜钩子]"}]}`（多幕数组放 N 条 `action:"queue"`，末幕按需设 `isConvergence:true` 或 `false`）。只有输出该 JSON（或 `<undercurrent>` 标签）时，前端才显示「🌊 应用到暗流」按钮。',
-        '- 2c) 【多元调性、尺度松绑与默认防 NTR 底线】大纲只给弹性引子与氛围方向、不写死走向，把临场发挥权留给正文模型；视当前角色卡与氛围自由混搭正经剧情、轻松搞笑、角色主动倒贴或成人向亲密张力铺垫（不必每卷都端着写权谋伏笔，恋爱/后宫/成人向卡可自然留出亲密/肉戏出口由正文按主预设发挥）；除非角色卡设定或玩家明确要求，默认严禁给主角核心伴侣安排 NTR/出轨或被他人亲密染指的桥段。',
+        '- 2a) 【定稿出单 · 技法与结构】玩家拍板“就按这条写暗流/排成 N 幕/出导播单”时，从三大阵营12种技法（悬疑结构：平行交叉/倒叙前史/戏剧反讽/罗生门；潜流写意：冰山留白/静水深流日常暗涌/物件漂流/市井回声；节奏形式：蒙太奇/冷开场余震/一镜深潜对话室/档卷书信碎片）跨阵营混搭；3幕以上避免全卷同步流水账（可用 ABAB 交错、先果后因、前史切入），5幕卷轴穿插1-2幕零强冲突呼吸侧写幕；收尾自然多变（拒绝每幕“镜头定格”），避免与近2卷技法雷同。',
+        '- 2b) 【定稿出单 · 时间弹性与禁无因瞬移】倒叙/前史幕在 timeTag 标明过去跨度（如“数日前/数年前”）；其余推进与交汇幕严禁写具体钟点或短时死刻度（严禁“06:50/半小时后”），只写弹性推进阶段（落笔时自动吸附主线时间且严守 ≤ 主线时间）。出单前必须先核对全部附带正文中的角色实时位置，严禁将留守/离队角色无合理过渡空降到主角现场。',
+        '- 2c) 【定稿出单 · 末幕自主与账本轮换】多幕确保因果接力，末幕按剧情性质与主角联动比例自主决定 `isConvergence:true`（正史交汇）或 `false`（幕后独立收官/埋雷悬停）；不连续两卷死磕同一条旧线，优先轮换冷板凳角色与新势力。',
+        '- 2d) 【定稿出单 · 动态成长、离场侧写与防泄密】依托世界书既有设定自然融入配角/同伴/劲敌的成长与代价（不机械报等级、不崩设定）；玩家独行时可克制穿插 1 处离场熟人侧写（禁止只剩想主角的工具人）；严禁要求正文在 `<undercurrent>` 标签外写切镜引子。',
+        '- 2e) 定稿回复末尾附上标准 JSON 代码块：`{"undercurrentOperations":[{"action":"arm|queue|ledger","arcTitle":"可选卷名","title":"4-8字意象标题","lens":"严格取自已勾选镜头池的名称","technique":"所用叙事技法","timeTag":"倒叙/前史写过去跨度；其余推进或呼吸幕写弹性事件阶段(严禁具体钟点)","anchor":"具体实体锚点","relatedActors":["牵涉人物/圈层"],"isConvergence":false,"beatIntent":"pending|world","directorText":"五要素可演大纲：1.[技法与时空] 2.[视角与欲望] 3.[冲突与翻转] 4.[锚点与潜台词/禁直白写破点] 5.[弹性尾拍出口]"}]}`（多幕数组放 N 条 `action:"queue"`，末幕按需设 `isConvergence:true` 或 `false`）。只有输出该 JSON（或 `<undercurrent>` 标签）时，前端才显示「🌊 应用到暗流」按钮。',
+        '- 2f) 【多元调性、尺度松绑与默认防 NTR 底线】大纲只给弹性引子与氛围方向、不写死走向，把临场发挥权留给正文模型；视当前角色卡与氛围自由混搭正经剧情、轻松搞笑、角色主动倒贴或成人向亲密张力铺垫；除非角色卡设定或玩家明确要求，默认严禁给主角核心伴侣安排 NTR/出轨或被他人亲密染指的桥段。',
         '- 3) 玩家要改世界书/角色卡设定 → 走原有世界书/角色卡补丁流程，勿混入暗流。',
         '- 4) 仅记伏笔备忘 → 输出 `{"undercurrentOperations":[{"action":"ledger","title":"...","anchor":"...","relatedActors":[...],"directorText":"..."}]}` 一键入账。',
         '- 5) 【通用暗流思维链模板（与界面一键复制按钮及统筹完全一致）】当玩家询问为何漏写暗流、或想把暗流核检缝进主预设思维链时，以此标准片段为基准解答或引导前往「统筹」无损缝合：\n' + UNIVERSAL_COT_SNIPPET,
       ];
-      if (!hasAnyData) {
-        return ['【暗流·双视角群像导播（当前角色卡暂无记录）】', ...plannerRuleBlock].join('\n');
-      }
 
       const lines = [
         '【暗流·双视角群像导播状态与独立工作记录（策划专属感知；后台自动暗流不显示在对话气泡中，但你必须知情并保持剧情连贯）】',
@@ -61544,21 +62067,27 @@ const MKW_Undercurrent = (() => {
           lines.push(`  · 第${b.beatIndex}幕[${stLbl}] 《${b.title}》${b.summary ? ` → 实写：${b.summary}` : ''}`);
         });
       }
-      if (st.ledger.activeThreads.length > 0) {
-        const curAiF = countAiFloors();
-        lines.push('- 长期暗流账本（活跃活线，永久保存）：');
-        st.ledger.activeThreads.slice(0, 10).forEach((t, i) => {
-          const tagLbl = formatThreadStatusTag(t, curAiF);
-          lines.push(`  ${i + 1}. [${tagLbl}] ${t.title}：${t.summary}${t.anchor ? `（锚点：${t.anchor}）` : ''}`);
-        });
-      }
-      if (st.ledger.milestones.length > 0) {
-        const curAiFm = countAiFloors();
-        lines.push('- 内置暗流世界书（已收官卷宗）：');
-        st.ledger.milestones.slice(-8).forEach((m) => {
-          const mTag = formatThreadStatusTag(m, curAiFm);
-          lines.push(`  · [${mTag}] ${m.title}：${m.summary}`);
-        });
+      const extWb = getActiveExtWorldbookState(c);
+      const skipPlannerLedgerByExtWb = Boolean(extWb.active && fullContextText && isExtWorldbookPresentInContext(fullContextText, extWb.bookName));
+      if (skipPlannerLedgerByExtWb) {
+        lines.push(`- 历史暗流账本：本卡已开启外部镜像世界书「${extWb.bookName}」且已随下方世界书一并传入，请直接参阅下方镜像世界书条目，此处不再重复罗列内置底表。`);
+      } else {
+        if (st.ledger.activeThreads.length > 0) {
+          const curAiF = countAiFloors();
+          lines.push('- 长期暗流账本（活跃活线，永久保存）：');
+          st.ledger.activeThreads.slice(0, 10).forEach((t, i) => {
+            const tagLbl = formatThreadStatusTag(t, curAiF);
+            lines.push(`  ${i + 1}. [${tagLbl}] ${t.title}：${t.summary}${t.anchor ? `（锚点：${t.anchor}）` : ''}`);
+          });
+        }
+        if (st.ledger.milestones.length > 0) {
+          const curAiFm = countAiFloors();
+          lines.push('- 内置暗流世界书（已收官卷宗）：');
+          st.ledger.milestones.slice(-8).forEach((m) => {
+            const mTag = formatThreadStatusTag(m, curAiFm);
+            lines.push(`  · [${mTag}] ${m.title}：${m.summary}`);
+          });
+        }
       }
       if (st.workLogs.length > 0) {
         lines.push('- 独立暗流工作记录（最近 6 条后台自动/手动流水，未混入对话框）：');
@@ -61580,13 +62109,18 @@ const MKW_Undercurrent = (() => {
     if (!raw) return null;
     const parsed = extractJsonBlock(raw);
     if (parsed && Array.isArray(parsed.undercurrentOperations) && parsed.undercurrentOperations.length > 0) {
+      const c = getConfig();
       const ops = parsed.undercurrentOperations
         .filter((op) => op && typeof op === 'object' && String(op.directorText || op.content || '').trim())
         .map((op, idx) => ({
           action: ['arm', 'queue', 'ledger'].includes(op.action) ? op.action : (parsed.undercurrentOperations.length > 1 ? 'queue' : 'arm'),
           arcTitle: String(op.arcTitle || parsed.arcTitle || '').trim().slice(0, 48),
           title: String(op.title || `策划暗流第${idx + 1}幕`).trim().slice(0, 40),
-          lens: String(op.lens || '暗流博弈与拼图').trim(),
+          lens: normalizeLensToCheckedPool(op.lens, c),
+          technique: String(op.technique || '').trim().slice(0, 24),
+          timeTag: String(op.timeTag || '').trim().slice(0, 32),
+          relatedActors: Array.isArray(op.relatedActors) ? op.relatedActors.map((a) => String(a || '').trim()).filter(Boolean).slice(0, 12) : [],
+          beatIntent: (String(op.beatIntent || '').toLowerCase().includes('world') || String(op.beatIntent || '').includes('独立')) ? 'world' : (String(op.beatIntent || '').toLowerCase().includes('pending') ? 'pending' : ''),
           anchor: String(op.anchor || '').trim().slice(0, 120),
           directorText: String(op.directorText || op.content || '').trim(),
           isConvergence: Boolean(op.isConvergence),
@@ -61601,6 +62135,11 @@ const MKW_Undercurrent = (() => {
           action: first.action,
           title: first.title,
           lens: first.lens,
+          technique: first.technique,
+          timeTag: first.timeTag,
+          relatedActors: first.relatedActors,
+          beatIntent: first.beatIntent,
+          isConvergence: first.isConvergence,
           anchor: first.anchor,
           directorText: first.directorText,
         };
@@ -61633,12 +62172,17 @@ const MKW_Undercurrent = (() => {
   }
 
   function applyArcBatchToUndercurrent({ arcTitle = '', beats = [] } = {}) {
+    const c = getConfig();
     const cleanBeats = (Array.isArray(beats) ? beats : [])
       .map((b, idx) => ({
         id: uid('beat'),
         beatIndex: idx + 1,
         stageLabel: '',
-        lens: String(b.lens || '暗流博弈与拼图').trim(),
+        lens: normalizeLensToCheckedPool(b.lens, c),
+        technique: String(b.technique || '').trim().slice(0, 24),
+        timeTag: String(b.timeTag || '').trim().slice(0, 32),
+        relatedActors: Array.isArray(b.relatedActors) ? b.relatedActors.map((a) => String(a || '').trim()).filter(Boolean).slice(0, 12) : [],
+        beatIntent: (String(b.beatIntent || '').toLowerCase().includes('world') || String(b.beatIntent || '').includes('独立')) ? 'world' : (String(b.beatIntent || '').toLowerCase().includes('pending') ? 'pending' : ''),
         title: String(b.title || `第${idx + 1}幕`).trim().slice(0, 40),
         anchor: String(b.anchor || '').trim().slice(0, 120),
         isConvergence: Boolean(b.isConvergence),
@@ -61666,6 +62210,7 @@ const MKW_Undercurrent = (() => {
     };
     if (st.floorState) st.floorState.cooldownUntilFloor = 0;
     armBeatAsPending(st, cleanBeats[0], st.queue, 'explicit_arm');
+    const mergedArcActors = Array.from(new Set(cleanBeats.flatMap((b) => Array.isArray(b.relatedActors) ? b.relatedActors : []))).slice(0, 16);
     upsertLedgerThread(st, {
       arcId: st.queue.arcId,
       title: cleanArcTitle,
@@ -61673,6 +62218,7 @@ const MKW_Undercurrent = (() => {
       stage: `进行中 0/${cleanBeats.length}`,
       summary: `共 ${cleanBeats.length} 幕：${cleanBeats.map((b) => b.title).join(' → ')}`,
       anchor: cleanBeats[0].anchor || '',
+      relatedActors: mergedArcActors,
       lastTouchedFloor: countAiFloors(),
       source: '策划对话整卷应用',
     });
@@ -61689,17 +62235,21 @@ const MKW_Undercurrent = (() => {
     return true;
   }
 
-  function applyProposalToUndercurrent({ mode = 'arm', title = '', lens = '', anchor = '', directorText = '' } = {}) {
+  function applyProposalToUndercurrent({ mode = 'arm', title = '', lens = '', anchor = '', directorText = '', technique = '', timeTag = '', relatedActors = [], beatIntent = '', isConvergence = false } = {}) {
     const cleanText = String(directorText || '').trim();
     if (!cleanText) {
       notifyToast('⚠️ 暗流内容不能为空');
       return false;
     }
-    const cleanTitle = String(title || '策划应用暗流').trim().slice(0, 40);
-    const cleanLens = String(lens || '暗流博弈与拼图').trim();
-    const cleanAnchor = String(anchor || '').trim().slice(0, 120);
-
     const c = getConfig();
+    const cleanTitle = String(title || '策划应用暗流').trim().slice(0, 40);
+    const cleanLens = normalizeLensToCheckedPool(lens, c);
+    const cleanAnchor = String(anchor || '').trim().slice(0, 120);
+    const cleanTech = String(technique || '').trim().slice(0, 24);
+    const cleanTimeTag = String(timeTag || '').trim().slice(0, 32);
+    const cleanActors = Array.isArray(relatedActors) ? relatedActors.map((a) => String(a || '').trim()).filter(Boolean).slice(0, 12) : [];
+    const cleanBeatIntent = (String(beatIntent || '').toLowerCase().includes('world') || String(beatIntent || '').includes('独立')) ? 'world' : (String(beatIntent || '').toLowerCase().includes('pending') ? 'pending' : '');
+
     if (!c.enabled && (mode === 'arm' || mode === 'queue')) {
       updateConfig((draft) => { draft.enabled = true; return draft; });
     }
@@ -61711,6 +62261,7 @@ const MKW_Undercurrent = (() => {
         stage: '策划录入',
         summary: cleanText.replace(/\s+/g, ' ').slice(0, 240),
         anchor: cleanAnchor,
+        relatedActors: cleanActors,
         source: '策划对话应用',
       });
       appendWorkLog(st, {
@@ -61735,9 +62286,13 @@ const MKW_Undercurrent = (() => {
         beatIndex: nextIdx,
         stageLabel: '',
         lens: cleanLens,
+        technique: cleanTech,
+        timeTag: cleanTimeTag,
+        relatedActors: cleanActors,
+        beatIntent: cleanBeatIntent,
         title: cleanTitle,
         anchor: cleanAnchor,
-        isConvergence: false,
+        isConvergence: Boolean(isConvergence),
         directorText: cleanText,
         status: 'pending',
         floorIndex: null,
@@ -61780,10 +62335,13 @@ const MKW_Undercurrent = (() => {
       title: cleanTitle,
       ledgerTitle: cleanTitle,
       lens: cleanLens,
+      technique: cleanTech,
+      timeTag: cleanTimeTag,
+      beatIntent: cleanBeatIntent,
       directorText: cleanText,
       beatIndex: 1,
       arcId: armArcId,
-      isConvergence: false,
+      isConvergence: Boolean(isConvergence),
       status: 'armed',
       createdAt: safeNow(),
     };
@@ -61793,6 +62351,7 @@ const MKW_Undercurrent = (() => {
       stage: '待发暗流',
       summary: cleanText.replace(/\s+/g, ' ').slice(0, 200),
       anchor: cleanAnchor,
+      relatedActors: cleanActors,
       source: '策划对话应用',
     });
     appendWorkLog(st, {
@@ -61898,7 +62457,11 @@ const MKW_Undercurrent = (() => {
         const arcTitle = mask.querySelector('#mkw_uc_ap_arc_title')?.value || proposal.arcTitle;
         const cards = Array.from(mask.querySelectorAll('[data-beat-card]'));
         const beats = cards.map((card, i) => ({
-          lens: proposal.operations[i]?.lens || '暗流博弈与拼图',
+          lens: proposal.operations[i]?.lens || '',
+          technique: proposal.operations[i]?.technique || '',
+          timeTag: proposal.operations[i]?.timeTag || '',
+          relatedActors: proposal.operations[i]?.relatedActors || [],
+          beatIntent: proposal.operations[i]?.beatIntent || '',
           title: card.querySelector('.mkw-ap-b-title')?.value || '',
           anchor: card.querySelector('.mkw-ap-b-anchor')?.value || '',
           directorText: card.querySelector('.mkw-ap-b-text')?.value || '',
@@ -61912,6 +62475,11 @@ const MKW_Undercurrent = (() => {
         lens: mask.querySelector('#mkw_uc_ap_lens')?.value || '',
         anchor: mask.querySelector('#mkw_uc_ap_anchor')?.value || '',
         directorText: mask.querySelector('#mkw_uc_ap_text')?.value || '',
+        technique: proposal.technique || '',
+        timeTag: proposal.timeTag || '',
+        relatedActors: proposal.relatedActors || [],
+        beatIntent: proposal.beatIntent || '',
+        isConvergence: Boolean(proposal.isConvergence),
       });
       mask.querySelector('#mkw_uc_ap_arm')?.addEventListener('click', () => {
         if (applyProposalToUndercurrent({ mode: 'arm', ...readForm() })) close();
@@ -63180,18 +63748,18 @@ const MKW_Undercurrent = (() => {
             const tailText = pdCur.isConvergence
               ? [
                   UC_TAIL_START,
-                  `【本轮暗流交汇闭环提醒】上文已下发本轮交汇幕导播单${titleHint}。结束本楼回复前，请按当楼剧情自主二选一闭环：`,
-                  '- 若适合交汇落盘：将本幕自然融入正常主线正文（不用 <undercurrent> 包裹），并在整条回复最末尾附带不可见注释：<!-- MKW_UC_DONE: 完整实写摘要 -->；',
-                  '- 若本轮不宜打断或前提失效：安心顺延，并在整条回复最末尾输出一行不可见注释：<!-- MKW_UC_DEFER: 20字内顺延理由 -->；',
-                  '（演或顺延由你自主判断，仅禁止两者皆无的静默遗漏。）',
+                  `【本轮暗流交汇门控提醒】上文已下发本轮交汇幕导播单${titleHint}。先独立核对三项门槛（前提未失效、非亲密/高潮连贯戏、不破坏当楼体验），交汇与顺延完全等价：`,
+                  '- 三项全过 → 交汇落盘：自然融入正常主线正文（不用 <undercurrent> 包裹），并在整条回复最末尾附带不可见注释：<!-- MKW_UC_DONE: 电报式硬事实摘要 -->；',
+                  '- 任一项勉强或不符 → 安心顺延：不写交汇戏，仅在整条回复最末尾输出一行不可见注释：<!-- MKW_UC_DEFER: 20字内顺延理由 -->；',
+                  '（顺延与交汇完全等价，绝不扣分；仅禁止两者皆无的静默遗漏。）',
                   UC_TAIL_END,
                 ].join('\n')
               : [
                   UC_TAIL_START,
-                  `【本轮暗流闭环提醒】上文已下发本轮暗流导播单${titleHint}。写完本楼正常主线正文末尾时，请按当楼剧情自主二选一闭环：`,
-                  '- 若适合演出：紧接主线正文末尾（底部附属面板/选项块之前）独立成段输出完整 <undercurrent title="4-8字意象小标题" time="剧情内时间坐标" summary="...">...</undercurrent>；',
-                  '- 若本轮不宜切镜或前提冲突：安心顺延不写标签，但务必在整条回复最末尾（所有折叠面板之外）输出一行不可见注释：<!-- MKW_UC_DEFER: 20字内顺延理由 -->；',
-                  '（演或顺延由你自主判断，仅禁止两者皆无的静默遗漏。）',
+                  `【本轮暗流门控提醒】上文已下发本轮暗流导播单${titleHint}。先独立核对三项门槛（前提未失效、非亲密/高潮/高密度连贯对话、不破坏当楼余韵），演出与顺延完全等价：`,
+                  '- 三项全过 → 演出本幕：紧接主线正文末尾（底部附属面板/选项块之前）独立成段输出完整 <undercurrent title="4-8字意象小标题" time="剧情内时间坐标" summary="电报式硬事实摘要">...</undercurrent>；',
+                  '- 任一项勉强或不符 → 安心顺延：不输出标签，仅在整条回复最末尾（所有折叠面板之外）输出一行不可见注释：<!-- MKW_UC_DEFER: 20字内顺延理由 -->；',
+                  '（顺延与演出完全等价，绝不扣分；仅禁止两者皆无的静默遗漏。）',
                   UC_TAIL_END,
                 ].join('\n');
             chatArr.splice(lastSysIdx + 1, 0, { role: 'system', content: tailText });

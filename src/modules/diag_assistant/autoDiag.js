@@ -1645,17 +1645,292 @@ const MKW_AutoDiag = (function () {
     return { overflow, lines };
   }
 
-  function hasPotentialTagAnomaly(mesText) {
-    const t = String(mesText || '');
-    if (!t) return false;
+  // v2.7.4 暗流零改动防护（4 层联动：提示词红线 + 探针剥离 + 补丁拦截 + 写回指纹校验；自动与手动均生效）
+  const UNDERCURRENT_MARKER_RE = /<\/?undercurrent\b|MKW_UC_(?:DONE|DEFER|CLOSE|REVEAL)\b/i;
+
+  function extractUndercurrentSpans(text) {
+    const src = String(text || '');
+    if (!src) return [];
+    const spans = [];
+    const pushSpan = (start, end) => {
+      if (end <= start) return;
+      for (const s of spans) {
+        if (start >= s.start && end <= s.end) return;
+      }
+      spans.push({ start, end, text: src.slice(start, end) });
+    };
+    const patterns = [
+      /<undercurrent\b[^>]*>[\s\S]*?<\/undercurrent>/gi,
+      /<!--\s*MKW_UC_(?:DONE|DEFER|CLOSE|REVEAL)\b[\s\S]*?-->/gi,
+      /<\/?undercurrent\b[^>]*>/gi,
+    ];
+    for (const pat of patterns) {
+      pat.lastIndex = 0;
+      let m;
+      while ((m = pat.exec(src)) !== null) {
+        pushSpan(m.index, m.index + m[0].length);
+        if (m[0].length === 0) pat.lastIndex += 1;
+      }
+    }
+    spans.sort((a, b) => a.start - b.start);
+    return spans;
+  }
+
+  function stripUndercurrentForProbe(text) {
+    return String(text || '')
+      .replace(/<undercurrent\b[^>]*>[\s\S]*?<\/undercurrent>/gi, '')
+      .replace(/<!--\s*MKW_UC_(?:DONE|DEFER|CLOSE|REVEAL)\b[\s\S]*?-->/gi, '')
+      .replace(/<\/?undercurrent\b[^>]*>/gi, '');
+  }
+
+  function getUndercurrentFingerprint(text) {
+    return extractUndercurrentSpans(text).map((s) => s.text);
+  }
+
+  function isUndercurrentFingerprintEqual(fpA, fpB) {
+    if (!Array.isArray(fpA) || !Array.isArray(fpB) || fpA.length !== fpB.length) return false;
+    for (let i = 0; i < fpA.length; i++) {
+      if (fpA[i] !== fpB[i]) return false;
+    }
+    return true;
+  }
+
+  function isPatchTouchingUndercurrent(mesText, patch) {
+    if (!patch || typeof patch !== 'object') return false;
+    const findStr = typeof patch.find === 'string' ? patch.find : '';
+    const replaceStr = typeof patch.replace === 'string' ? patch.replace : String(patch.replace ?? '');
+    if (UNDERCURRENT_MARKER_RE.test(findStr) || UNDERCURRENT_MARKER_RE.test(replaceStr)) return true;
+    const src = String(mesText || '');
+    if (!src || !findStr) return false;
+    const idx = src.indexOf(findStr);
+    if (idx < 0) return false;
+    const end = idx + findStr.length;
+    const spans = extractUndercurrentSpans(src);
+    for (const sp of spans) {
+      if (idx < sp.end && end > sp.start) return true;
+    }
+    const testNext = src.replace(findStr, () => replaceStr);
+    if (!isUndercurrentFingerprintEqual(spans.map((s) => s.text), getUndercurrentFingerprint(testNext))) {
+      return true;
+    }
+    return false;
+  }
+
+  function sanitizeMessageFixUndercurrent(messageFix, mesText) {
+    if (!messageFix || typeof messageFix !== 'object') return { blockedCount: 0, blocked: [] };
+    const patches = Array.isArray(messageFix.patches) ? messageFix.patches : [];
+    if (patches.length === 0) return { blockedCount: 0, blocked: [] };
+    const kept = [];
+    const blocked = [];
+    for (const p of patches) {
+      if (isPatchTouchingUndercurrent(mesText, p)) {
+        blocked.push({
+          find: String(p?.find || '').slice(0, 120),
+          replace: '[已拦截：质检严禁改动暗流区块或回执注释]',
+        });
+      } else {
+        kept.push(p);
+      }
+    }
+    if (blocked.length > 0) {
+      messageFix.patches = kept;
+      messageFix.undercurrentBlockedCount = (Number(messageFix.undercurrentBlockedCount) || 0) + blocked.length;
+      if (kept.length === 0) {
+        messageFix.needed = false;
+      }
+    }
+    return { blockedCount: blocked.length, blocked };
+  }
+
+  function isSelfWorkshopAssetForDiag(nm, id) {
+    if (typeof MKW_PresetTools !== 'undefined' && typeof MKW_PresetTools.isSelfWorkshopAsset === 'function') {
+      return MKW_PresetTools.isSelfWorkshopAsset(nm, id);
+    }
+    return /幕后工坊|魔卡工坊|万能助手|st-waneng-assistant|backstage-workshop/i.test(`${nm || ''} ${id || ''}`);
+  }
+
+  function isUndercurrentRegexForDiag(rx) {
+    if (!rx || typeof rx !== 'object') return false;
+    return /undercurrent|mkw_uc|暗流/i.test(`${rx.scriptName || rx.name || ''}\n${rx.findRegex || ''}`);
+  }
+
+  // v2.7.4 自动诊断本地探针仅提取角色卡局部显示正则（跳过禁用、纯提示词、自身资产与暗流正则；不扫全局与预设）
+  function getCardLocalDisplayRegexes(cardInfo) {
+    if (!cardInfo?.available || !Array.isArray(cardInfo.regexScripts)) return [];
+    return cardInfo.regexScripts.filter((r) => {
+      if (!r || r.disabled) return false;
+      if (isSelfWorkshopAssetForDiag(r.scriptName, r.id)) return false;
+      if (isUndercurrentRegexForDiag(r)) return false;
+      if (!String(r.findRegex || '').trim()) return false;
+      if (Array.isArray(r.placement) && r.placement.length > 0 && !r.placement.includes(2)) return false;
+      if (r.promptOnly === true && r.markdownOnly !== true) return false;
+      return true;
+    });
+  }
+
+  function compileStRegexSafe(findRegexStr) {
+    const raw = String(findRegexStr || '').trim();
+    if (!raw) return null;
+    try {
+      if (raw.startsWith('/')) {
+        const lastSlash = raw.lastIndexOf('/');
+        if (lastSlash > 0) {
+          const pattern = raw.slice(1, lastSlash);
+          const rawFlags = raw.slice(lastSlash + 1);
+          const validFlags = Array.from(new Set((rawFlags.match(/[gimsu]/g) || []).concat(['g']))).join('');
+          return new RegExp(pattern, validFlags);
+        }
+      }
+      return new RegExp(raw, 'g');
+    } catch {
+      return null;
+    }
+  }
+
+  function escapeRegExpForDiag(str) {
+    return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function extractRegexProbeHints(rx) {
+    const raw = String(rx?.findRegex || '');
+    const outerTags = [];
+    const seenTags = new Set();
+    const IGNORE_TAGS = /^(?:div|span|p|br|hr|img|a|b|i|u|em|strong|details|summary|table|thead|tbody|tr|td|th|style|script|ul|ol|li|h[1-6]|pre|code|blockquote|StatusPlaceHolderImpl|undercurrent|update(?:variable)?)$/i;
+    const tagRe = /<([a-zA-Z\u4e00-\u9fff][\w\u4e00-\u9fff-]{1,24})(?:\\b|\s|>|\[)/g;
+    let tm;
+    while ((tm = tagRe.exec(raw)) !== null) {
+      const tagName = tm[1];
+      const key = tagName.toLowerCase();
+      if (!IGNORE_TAGS.test(tagName) && !seenTags.has(key)) {
+        seenTags.add(key);
+        outerTags.push(tagName);
+      }
+    }
+
+    const fieldAnchors = [];
+    const seenAnchors = new Set();
+    const pushAnchor = (kind, label) => {
+      const clean = String(label || '').trim();
+      if (clean.length < 2 || clean.length > 18) return;
+      if (/[\\()?*+{}^$]/.test(clean)) return;
+      const k = `${kind}:${clean}`;
+      if (!seenAnchors.has(k)) {
+        seenAnchors.add(k);
+        fieldAnchors.push({ kind, label: clean });
+      }
+    };
+    const bracketRe = /(?:\\\[|\[\\\[【\])(?:\\s\*)?([\u4e00-\u9fffA-Za-z][\u4e00-\u9fffA-Za-z0-9_]{1,14})(?:\\s\*)?(?:\\\||\[\|｜\])/g;
+    let bm;
+    while ((bm = bracketRe.exec(raw)) !== null) {
+      pushAnchor('bracket', bm[1]);
+    }
+    const colonRe = /(?:^|\\s\*|\s|>)([\u4e00-\u9fffA-Za-z][\u4e00-\u9fffA-Za-z0-9_]{1,14})(?:\\s\*)?(?::|：|\[:：\])/g;
+    let cm;
+    while ((cm = colonRe.exec(raw)) !== null) {
+      pushAnchor('colon', cm[1]);
+    }
+    return { outerTags: outerTags.slice(0, 6), fieldAnchors: fieldAnchors.slice(0, 8) };
+  }
+
+  function probeLocalCosmeticAnomalies(mesText, cardInfo = null) {
+    const clean = stripUndercurrentForProbe(mesText);
+    const reasons = [];
+    const matchedCardRegexes = [];
+    let baseAnomaly = false;
+    if (!clean) {
+      return { hasAnomaly: false, baseAnomaly: false, reasons, matchedCardRegexes };
+    }
+
     const pairs = ['think', 'thinking', 'content', 'details', 'UpdateVariable'];
     for (const tag of pairs) {
-      const opens = (t.match(new RegExp(`<${tag}\\b[^>]*>`, 'gi')) || []).length;
-      const closes = (t.match(new RegExp(`</${tag}>`, 'gi')) || []).length;
-      if (opens !== closes) return true;
+      const opens = (clean.match(new RegExp(`<${tag}\\b[^>]*>`, 'gi')) || []).length;
+      const closes = (clean.match(new RegExp(`</${tag}>`, 'gi')) || []).length;
+      if (opens !== closes) {
+        baseAnomaly = true;
+        reasons.push(`基础标签 <${tag}> 开闭数量不匹配（开 ${opens} / 闭 ${closes}）`);
+      }
     }
-    if (/<(?:div|table|style|script)\b[^>]*>/i.test(t) && !/<StatusPlaceHolderImpl\s*\/>/i.test(t)) return true;
-    return false;
+    if (/<(?:div|table|style|script)\b[^>]*>/i.test(clean) && !/<StatusPlaceHolderImpl\s*\/>/i.test(clean)) {
+      baseAnomaly = true;
+      reasons.push('正文出现疑似未渲染的原生 HTML 标签（div/table/style/script）');
+    }
+
+    const localDisplayRegexes = getCardLocalDisplayRegexes(cardInfo);
+    for (const rx of localDisplayRegexes) {
+      const hints = extractRegexProbeHints(rx);
+      if (hints.outerTags.length === 0 && hints.fieldAnchors.length < 2) continue;
+
+      const rxName = String(rx.scriptName || '未命名局部正则');
+      const compiled = compileStRegexSafe(rx.findRegex);
+      let matchCount = 0;
+      const matchedSpans = [];
+      if (compiled) {
+        compiled.lastIndex = 0;
+        let m;
+        let guard = 0;
+        while ((m = compiled.exec(clean)) !== null && guard < 40) {
+          guard += 1;
+          matchCount += 1;
+          matchedSpans.push([m.index, m.index + m[0].length]);
+          if (m[0].length === 0) compiled.lastIndex += 1;
+        }
+      }
+
+      let rxTriggered = false;
+      for (const tag of hints.outerTags) {
+        const esc = escapeRegExpForDiag(tag);
+        const opens = (clean.match(new RegExp(`<${esc}(?:\s[^>]*)?>`, 'gi')) || []).length;
+        const closes = (clean.match(new RegExp(`</${esc}>`, 'gi')) || []).length;
+        if (opens !== closes) {
+          rxTriggered = true;
+          reasons.push(`局部正则「${rxName}」的标签 <${tag}> 未闭合或数量不匹配（开 ${opens} / 闭 ${closes}）`);
+        } else if (opens > 0 && compiled && matchCount < opens) {
+          rxTriggered = true;
+          reasons.push(`局部正则「${rxName}」存在 ${opens} 处 <${tag}> 区块，但仅成功匹配 ${matchCount} 处（内部字段或格式疑似损坏）`);
+        }
+      }
+
+      if (!rxTriggered && hints.fieldAnchors.length >= 2) {
+        let unmatchedText = clean;
+        if (matchedSpans.length > 0) {
+          let cursor = 0;
+          let buf = '';
+          for (const [s, e] of matchedSpans) {
+            if (s > cursor) buf += clean.slice(cursor, s);
+            cursor = Math.max(cursor, e);
+          }
+          if (cursor < clean.length) buf += clean.slice(cursor);
+          unmatchedText = buf;
+        }
+        let anchorHits = 0;
+        for (const anc of hints.fieldAnchors) {
+          const escA = escapeRegExpForDiag(anc.label);
+          const hitRe = anc.kind === 'bracket'
+            ? new RegExp(`[\[【]\s*${escA}\s*[|｜]`)
+            : new RegExp(`(?:^|[\n>])\s*${escA}\s*[:：]`);
+          if (hitRe.test(unmatchedText)) anchorHits += 1;
+        }
+        if (anchorHits >= 2) {
+          rxTriggered = true;
+          reasons.push(`正文疑似裸露局部正则「${rxName}」的 ${anchorHits} 个结构字段但未命中正则（可能漏写外层标签或字段名错误）`);
+        }
+      }
+
+      if (rxTriggered) {
+        matchedCardRegexes.push(rx);
+      }
+    }
+
+    return {
+      hasAnomaly: baseAnomaly || matchedCardRegexes.length > 0,
+      baseAnomaly,
+      reasons,
+      matchedCardRegexes,
+    };
+  }
+
+  function hasPotentialTagAnomaly(mesText, cardInfo = null) {
+    return probeLocalCosmeticAnomalies(mesText, cardInfo).hasAnomaly;
   }
 
   async function collectDiagContext(floorIdx, userPrompt = '', skipKeys = [], isAuto = false) {
@@ -1666,8 +1941,9 @@ const MKW_AutoDiag = (function () {
       ? MKW_VariableBridge.detectCardVariableProfile()
       : { isVariableCard: false, kind: 'text_card' };
 
-    const runMsg = Boolean(settings.enableMsgFix);
-    const runVar = Boolean(settings.enableVarFix && profile.isVariableCard);
+    // v2.7.4 自动诊断严格遵守轨道开关；手动触发（诊本楼/输入框/重跑）无视开关全轨兜底（纯文字卡仍安全跳过变量轨）
+    const runMsg = isAuto ? Boolean(settings.enableMsgFix) : true;
+    const runVar = isAuto ? Boolean(settings.enableVarFix && profile.isVariableCard) : Boolean(profile.isVariableCard);
     const rawCtxVal = Number(settings.contextFloors);
     const ctxFloorCount = ({ 1: 2, 2: 2, 3: 4, 4: 4, 5: 6, 6: 6, 8: 8 })[rawCtxVal] || 4;
 
@@ -1686,6 +1962,7 @@ const MKW_AutoDiag = (function () {
       '【世界书为静态档案 · 实时演化优先】世界书与角色卡设定仅代表开局静态参考档案；角色当前的位置移动、关系演变、实力成长、物品归属与数值状态一律以当前存档基准态 stat_data 与最新正文演化为准，严禁拿世界书的初始静态值去错误回滚或否定已经发生的动态变化。',
       '【第2步·按规则逐项结算（核心）】',
       '  (1) 规则包中每一条规则都必须执行：规则明确要求的日期推进、每日新闻、周期计数、跨夜结算、数值/称号/阶段联动、物品获得/消耗/归属转移、数组上限裁剪、删除/覆盖/重置等，都以「剧情发生前的完整变量快照（基准态 stat_data）」为基准，结合本轮正文和必要前情逐项结算。规则本身就是依据：规则要求每天更新日期、超过 5 条删除最早、达到阈值改称号时，不需要正文逐字写出结果，必须自己计算。',
+      '  (1b) 【基础实况字段每楼必核（以状态栏/stat_data 已有字段为前提）】仅当 stat_data 或状态栏中实际存在对应字段时才核对与更新，没有的字段一律跳过、严禁凭空造新键名。凡 stat_data 中已有的以下 6 类基础实况，即使规则包未单独写明细则或仅写了“跨夜/每日结算”，只要本轮正文已明确落地变化就必须立即产出 variableOps 同步：① 时空坐标（当前时分/时段、日期、第几天、当前地点/场景/所处世界——日内时分与转场必须与“跨午夜每日结算”拆开判定，严禁因未跨午夜连带将时分与地点划为 not_triggered）；② 人物实时位置与在场/离队/留守状态；③ 明确发生的换装、装备穿戴/卸下、战损、切形态及显性生理/伤病状态；④ 正文明确已收下/花掉/消耗/送出/损坏/打造完成的物品、金钱与装备（仍在他人手里或仅提及未正式交付的不抢先入包）；⑤ 已明确达成的关系身份定性变化与当前任务/目标/关键情报进度；⑥ 带上下限数值的区间钳制及跨阈值后的配套文字档位同步。缺乏具体依据的复杂拆分数值（如新角色完整四维表）仍标 blocked，绝不瞎编。',
       '  (2) 允许规则驱动的概括/派生：每日新闻、阶段称号、周期汇总等允许根据本轮剧情提炼；只要规则要求且有正文/前情依据，就属于必做更新，不能以「需要推算」「低置信」放进待确认建议。',
       isAuto
         ? '  (3) 【自动诊断极速模式】只聚焦可直接执行的确定性规则结算与技术修复！只有规则要求但确实完全缺失依据的字段才在 ruleAudit 标为 blocked（一句话写清缺什么即可）；严禁分析、展开或输出任何「待确认建议」（variableSuggestions 与 messageSuggestions 必须严格输出空数组 []），最大限度减少废话、提高结算速度。'
@@ -1697,7 +1974,7 @@ const MKW_AutoDiag = (function () {
       '  - set：设置字段/叶值（对象或数组值按整体覆盖）；delta：数值增减；replace：整体覆盖已有对象/数组/标量，不深度合并；remove：删除字段（数组删除请优先给最终数组 replace）；reset：按初始变量重置整棵树或指定子树（整树 reset 可省略 path）。',
       '  - 严格沿用现有变量树的原键名、原层级与原数据类型；不擅自新增规则没允许的顶层字段；操作按数组顺序执行。',
       '  - 没有规则触发时 variableOps 可以为空，但仍必须输出 ruleAudit，并保证上方程序能唤起本轮状态栏。',
-      '【第4步·正文/美化审校红线】明确区分两类组件：(1) MVU 仪表盘/状态栏由 stat_data 变量驱动，归变量轨管，绝不在正文手写状态栏；(2) 主预设自带的正文美化块（如「场景概览」「抉择时刻」等剧情卡片）由正文模型生成——只要外层标签闭合、能被正则正常渲染，严禁改动其中的任何描写或选项文案！仅当开启正文轨且出现未闭合 <think>、爆思维链、美化标签残缺/未闭合导致裸露源码等纯技术异常时，才可只修补外层标签壳并原样保留内部文字；若无格式异常，messageFix.needed 必须为 false 且 patches 为 []。',
+      '【第4步·正文/美化审校红线与暗流零改动铁律】明确区分三类组件：(1) MVU 仪表盘/状态栏由 stat_data 变量驱动，归变量轨管，绝不在正文手写状态栏；(2) 角色卡或主预设自带的正文美化块（如战斗检定、敌人面板、「场景概览」「抉择时刻」等）由正文模型生成——只要能被正则正常渲染，严禁改动其中的任何描写或选项文案！仅当开启正文轨且出现未闭合 <think>、爆思维链、美化标签残缺/未闭合或字段名拼错导致裸露源码等纯技术异常时，才可只修补外层标签壳或损坏的字段标识并原样保留内部剧情文字；若无格式异常，messageFix.needed 必须为 false 且 patches 为 []；(3) 【暗流零改动铁律（自动与手动均生效）】本楼若含《幕后工坊·暗流》的 <undercurrent>...</undercurrent> 区块或 <!-- MKW_UC_DONE/DEFER/CLOSE/REVEAL: ... --> 注释，严禁在任何情况下修改、删除、改写、移动或将其任何片段写入 messageFix.patches 的 find/replace 中，也严禁将其判定为视角跳跃、OOC 或标签异常。',
       isAuto
         ? '【第5步·自动诊断直出 JSON 格式】为最大限度提速，请跳过前置中文长说明，直接输出一个严格 ```json 代码块（ruleAudit 必须逐条覆盖全部规则、variableOps 必须一条不漏、summary 用一句话交代结果）：'
         : '【第5步·双段输出格式】先输出自然清晰的中文结算说明（说明哪些规则已执行、哪些未触发、哪些阻塞；不要背诵内部规则词），然后在回复最末尾静默附带一个严格 ```json 代码块：',
@@ -1724,7 +2001,7 @@ const MKW_AutoDiag = (function () {
     ].join('\n');
 
     const parts = [
-      `本次诊断开启轨道：正文/美化诊断=${runMsg ? '开启' : '关闭'}；变量诊断=${runVar ? '开启' : '关闭'}。`
+      `本次诊断模式：${isAuto ? '自动诊断（严格按开关执行）' : '手动诊本楼（无视开关全轨兜底，暗流零改动）'}；开启轨道：正文/美化诊断=${runMsg ? '开启' : '关闭'}；变量诊断=${runVar ? '开启' : '关闭'}。`
     ];
     const tokenStats = { total: 0, floors: 0, card: 0, regex: 0, vars: 0, wb: 0, note: 0 };
     let ruleAuditTargets = [];
@@ -1758,86 +2035,99 @@ const MKW_AutoDiag = (function () {
       pushPart('card', `=== 角色卡基础设定参考 ===\n${String(cardInfo.fields.description)}`);
     }
 
-    const needCosmeticRegexRef = runMsg && (!isAuto || hasPotentialTagAnomaly(aiMsg?.mes || ''));
+    const localCosmeticProbe = runMsg
+      ? probeLocalCosmeticAnomalies(aiMsg?.mes || '', cardInfo)
+      : { hasAnomaly: false, baseAnomaly: false, reasons: [], matchedCardRegexes: [] };
+    const needCosmeticRegexRef = runMsg && (!isAuto || localCosmeticProbe.hasAnomaly);
     if (needCosmeticRegexRef) {
-      const isSelfAsset = (nm, id) => (typeof MKW_PresetTools !== 'undefined' && typeof MKW_PresetTools.isSelfWorkshopAsset === 'function')
-        ? MKW_PresetTools.isSelfWorkshopAsset(nm, id)
-        : /幕后工坊|魔卡工坊|万能助手|st-waneng-assistant|backstage-workshop/i.test(`${nm || ''} ${id || ''}`);
+      if (localCosmeticProbe.hasAnomaly && localCosmeticProbe.reasons.length > 0) {
+        pushPart('regex', `=== 本地美化探针告警（仅扫描角色卡局部显示正则，已自动排除暗流区块） ===\n${localCosmeticProbe.reasons.map((r) => `- ${r}`).join('\n')}`);
+      }
 
       if (cardInfo?.available) {
-        const rxList = (cardInfo.regexScripts || [])
-          .filter((r) => !r.disabled && !isSelfAsset(r.scriptName, r.id))
+        const localDisplayAll = getCardLocalDisplayRegexes(cardInfo);
+        const prioritized = isAuto && localCosmeticProbe.matchedCardRegexes.length > 0
+          ? [
+              ...localCosmeticProbe.matchedCardRegexes,
+              ...localDisplayAll.filter((r) => !localCosmeticProbe.matchedCardRegexes.includes(r)),
+            ]
+          : (isAuto
+              ? localDisplayAll
+              : (cardInfo.regexScripts || []).filter((r) => r && !r.disabled && !isSelfWorkshopAssetForDiag(r.scriptName, r.id) && !isUndercurrentRegexForDiag(r)));
+        const rxList = prioritized
           .slice(0, 16)
           .map((r) => `- [${r.scriptName || '未命名'}] find: ${r.findRegex} | replace骨架: ${String(r.replaceString || '').slice(0, 500)}`);
         if (rxList.length > 0) {
-          pushPart('regex', `=== 角色卡已启用局部正则格式参考（只读，请勿修改正则本身，仅修正文使其匹配） ===\n${rxList.join('\n')}`);
+          pushPart('regex', `=== 角色卡已启用局部${isAuto ? '显示' : ''}正则格式参考（只读，请勿修改正则本身，仅修正文使其匹配） ===\n${rxList.join('\n')}`);
         }
       }
 
-      // v1.6.2 补充只读收集已启用的全局正则与当前活跃预设绑定正则，避免全局/预设美化规则盲诊
-      const extraRxLines = [];
-      try {
-        const ctxNow = typeof getSTContext === 'function' ? getSTContext() : null;
-        const gRx = Array.isArray(ctxNow?.extensionSettings?.regex) ? ctxNow.extensionSettings.regex : [];
-        gRx.filter((r) => r && !r.disabled && !isSelfAsset(r.scriptName, r.id)).slice(0, 14).forEach((r) => {
-          extraRxLines.push(`- [全局·${r.scriptName || '未命名'}] find: ${r.findRegex || ''} | replace骨架: ${String(r.replaceString || '').slice(0, 380)}`);
-        });
-      } catch {}
-      try {
-        const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
-        const activePreset = topWin?.TavernHelper?.getPreset?.('in_use');
-        const pRx = [
-          ...(Array.isArray(activePreset?.extensions?.SPreset?.RegexBinding?.regexes) ? activePreset.extensions.SPreset.RegexBinding.regexes : []),
-          ...(Array.isArray(activePreset?.extensions?.regex_scripts) ? activePreset.extensions.regex_scripts : []),
-        ];
-        pRx.filter((r) => r && !r.disabled && !isSelfAsset(r.scriptName || r.name, r.id)).slice(0, 12).forEach((r) => {
-          extraRxLines.push(`- [预设·${r.scriptName || r.name || '未命名'}] find: ${r.findRegex || ''} | replace骨架: ${String(r.replaceString || '').slice(0, 380)}`);
-        });
-      } catch {}
-      if (extraRxLines.length > 0) {
-        pushPart('regex', `=== 全局及当前预设已启用正则格式参考（只读，请勿修改正则本身，仅修正文使其匹配） ===\n${extraRxLines.join('\n')}`);
-      }
-      // v1.8.16 按标签名精准摘录主预设中的美化格式定义（不塞整套主预设，仅用于美化外壳写坏时对照修壳）
-      try {
-        const topWinP = typeof getTopWin === 'function' ? getTopWin() : window;
-        const activePresetP = topWinP?.TavernHelper?.getPreset?.('in_use');
-        const allPrompts = Array.isArray(activePresetP?.prompts) ? activePresetP.prompts : [];
-        if (allPrompts.length > 0 && extraRxLines.length > 0) {
-          const tagTokens = new Set();
-          const rxJoined = extraRxLines.join('\n');
-          const xmlMatches = rxJoined.match(/<([a-zA-Z][\w-]{1,24})>/g) || [];
-          xmlMatches.forEach((m) => {
-            const name = m.slice(1, -1);
-            if (!/^(div|span|p|br|details|summary|table|tr|td|style|script|think|UpdateVariable)$/i.test(name)) {
-              tagTokens.add(name);
-            }
+      // v2.7.4 全局正则、预设正则与主预设美化片段仅在手动诊本楼兜底时注入，自动诊断不扫描不注入以控耗时
+      if (!isAuto) {
+        const extraRxLines = [];
+        try {
+          const ctxNow = typeof getSTContext === 'function' ? getSTContext() : null;
+          const gRx = Array.isArray(ctxNow?.extensionSettings?.regex) ? ctxNow.extensionSettings.regex : [];
+          gRx.filter((r) => r && !r.disabled && !isSelfWorkshopAssetForDiag(r.scriptName, r.id) && !isUndercurrentRegexForDiag(r)).slice(0, 14).forEach((r) => {
+            extraRxLines.push(`- [全局·${r.scriptName || '未命名'}] find: ${r.findRegex || ''} | replace骨架: ${String(r.replaceString || '').slice(0, 380)}`);
           });
-          const zhMatches = rxJoined.match(/场景概览|抉择时刻|剧情选项|行动选项|状态栏|思维链|摘要卡片/g) || [];
-          zhMatches.forEach((z) => tagTokens.add(z));
-          const tokenList = Array.from(tagTokens).slice(0, 12);
-          if (tokenList.length > 0) {
-            const specSnippets = [];
-            let totalChars = 0;
-            for (const pr of allPrompts) {
-              if (!pr || pr.marker || pr.enabled === false || typeof pr.content !== 'string') continue;
-              const c = pr.content.trim();
-              if (!c || c.length < 16) continue;
-              const hitTok = tokenList.find((t) => c.includes(t));
-              if (!hitTok) continue;
-              const idx = c.indexOf(hitTok);
-              const start = Math.max(0, idx - 80);
-              const snip = c.slice(start, start + 380).trim();
-              if (totalChars + snip.length > 1500) break;
-              specSnippets.push(`- [${pr.name || pr.identifier || hitTok}]\n${snip}`);
-              totalChars += snip.length;
-              if (specSnippets.length >= 4) break;
-            }
-            if (specSnippets.length > 0) {
-              pushPart('regex', `=== 当前主预设美化块格式参考（只读，仅在对应美化标签破损时照原格式修补外壳，正常时严禁改写内容） ===\n${specSnippets.join('\n\n')}`);
+        } catch {}
+        try {
+          const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+          const activePreset = topWin?.TavernHelper?.getPreset?.('in_use');
+          const pRx = [
+            ...(Array.isArray(activePreset?.extensions?.SPreset?.RegexBinding?.regexes) ? activePreset.extensions.SPreset.RegexBinding.regexes : []),
+            ...(Array.isArray(activePreset?.extensions?.regex_scripts) ? activePreset.extensions.regex_scripts : []),
+          ];
+          pRx.filter((r) => r && !r.disabled && !isSelfWorkshopAssetForDiag(r.scriptName || r.name, r.id) && !isUndercurrentRegexForDiag(r)).slice(0, 12).forEach((r) => {
+            extraRxLines.push(`- [预设·${r.scriptName || r.name || '未命名'}] find: ${r.findRegex || ''} | replace骨架: ${String(r.replaceString || '').slice(0, 380)}`);
+          });
+        } catch {}
+        if (extraRxLines.length > 0) {
+          pushPart('regex', `=== 全局及当前预设已启用正则格式参考（只读，请勿修改正则本身，仅修正文使其匹配） ===\n${extraRxLines.join('\n')}`);
+        }
+        // v1.8.16 按标签名精准摘录主预设中的美化格式定义（不塞整套主预设，仅用于美化外壳写坏时对照修壳）
+        try {
+          const topWinP = typeof getTopWin === 'function' ? getTopWin() : window;
+          const activePresetP = topWinP?.TavernHelper?.getPreset?.('in_use');
+          const allPrompts = Array.isArray(activePresetP?.prompts) ? activePresetP.prompts : [];
+          if (allPrompts.length > 0 && extraRxLines.length > 0) {
+            const tagTokens = new Set();
+            const rxJoined = extraRxLines.join('\n');
+            const xmlMatches = rxJoined.match(/<([a-zA-Z][\w-]{1,24})>/g) || [];
+            xmlMatches.forEach((m) => {
+              const name = m.slice(1, -1);
+              if (!/^(div|span|p|br|details|summary|table|tr|td|style|script|think|UpdateVariable|undercurrent)$/i.test(name)) {
+                tagTokens.add(name);
+              }
+            });
+            const zhMatches = rxJoined.match(/场景概览|抉择时刻|剧情选项|行动选项|状态栏|思维链|摘要卡片/g) || [];
+            zhMatches.forEach((z) => tagTokens.add(z));
+            const tokenList = Array.from(tagTokens).slice(0, 12);
+            if (tokenList.length > 0) {
+              const specSnippets = [];
+              let totalChars = 0;
+              for (const pr of allPrompts) {
+                if (!pr || pr.marker || pr.enabled === false || typeof pr.content !== 'string') continue;
+                const c = pr.content.trim();
+                if (!c || c.length < 16) continue;
+                const hitTok = tokenList.find((t) => c.includes(t));
+                if (!hitTok) continue;
+                const idx = c.indexOf(hitTok);
+                const start = Math.max(0, idx - 80);
+                const snip = c.slice(start, start + 380).trim();
+                if (totalChars + snip.length > 1500) break;
+                specSnippets.push(`- [${pr.name || pr.identifier || hitTok}]\n${snip}`);
+                totalChars += snip.length;
+                if (specSnippets.length >= 4) break;
+              }
+              if (specSnippets.length > 0) {
+                pushPart('regex', `=== 当前主预设美化块格式参考（只读，仅在对应美化标签破损时照原格式修补外壳，正常时严禁改写内容） ===\n${specSnippets.join('\n\n')}`);
+              }
             }
           }
-        }
-      } catch {}
+        } catch {}
+      }
     }
 
     if (runVar) {
@@ -1964,7 +2254,8 @@ const MKW_AutoDiag = (function () {
   async function estimateReadableContextTokens(targetFloor = -1) {
     try {
       const floor = findTargetAiFloor(targetFloor);
-      const res = await collectDiagContext(floor >= 0 ? floor : 0, '', [], false);
+      const previewIsAuto = Boolean(settings.masterEnabled && settings.autoTrigger);
+      const res = await collectDiagContext(floor >= 0 ? floor : 0, '', [], previewIsAuto);
       return res?.tokenStats || { total: 0, floors: 0, card: 0, regex: 0, vars: 0, wb: 0, note: 0 };
     } catch {
       return { total: 0, floors: 0, card: 0, regex: 0, vars: 0, wb: 0, note: 0 };
@@ -1986,7 +2277,7 @@ const MKW_AutoDiag = (function () {
     return str;
   }
 
-  function applyMessageFix(msgId, { protectUndercurrent = false } = {}) {
+  function applyMessageFix(msgId, { protectUndercurrent = true } = {}) {
     const item = history.find((m) => m.id === msgId);
     if (!item || !item.diagResult?.messageFix?.needed || item.msgApplied) return { ok: false, reason: '无需应用或已应用' };
     const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
@@ -1994,13 +2285,17 @@ const MKW_AutoDiag = (function () {
     if (floor < 0 || !ctx?.chat?.[floor]) return { ok: false, reason: '未找到目标楼层' };
 
     const origMes = String(ctx.chat[floor].mes || '');
+    const origUcFp = getUndercurrentFingerprint(origMes);
     let nextMes = origMes;
     let hitCount = 0;
+    let blockedUcCount = 0;
     const missedPatches = [];
     for (const p of (Array.isArray(item.diagResult.messageFix.patches) ? item.diagResult.messageFix.patches : [])) {
       if (p && typeof p.find === 'string' && p.find && nextMes.includes(p.find)) {
-        if (protectUndercurrent && /<undercurrent\b/i.test(p.find) && !/<undercurrent\b/i.test(String(p.replace || ''))) {
-          missedPatches.push({ find: String(p.find).slice(0, 120), replace: '[已拦截：自动诊断禁止删除暗流标签]' });
+        // v2.7.4 暗流零改动硬拦截（自动与手动均强制生效，禁止任何暗流标签/内部文本/回执注释改动）
+        if (isPatchTouchingUndercurrent(nextMes, p)) {
+          blockedUcCount += 1;
+          missedPatches.push({ find: String(p.find).slice(0, 120), replace: '[已拦截：质检严禁改动暗流区块或回执注释]' });
           continue;
         }
         nextMes = nextMes.replace(p.find, () => p.replace);
@@ -2011,7 +2306,16 @@ const MKW_AutoDiag = (function () {
     }
     if (hitCount === 0) {
       item.msgMissedPatches = missedPatches;
-      return { ok: false, reason: '原片段在楼层正文中未匹配，无法替换', missedPatches };
+      const failReason = blockedUcCount > 0
+        ? '已拦截：补丁试图改动暗流区块或回执注释，已拒绝写入'
+        : '原片段在楼层正文中未匹配，无法替换';
+      return { ok: false, reason: failReason, missedPatches, blockedUndercurrent: blockedUcCount > 0 };
+    }
+    // 防线 4：写回前暗流字节级完整性校验，若任何暗流区块/注释发生变化则强制中止写入
+    const nextUcFp = getUndercurrentFingerprint(nextMes);
+    if (!isUndercurrentFingerprintEqual(origUcFp, nextUcFp)) {
+      item.msgMissedPatches = missedPatches;
+      return { ok: false, reason: '已拦截：正文补丁会改动暗流区块，已强制中止写入', missedPatches, blockedUndercurrent: true };
     }
 
     selfFixKey = getFloorDedupeKey(typeof getSTContext === 'function' ? getSTContext() : null, floor);
@@ -2619,8 +2923,8 @@ const MKW_AutoDiag = (function () {
         ? MKW_VariableBridge.detectCardVariableProfile()
         : { isVariableCard: false, kind: 'text_card' };
 
-      const willRunMsg = Boolean(settings.enableMsgFix);
-      const willRunVar = Boolean(settings.enableVarFix && profile.isVariableCard);
+      const willRunMsg = isAuto ? Boolean(settings.enableMsgFix) : true;
+      const willRunVar = isAuto ? Boolean(settings.enableVarFix && profile.isVariableCard) : Boolean(profile.isVariableCard);
       if (isAuto) {
         if (!settings.masterEnabled || !settings.autoTrigger) return { ok: false, skipped: true, reason: '自动诊断未开启' };
         if (!profile.isVariableCard && settings.skipAutoOnTextCard) return { ok: false, skipped: true, reason: '纯文字卡已设为跳过自动诊断' };
@@ -2858,7 +3162,10 @@ const MKW_AutoDiag = (function () {
           }
         }
       } catch {}
-      const fullDiagSysPrompt = [systemPrompt, diagPersonaBlock, diagHandoffGuideBlock, diagShiftBlock, diagPersonaMemBlock, diagStudioBriefBlock, diagStudioLogBlock, diagCasualExtras, '【只输出最终答复】不要输出“按某某的口吻直接回答”“不用等下一轮”“下一轮再……”等内部指令、流程规划或提示词复述；不要把同一段答复重复写两遍。', diagCasualWorkNote ? `<上轮工作交接提醒>\n${diagCasualWorkNote}\n</上轮工作交接提醒>` : ''].filter(Boolean).join('\n\n');
+      const diagSelfCheckGuard = (!isAuto && !isCasualMode && diagRouteDec?.selfCheck && typeof buildWorkRouteSelfCheckGuard === 'function')
+        ? buildWorkRouteSelfCheckGuard({ dept: 'diag' })
+        : '';
+      const fullDiagSysPrompt = [diagSelfCheckGuard, systemPrompt, diagPersonaBlock, diagHandoffGuideBlock, diagShiftBlock, diagPersonaMemBlock, diagStudioBriefBlock, diagStudioLogBlock, diagCasualExtras, '【只输出最终答复】不要输出“按某某的口吻直接回答”“不用等下一轮”“下一轮再……”等内部指令、流程规划或提示词复述；不要把同一段答复重复写两遍。', diagCasualWorkNote ? `<上轮工作交接提醒>\n${diagCasualWorkNote}\n</上轮工作交接提醒>` : ''].filter(Boolean).join('\n\n');
       const promptTextWithHandoff = diagHandoffCommitBlock
         ? `${diagHandoffCommitBlock}\n\n${promptText}`
         : promptText;
@@ -2882,6 +3189,7 @@ const MKW_AutoDiag = (function () {
       let lastRaw = '';
       let lastErr = '';
       let usedDiagCasualRoute = false;
+      let selfCasualRoute = false;
 
       for (let attempt = 0; attempt < maxTries; attempt++) {
         if (abortCtrl?.signal?.aborted) break;
@@ -2921,6 +3229,25 @@ const MKW_AutoDiag = (function () {
           } else {
             lastRaw = typeof resp === 'string' ? resp : String(resp?.text || resp?.content || '');
           }
+          if (!isAuto && !isCasualMode && diagRouteDec?.selfCheck && !selfCasualRoute && typeof extractRouteCasualDirective === 'function') {
+            const routeScanText = typeof resp === 'string'
+              ? resp
+              : `${lastRaw}\n${String(resp?.content || resp?.text || '')}`;
+            const routeEx = extractRouteCasualDirective(routeScanText);
+            if (routeEx.casual) {
+              selfCasualRoute = true;
+              const cleanLast = extractRouteCasualDirective(lastRaw).cleanText;
+              const cleanResp = typeof resp === 'string' ? routeEx.cleanText : String(resp?.content || resp?.text || '').replace(/\[MKW_ROUTE_CASUAL\]\s*/gi, '').trim();
+              lastRaw = cleanLast || cleanResp || routeEx.cleanText;
+              parsed = {
+                summary: '',
+                _isPureChat: true,
+                messageFix: { needed: false, reason: '无异常', patches: [] },
+                variableFix: { needed: false, reason: '无异常', patch: {} },
+              };
+              break;
+            }
+          }
           if (isCasualMode) {
             parsed = {
               summary: '',
@@ -2959,7 +3286,7 @@ const MKW_AutoDiag = (function () {
         }
       }
 
-      if (parsed && expectedRuleAuditTargets.length > 0) {
+      if (parsed && !selfCasualRoute && expectedRuleAuditTargets.length > 0) {
         const cov = assessRuleAuditCoverage(parsed, expectedRuleAuditTargets);
         if (cov.missing.length > 0) {
           parsed.ruleCoverageMissing = cov.missing;
@@ -3010,15 +3337,23 @@ const MKW_AutoDiag = (function () {
         return { ok: false, reason: lastErr, rawReply: lastRaw };
       }
 
+      // v2.7.4 暗流防线 3：解析完成后立即清洗 messageFix.patches，自动与手动均严禁残留任何触碰暗流的补丁
+      try {
+        const floorMesForUc = String((typeof getSTContext === 'function' ? getSTContext() : null)?.chat?.[originFloor]?.mes || '');
+        if (parsed && parsed.messageFix) {
+          sanitizeMessageFixUndercurrent(parsed.messageFix, floorMesForUc);
+        }
+      } catch {}
+
       let narrative = extractNarrativeText(lastRaw);
       if (typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.stripInternalMetaInstructions === 'function') {
         narrative = MKW_Personas.stripInternalMetaInstructions(narrative);
       }
       const hasPendingSuggestionsNow = hasPendingDiagSuggestions(parsed);
-      if (parsed && !parsed.messageFix?.needed && !parsed.variableFix?.needed && !hasPendingSuggestionsNow && detectProseClaimsEdit(narrative)) {
+      if (!selfCasualRoute && parsed && !parsed.messageFix?.needed && !parsed.variableFix?.needed && !hasPendingSuggestionsNow && detectProseClaimsEdit(narrative)) {
         parsed._missingPatchWarn = true;
       } else if (
-        parsed && !isAuto && !parsed.messageFix?.needed && !parsed.variableFix?.needed && !hasPendingSuggestionsNow && !parsed._missingPatchWarn &&
+        !selfCasualRoute && parsed && !isAuto && !parsed.messageFix?.needed && !parsed.variableFix?.needed && !hasPendingSuggestionsNow && !parsed._missingPatchWarn &&
         userPrompt && !/诊|查|修|改|调|拉|加|减|删|同步|报错|异常|标签|状态栏|变量|楼|patch|json/i.test(userPrompt)
       ) {
         parsed._isPureChat = true;
@@ -3031,7 +3366,7 @@ const MKW_AutoDiag = (function () {
       if (hasOwnWorkDiag && !explicitCrossDiag && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.parseHandoffDirective === 'function') {
         narrative = MKW_Personas.parseHandoffDirective(narrative).cleanText;
       }
-      const localDiagHandoff = (!isAuto && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function')
+      const localDiagHandoff = (!selfCasualRoute && !isAuto && typeof MKW_Personas !== 'undefined' && typeof MKW_Personas.buildLocalHandoffFallback === 'function')
         ? String(MKW_Personas.buildLocalHandoffFallback('diag', userPrompt, `${narrative || ''}\n${lastRaw || ''}`, { hasOwnWork: hasOwnWorkDiag }) || '')
         : '';
       const diagReplyText = narrative || parsed.summary || '诊断完成';
@@ -3040,7 +3375,7 @@ const MKW_AutoDiag = (function () {
         role: 'assistant',
         timestamp: Date.now(),
         speaker: diagSpeakerMeta,
-        routeKind: usedDiagCasualRoute ? 'casual' : 'work',
+        routeKind: (usedDiagCasualRoute || selfCasualRoute) ? 'casual' : 'work',
         targetFloor: originFloor,
         userPrompt,
         content: diagReplyText + localDiagHandoff,
@@ -3051,7 +3386,7 @@ const MKW_AutoDiag = (function () {
         varApplied: false
       };
 
-      const isPureChatTurn = Boolean(parsed?._isPureChat || isCasualMode);
+      const isPureChatTurn = Boolean(parsed?._isPureChat || isCasualMode || selfCasualRoute);
       try {
         if (!isAuto && typeof MKW_Personas !== 'undefined' && MKW_Personas.isEnabled() && diagSpeakerMeta?.id && diagSpeakerMeta.id !== 'tool') {
           MKW_Personas.recordPersonaInteraction(diagSpeakerMeta.id, { isWork: !isPureChatTurn, userText: userPrompt });
@@ -3107,14 +3442,14 @@ const MKW_AutoDiag = (function () {
       } catch {}
 
       // v2.0.0 仅在非闲聊且诊断成功拿到有效结果后再标记该楼层已诊断，避免断网/闲聊误封该楼层自动质检
-      if (!isCasualMode && !usedDiagCasualRoute && diagFloorDedupeKey) {
+      if (!isCasualMode && !usedDiagCasualRoute && !selfCasualRoute && diagFloorDedupeKey) {
         markFloorDiagnosed(diagFloorDedupeKey);
       }
 
       // v1.9.25 切卡保护：若请求进行期间玩家已切换到其他卡，静默回写原卡会话，绝不污染当前新卡 history 或对新卡楼层自动应用修复
       if (switchedAway) {
         await appendMsgToOriginDiagSession(originDiagKey, aiMsgObj);
-        if (!isAuto && (isCasualMode || usedDiagCasualRoute) && diagSpeakerMeta?.id && diagSpeakerMeta.id !== 'tool' && typeof compressPersonaMemoryIfNeeded === 'function') {
+        if (!isAuto && (isCasualMode || usedDiagCasualRoute || selfCasualRoute) && diagSpeakerMeta?.id && diagSpeakerMeta.id !== 'tool' && typeof compressPersonaMemoryIfNeeded === 'function') {
           const spId = diagSpeakerMeta.id;
           const spName = diagSpeakerMeta.nickname || diagSpeakerMeta.name || spId;
           setTimeout(async () => {
@@ -3186,7 +3521,7 @@ const MKW_AutoDiag = (function () {
       await persistSession();
       didPersistResult = true;
       // 后台静默记忆压缩（仅按玩家配置决定：ai 静默总结+插小字 / local 0请求提取 / disabled 仅截断）
-      if (!isCasualMode && !usedDiagCasualRoute) {
+      if (!isCasualMode && !usedDiagCasualRoute && !selfCasualRoute) {
         setTimeout(() => { maybeCompressDiagMemory().catch(() => {}); }, 20);
       } else if (!isAuto && diagSpeakerMeta?.id && diagSpeakerMeta.id !== 'tool' && typeof compressPersonaMemoryIfNeeded === 'function') {
         const spId = diagSpeakerMeta.id;
@@ -3764,6 +4099,14 @@ const MKW_AutoDiag = (function () {
     restoreMvuButtons,
     applyMessageFix,
     rollbackMessageFix,
+    probeLocalCosmeticAnomalies,
+    hasPotentialTagAnomaly,
+    stripUndercurrentForProbe,
+    extractUndercurrentSpans,
+    getUndercurrentFingerprint,
+    isPatchTouchingUndercurrent,
+    sanitizeMessageFixUndercurrent,
+    collectDiagContext,
     applyVariableFix,
     rollbackVariableFix,
     parseDiagJson,

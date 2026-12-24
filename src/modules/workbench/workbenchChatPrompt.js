@@ -272,7 +272,7 @@ async function buildChatTurnSystemPrompt({ userText, std, fullCtx, curChatCardKe
         '【文件引用写入协议】当要把文件篮中世界书条目的大段正文写入当前世界书时，优先使用 sourceFromFile 引用，不要逐字抄写原文。格式：{ action:"create|update", book, comment, keys..., sourceFromFile:{ fileId, mode:"json_entry", entryId 或 entryName } }（世界书 JSON）；纯文本用 mode:"text"，可加 startLine/endLine（1-based 闭区间，省略则全文）。fileId 必须使用文件头给出的 fileId；json_entry 的 entryId/entryName 必须唯一，entryName 只做 comment 精确匹配，找不到或重名时改 id 或说明原因，禁止猜条目。只写需要调整的 patches 数组（严格 find/replace，可 replaceAll:true，未命中会拦截）。content 与 sourceFromFile 不能同时写；引用结果为空禁止写入。',
         (typeof MKW_StudioWorkspace !== 'undefined' && typeof MKW_StudioWorkspace.formatBriefsForPrompt === 'function' ? MKW_StudioWorkspace.formatBriefsForPrompt('chat') : ''),
         (typeof MKW_StudioWorkspace !== 'undefined' && typeof MKW_StudioWorkspace.formatLogsForPrompt === 'function' ? MKW_StudioWorkspace.formatLogsForPrompt('chat', 6) : ''),
-        (typeof MKW_Undercurrent !== 'undefined' && typeof MKW_Undercurrent.buildPlannerContextBlock === 'function' ? MKW_Undercurrent.buildPlannerContextBlock() : ''),
+        (typeof MKW_Undercurrent !== 'undefined' && typeof MKW_Undercurrent.buildPlannerContextBlock === 'function' ? MKW_Undercurrent.buildPlannerContextBlock(fullCtx?.text || '') : ''),
         cardToolGuideBlock,
         plannerFileBlock,
         presetEnvSummary,

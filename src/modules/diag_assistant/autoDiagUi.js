@@ -8,8 +8,8 @@ const MKW_AutoDiagUi = (function () {
 
   const HELP_TIPS = {
     masterEnabled: '总开关：开启后由本脚本接管后台自动诊断与变量更新。请记得关闭酒馆内置 MVU 变量处理及其他处理变量的脚本，以免重复运行；关闭此开关后仍可随时手动点「诊本楼」。',
-    enableMsgFix: '检查本楼 AI 回复是否有未闭合 <think>、爆思维链或损坏的状态栏/美化标签；无异常时绝不强行改写正常剧情。',
-    enableVarFix: '读取角色卡完整变量规则，逐项结算本轮剧情中的日期、数值、物品、好感、计数、跨期结算等；规则驱动的派生内容也会更新。纯文字卡自动跳过此轨。',
+    enableMsgFix: '仅对「自动诊断」生效：本地极速探针只扫当前角色卡局部显示正则，命中标签/美化损坏才自动附带局部正则修复（不碰暗流）；手动点「诊本楼」或输入框发消息会无视此开关执行全轨兜底（含全局/预设正则参考，同样严禁碰暗流）。',
+    enableVarFix: '仅对「自动诊断」生效：读取角色卡完整变量规则逐项结算，纯文字卡自动跳过；手动点「诊本楼」或输入框发消息会无视此开关对变量卡执行全轨兜底。',
     autoTrigger: '酒馆跑完正文 1 秒后弹出非阻塞灵动胶囊，再缓冲 2 秒（共 3 秒）才真正发请求；期间点 ✕ 可直接取消不发请求，长按文字可自由拖动并记住位置。',
     skipAutoOnTextCard: '默认开启（优先级高于正文诊断）：切到纯文字卡时后台静默跳过自动诊断、不弹胶囊不发请求；需要时仍可手动点「诊本楼」。',
     autoApply: '仅对「后台自动诊断」生效：规则驱动的变量更新验证通过后直接应用（可在下方卡片点撤回）；手动点「诊本楼」、输入框发消息或点「重跑」永远不会自动应用，需手动确认。',
@@ -727,8 +727,8 @@ const MKW_AutoDiagUi = (function () {
               </div>
               ${renderSwRow('autoTrigger', '每次回复后自动诊断', s.autoTrigger, !s.masterEnabled)}
               ${renderSwRow('skipAutoOnTextCard', '纯文字卡跳过自动诊断（仅手动）', s.skipAutoOnTextCard, !s.masterEnabled)}
-              ${renderSwRow('enableMsgFix', '正文/美化诊断（无异常不硬写）', s.enableMsgFix, false)}
-              ${renderSwRow('enableVarFix', '变量诊断（非变量卡自动跳过）', s.enableVarFix, false)}
+              ${renderSwRow('enableMsgFix', '自动正文/美化诊断（仅扫本卡局部正则）', s.enableMsgFix, !s.masterEnabled)}
+              ${renderSwRow('enableVarFix', '自动变量诊断（非变量卡自动跳过）', s.enableVarFix, !s.masterEnabled)}
               ${renderSwRow('autoApply', '诊断后自动应用（仅自动诊断生效）', s.autoApply, !s.masterEnabled)}
               ${renderSwRow('writeBackToMsg', '变量修正写回本楼正文', s.writeBackToMsg, false)}
               ${renderSwRow('retryOnFail', '失败后自动重跑 1 次（默认关闭）', s.retryOnFail, !s.masterEnabled)}
@@ -861,7 +861,7 @@ const MKW_AutoDiagUi = (function () {
               MKW_AutoDiag.updateSetting(k, next);
               btn.classList.toggle('is-on', next);
               btn.setAttribute('aria-checked', next ? 'true' : 'false');
-              if (k === 'enableMsgFix' || k === 'enableVarFix') refreshDiagCtxTokenBadge();
+              if (k === 'enableMsgFix' || k === 'enableVarFix' || k === 'autoTrigger' || k === 'masterEnabled') refreshDiagCtxTokenBadge();
               if (k === 'masterEnabled') {
                 if (next) notify('已启用接管：请记得关闭酒馆内置变量更新及其他处理变量的脚本');
                 renderCfgCard();

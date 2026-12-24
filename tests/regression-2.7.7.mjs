@@ -10,9 +10,9 @@ const llmSrc = fs.readFileSync(path.join(ROOT, 'src/llmClient.js'), 'utf8');
 
 // ---------- 静态检查 ----------
 const constantsSrc = fs.readFileSync(path.join(ROOT, 'src/constants.js'), 'utf8');
-assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.7\.3'/);
-const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.7.3.js'), 'utf8');
-assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.7.3'), '构建产物头部版本必须为 2.7.3');
+assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.7\.7'/);
+const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.7.7.js'), 'utf8');
+assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.7.7'), '构建产物头部版本必须为 2.7.7');
 assert.ok(!builtJs.includes('tr_act_diagnose'), '策划页隐藏诊断按钮应已移除');
 assert.ok(!builtJs.includes('syncWorkModeUi'), '隐藏诊断按钮的同步逻辑应已移除');
 assert.ok(!llmSrc.includes('tr_act_diagnose'));
@@ -184,7 +184,7 @@ const llmLines = llmSrc.split('\n');
 const routeStart = llmLines.findIndex((l) => l.includes('const MKW_ESCALATE_WORK_TOKEN'));
 const routeEnd = llmLines.findIndex((l) => l.includes('v1.8.6 全员个人长期记忆三层自动压缩引擎'));
 assert.ok(routeStart > 0 && routeEnd > routeStart, '分流引擎分段标记应存在');
-const routingSrc = llmLines.slice(routeStart, routeEnd).join('\n') + "\nglobalThis.__ROUTE__ = { decideCasualOrWorkRoute, buildCasualSystemPrompt, buildCasualGrayEscalationGuard, extractEscalateWorkDirective };";
+const routingSrc = llmLines.slice(routeStart, routeEnd).join('\n') + "\nglobalThis.__ROUTE__ = { decideCasualOrWorkRoute, buildCasualSystemPrompt, buildCasualGrayEscalationGuard, extractEscalateWorkDirective, extractRouteCasualDirective, buildWorkRouteSelfCheckGuard };";
 const routeSandbox = {
   console, Date, setTimeout, clearTimeout, structuredClone,
   getSTContext: () => ({ name2: '', characters: [] }),
@@ -853,7 +853,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const entrySrc = read('index.js');
-  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.7.3';"), '扩展入口必须带版本号防缓存参数');
+  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.7.7';"), '扩展入口必须带版本号防缓存参数');
   const buildSrc = read('scripts/build.mjs');
   assert.ok(buildSrc.includes('v=${VERSION}') && buildSrc.includes('index.js'), '构建脚本应自动重写入口版本参数');
   const idxTopDispose = builtJs.indexOf('topWin.__trtpWanengDispose');
@@ -992,7 +992,7 @@ assert.equal(ins.safeBottom, 48, 'safeBottom 仍应受 48 上限约束');
 // 构建产物确实包含修复标记
 assert.ok(builtJs.includes('backupEndpointUrlKey'), '构建产物应包含 P1 备份 URL 归一化修复');
 assert.ok(builtJs.includes('--tt-inset-top'), '构建产物应包含 P2 TT 安全区读取');
-assert.ok(builtJs.includes("EXT_VERSION = '2.7.3'"), '构建产物应为 2.7.3');
+assert.ok(builtJs.includes("EXT_VERSION = '2.7.7'"), '构建产物应为 2.7.7');
   console.log('PASS 2.7.1 fixes: P1 DESK-15b / P2 TT-03');
 }
 
@@ -1160,4 +1160,79 @@ assert.ok(builtJs.includes("EXT_VERSION = '2.7.3'"), '构建产物应为 2.7.3')
   assert.equal(listObj.files.length, 500, 'read_file_basket 目录 JSON 不应被切坏');
 }
 
-console.log('PASS 2.7.3 regression: runtime fixes + no-silent-truncation + workbench 1M toast');
+// 2.7.7：分流双向兜底 A+B（仅 hybrid 生效；工作模型自检标记，闲聊直接回复且标签跟随）
+{
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const hybridCfg = {
+    casualChatRouting: { enabled: true, api: 'ep:e1', supportsVision: true, routerMode: 'hybrid' },
+    endpoints: [{ id: 'e1', name: '闲聊端点', supportsVision: true }],
+  };
+  const localCfg = {
+    casualChatRouting: { enabled: true, api: 'ep:e1', supportsVision: true, routerMode: 'local' },
+    endpoints: [{ id: 'e1', name: '闲聊端点', supportsVision: true }],
+  };
+  // A：hybrid 下仅命中纯名词的弱工作降级灰区，先由闲聊模型单次判定回复
+  const weakHybrid = await route.decideCasualOrWorkRoute({ cfg: hybridCfg, moduleKey: 'preset', userText: '这个角色卡里的张三好可爱' });
+  assert.equal(weakHybrid.mode, 'casual', 'hybrid 弱工作命中应降级灰区闲聊判定');
+  assert.equal(weakHybrid.via, 'hybrid_work_gray');
+  assert.equal(weakHybrid.gray, true);
+  assert.equal(weakHybrid.workHint, true);
+  assert.equal(weakHybrid.selfCheck, false);
+  // 纯脚本模式绝不进入模型判定，仍按原工作路由
+  const weakLocal = await route.decideCasualOrWorkRoute({ cfg: localCfg, moduleKey: 'preset', userText: '这个角色卡里的张三好可爱' });
+  assert.equal(weakLocal.mode, 'work', '纯脚本模式弱工作命中仍走工作，不得触发模型判定');
+  assert.equal(weakLocal.selfCheck, false);
+  assert.ok(!weakLocal.gray);
+  // B：hybrid 强工作进入工作模型但带自检标记；纯脚本 / 带附件 / 交接单 / 自动诊断不自检
+  const strongHybrid = await route.decideCasualOrWorkRoute({ cfg: hybridCfg, moduleKey: 'preset', userText: '帮我把预设改一下' });
+  assert.equal(strongHybrid.mode, 'work');
+  assert.equal(strongHybrid.selfCheck, true, 'hybrid 强工作应携带工作模型自检标记');
+  assert.ok(!strongHybrid.gray);
+  const strongLocal = await route.decideCasualOrWorkRoute({ cfg: localCfg, moduleKey: 'preset', userText: '帮我把预设改一下' });
+  assert.equal(strongLocal.mode, 'work');
+  assert.equal(strongLocal.selfCheck, false, '纯脚本模式不得启用工作模型自检');
+  const attachedHybrid = await route.decideCasualOrWorkRoute({ cfg: hybridCfg, moduleKey: 'preset', userText: '帮我把预设改一下', hasAttachments: true });
+  assert.equal(attachedHybrid.mode, 'work');
+  assert.equal(attachedHybrid.selfCheck, false, '带附件强信号不应自检成闲聊');
+  const checkedHybrid = await route.decideCasualOrWorkRoute({ cfg: hybridCfg, moduleKey: 'preset', userText: '预设这个条目好可爱', hasCheckedItems: true });
+  assert.equal(checkedHybrid.mode, 'work');
+  assert.equal(checkedHybrid.selfCheck, false, '带勾选条目强信号不应自检成闲聊');
+  const autoHybrid = await route.decideCasualOrWorkRoute({ cfg: hybridCfg, moduleKey: 'diag', userText: '预设这个条目好可爱', isAuto: true });
+  assert.equal(autoHybrid.mode, 'work');
+  assert.equal(autoHybrid.selfCheck, false, '自动诊断不得自检成闲聊');
+  // 标记提取与自检提示词
+  const guardPrompt = route.buildWorkRouteSelfCheckGuard({ dept: 'preset' });
+  assert.ok(guardPrompt.includes('[MKW_ROUTE_CASUAL]'), '工作自检提示应包含隐藏闲聊标记');
+  assert.ok(guardPrompt.includes('禁止调用任何工具'), '工作自检提示必须禁止闲聊时调用工具');
+  assert.ok(guardPrompt.includes('最高优先级'), '工作自检提示应具备最高优先级');
+  const casualHit = route.extractRouteCasualDirective('[MKW_ROUTE_CASUAL]\n哈哈，确实可爱');
+  assert.equal(casualHit.casual, true, '应识别工作模型闲聊标记');
+  assert.equal(casualHit.cleanText, '哈哈，确实可爱');
+  const casualMiss = route.extractRouteCasualDirective('正常回复');
+  assert.equal(casualMiss.casual, false);
+  assert.equal(casualMiss.cleanText, '正常回复');
+
+  // 三部门接线检查：自检守卫、标记剥离、闲聊标签与消息副作用跳过
+  const presetSrc = read('src/modules/preset_studio/presetAi.js');
+  assert.ok(presetSrc.includes("buildWorkRouteSelfCheckGuard({ dept: 'preset' })"), '统筹应注入工作自检守卫');
+  assert.ok(presetSrc.includes('selfCasualRoute') && presetSrc.includes("routeKind: (usedCasualModel || selfCasualRoute) ? 'casual' : 'work'"), '统筹应支持自检闲聊标签');
+  assert.ok(presetSrc.indexOf("if (routeDec?.selfCheck && typeof extractRouteCasualDirective") > -1 && presetSrc.indexOf("if (routeDec?.selfCheck && typeof extractRouteCasualDirective") < presetSrc.indexOf('await MKW_PresetTools.executeTool'), '统筹必须在执行工具前检测闲聊标记并中止');
+
+  const wbHist = read('src/modules/workbench/workbenchChatHistory.js');
+  assert.ok(wbHist.includes("buildWorkRouteSelfCheckGuard({ dept: 'chat' })"), '策划应注入工作自检守卫');
+  const wbReq = read('src/modules/workbench/workbenchChatRequest.js');
+  assert.ok(wbReq.includes('selfCasualRoute') && wbReq.includes('stripRouteMarkerForStream'), '策划请求应处理自检标记并过滤流式标记');
+  assert.ok(wbReq.indexOf("if (wbRouteDec?.selfCheck && typeof extractRouteCasualDirective") > -1 && wbReq.indexOf("if (wbRouteDec?.selfCheck && typeof extractRouteCasualDirective") < wbReq.indexOf('await MKW_PresetTools.executeTool'), '策划必须在执行工具前检测闲聊标记并中止');
+  const wbFinalize = read('src/modules/workbench/workbenchChatFinalize.js');
+  assert.ok(wbFinalize.includes('selfCasualRoute') && wbFinalize.includes("routeKind = effectiveWbCasual ? 'casual' : 'work'"), '策划写入历史时应按自检结果更新气泡标签');
+  const uiSrc = read('src/ui.js');
+  assert.ok(uiSrc.includes('selfCasualRoute') && uiSrc.includes('escalatedToWork, selfCasualRoute'), '策划 UI 应把自检闲聊结果传入收尾');
+
+  const diagSrc = read('src/modules/diag_assistant/autoDiag.js');
+  assert.ok(diagSrc.includes("buildWorkRouteSelfCheckGuard({ dept: 'diag' })"), '质检应注入工作自检守卫');
+  assert.ok(diagSrc.includes('selfCasualRoute') && diagSrc.includes("routeKind: (usedDiagCasualRoute || selfCasualRoute) ? 'casual' : 'work'"), '质检应支持自检闲聊标签');
+  assert.ok(diagSrc.includes('!isCasualMode && !usedDiagCasualRoute && !selfCasualRoute && diagFloorDedupeKey'), '质检自检闲聊不得标记楼层已诊断');
+  assert.ok(diagSrc.includes('!isCasualMode && !usedDiagCasualRoute && !selfCasualRoute) {'), '质检自检闲聊不得触发工作记忆压缩');
+}
+
+console.log('PASS 2.7.7 regression: hybrid A+B route verification + work self-check no-tool guard + casual tag');

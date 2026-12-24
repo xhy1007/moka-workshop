@@ -55,13 +55,43 @@ const MKW_Undercurrent = (() => {
   let initialized = false;
   const UNIVERSAL_COT_SNIPPET = [
     '[幕后暗流思维链核检（通用 · 可缝合至任意主预设思考区）]',
-    '在规划本轮输出前，先扫描上下文是否存在「【暗流双视角导播】」：',
+    '规划本轮输出前，先扫描上下文是否存在「【暗流双视角导播」：',
     '1. 无导播单：标记 NONE，本轮严禁自行捏造或输出 <undercurrent> 标签。',
-    '2. 有普通幕导播单：按当楼剧情张力自主二选一——',
-    '   - 适合演出：在主线正文末尾（底部状态栏/总结/选项块之前）独立成段输出完整 <undercurrent title="4-8字小标题" time="剧情内时间" summary="一句话摘要">...</undercurrent>；',
-    '   - 不宜切镜或前提冲突：顺延不写标签，并在整条回复最末尾输出一行不可见注释 <!-- MKW_UC_DEFER: 20字内顺延理由 -->。',
-    '3. 有交汇幕导播单：按要求自然融入主线正文（不用 <undercurrent> 包裹），并在回复最末尾附带 <!-- MKW_UC_DONE: 完整实写摘要 --> 或顺延注释。',
+    '2. 有普通幕导播单：先做门控判定，再决定是否构思内容——',
+    '   - 若本楼正处亲密欢好/情绪高潮/高密度连贯对话，或玩家转向致前提失效：直接判 DEFER，不构思也不写 <undercurrent>，仅在整条回复最末尾输出 <!-- MKW_UC_DEFER: 20字内顺延理由 -->；',
+    '   - 确适合切镜：判 ACT，先写足主线正文（严禁在标签外写“与此同时/另一边”等切镜引子），再于主线正文末尾、底部状态栏/总结/选项块之前独立成段输出 <undercurrent title="4-8字小标题" time="剧情内时间" summary="按导播单字数要求写全人物/地点/行动/局势变化/道具伏笔的电报式硬事实摘要，勿重复时间或写氛围描写">...</undercurrent>。',
+    '3. 有交汇幕导播单：同样先判前提与节奏，适合则自然融入主线正文（不用 <undercurrent> 包裹）并在回复最末尾附带 <!-- MKW_UC_DONE: 电报式完整硬事实摘要 -->；不宜打断或前提失效则顺延并附带 <!-- MKW_UC_DEFER: 20字内顺延理由 -->。',
   ].join('\n');
+
+  function getCheckedLensDefs(c = getConfig()) {
+    const ids = Array.isArray(c?.lenses) ? c.lenses : [];
+    const matched = LENS_DEFS.filter((l) => ids.includes(l.id));
+    return matched.length > 0 ? matched : LENS_DEFS.slice();
+  }
+
+  function normalizeLensToCheckedPool(rawLens, c = getConfig()) {
+    const pool = getCheckedLensDefs(c);
+    const s = String(rawLens || '').trim();
+    if (!s) return pool[0].name;
+    const exact = pool.find((l) => l.name === s || l.short === s || l.id === s);
+    if (exact) return exact.name;
+    const partial = pool.find((l) => s.includes(l.short) || s.includes(l.name) || l.name.includes(s));
+    if (partial) return partial.name;
+    return pool[0].name;
+  }
+
+  function getActiveExtWorldbookState(c = getConfig()) {
+    const curBook = getExternalWorldbookName();
+    const active = Boolean(curBook && isExtWbEnabledForBook(curBook, c) && extWbSyncHealthy && extWbActiveBookName === curBook);
+    return { active, bookName: active ? curBook : '' };
+  }
+
+  function isExtWorldbookPresentInContext(fullText, bookName) {
+    const txt = String(fullText || '');
+    const bn = String(bookName || '').trim();
+    if (!txt || !bn) return false;
+    return txt.indexOf(bn) >= 0 || txt.indexOf('[幕后暗流') >= 0;
+  }
 
   let isGeneratingDirector = false;
   let directorAbortCtrl = null;
@@ -1539,6 +1569,14 @@ const MKW_Undercurrent = (() => {
     const parts = [];
     parts.push('【暗流双视角导播 · 仅本轮生效 · 阅后即焚】');
 
+    // 幕间留白软降压：仅当紧邻上一 AI 楼层刚消费过暗流且非同楼重摇时追加 1 行软提示（不阻塞队列武装）
+    try {
+      const latestAiForSoft = getLatestAiFloorInfo();
+      if (!pd.isSwipeRetry && st.lastConsumed && latestAiForSoft.floorIndex >= 0 && st.lastConsumed.floorIndex === latestAiForSoft.floorIndex) {
+        parts.push('（节奏提示：上一楼刚演出过暗流；若本楼剧情紧扣且连切效果极佳可照常演出，否则可放心顺延留白一轮以保持阅读呼吸感。）');
+      }
+    } catch {}
+
     // 本地 0-Token 拼接本卷已演前情（解决未到巡检楼层怎么衔接上一幕）
     const arcHist = Array.isArray(st.arcHistory)
       ? st.arcHistory.filter((h) => !pd.arcId || !h.arcId || h.arcId === pd.arcId)
@@ -1566,13 +1604,13 @@ const MKW_Undercurrent = (() => {
     };
     const wcRule = wcMap[c.wordCountRange] || wcMap['500-800'];
     const summaryRangeMap = {
-      '300-500': '150-250字完整实写摘要',
-      '500-800': '200-350字完整实写摘要',
-      '800-1200': '300-500字完整实写摘要',
-      'unlimited': '350-600字完整实写摘要（重要细节写全为止，不设硬上限）',
+      '300-500': '60-140字电报式硬事实摘要',
+      '500-800': '80-170字电报式硬事实摘要',
+      '800-1200': '100-200字电报式硬事实摘要',
+      'unlimited': '120-230字电报式硬事实摘要',
     };
     const summaryLenRule = summaryRangeMap[c.wordCountRange] || summaryRangeMap['500-800'];
-    const summarySpec = `${summaryLenRule}（须完整保留：出场人物/关键外貌与道具特征/圈层、具体地点与时间、关键行动与核心对话要点、信息或局势变化、实体道具与伏笔锚点，绝不省略关键细节）`;
+    const summarySpec = `${summaryLenRule}（电报式情报档案体，只记硬事实：人物与地点、关键行动与核心对话结论、信息/立场/局势变化、具体实体道具与未解伏笔锚点；严禁重复 time 属性里已写的时间，严禁写服饰质感、环境光影、心理抒情与收尾氛围句）`;
 
     if (pd.isConvergence) {
       parts.push([
@@ -1599,7 +1637,7 @@ const MKW_Undercurrent = (() => {
       parts.push([
         '【插入位置、兼容与隔离红线】',
         c.smartDefer
-          ? `- 【玩家输入绝对优先与精细切镜准则（Soft Defer）】暗流永远为玩家的自由输入让路：① 若玩家本轮新输入已使本幕的前提/因果失效或产生矛盾，或强行切镜会破坏玩家当楼兴致，严禁硬演——直接输出 <!-- MKW_UC_DEFER: 20字内简短顺延理由 --> 顺延（不输出 <undercurrent> 或 <!-- MKW_UC_DONE -->）；② 主角亲密/欢好戏份：严禁在主线正文中间打断，若本幕属于不冲突的独立异处暗流，可先完整写完本楼亲密主线，再静默收纳于文末 <undercurrent> 折叠标签内（或直接顺延）；③ 战斗戏份：若本幕能拉满同步压迫感可干脆短切，否则直接顺延。${(Number(pd.deferCount) || 0) >= 3 && pd.lastDeferKind === 'explicit' ? `（注：本幕已连续主动顺延 ${pd.deferCount} 楼；若仍不契合玩家当前剧情，请继续安心顺延，严禁硬插。）` : ''}`
+          ? `- 【玩家输入绝对优先与精细切镜准则（Soft Defer）】暗流永远为玩家的自由输入让路：① 若玩家本轮新输入已使本幕的前提/因果失效或产生矛盾，或强行切镜会破坏玩家当楼兴致，严禁硬演——直接输出 <!-- MKW_UC_DEFER: 20字内简短顺延理由 --> 顺延（不输出 <undercurrent> 或 <!-- MKW_UC_DONE -->）；② 主角亲密/欢好与情绪高潮戏份：默认直接顺延（输出 <!-- MKW_UC_DEFER: 20字内简短顺延理由 -->），把整楼氛围完整留给主线，严禁在亲密戏尾巴硬贴冷冰冰的异处切镜；③ 战斗戏份：若本幕能拉满同步压迫感可干脆短切，否则直接顺延。${(Number(pd.deferCount) || 0) >= 3 && pd.lastDeferKind === 'explicit' ? `（注：本幕已连续主动顺延 ${pd.deferCount} 楼；若仍不契合玩家当前剧情，请继续安心顺延，严禁硬插。）` : ''}`
           : '',
         '- 【单轮局部豁免与防重接管】正文主线严格遵循当前楼层的语言、人称与文风基调，严禁破坏主预设原有的状态栏、思维链（<thinking> 等）或格式标签；仅在 <undercurrent> 标签内部临时豁免“锁定主角视角”限制，写完即刻回归主角视角。若主预设自带“平行世界 / 群像指导 / 世界动态 / 每楼小剧场”等同类板块，本轮请由 <undercurrent> 统一承接异处群像描写，暂不额外另开同类板块，避免重复。',
         singleDualHint,
@@ -1617,19 +1655,19 @@ const MKW_Undercurrent = (() => {
 
     if (pd.isConvergence) {
       parts.push([
-        '【本轮强制二选一闭环（严禁静默遗漏）】',
-        '本轮暗流交汇幕已激活。你在结束整条回复前，必须且只能二选一执行以下闭环动作，严禁既不落盘也不写顺延理由就静默结束：',
-        `1. 交汇落盘（优先）：将本幕内容自然融入正常主线正文（不用 <undercurrent> 包裹），并在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）附带一行不可见 HTML 注释回执：<!-- MKW_UC_DONE: ${summaryLenRule}（保留人物/地点/行动/道具/伏笔） -->。`,
-        '2. 顺延本幕（仅当本轮玩家转向导致交汇前提失效或不宜打断时）：不写交汇戏，但必须在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）输出一行不可见 HTML 注释回执：<!-- MKW_UC_DEFER: 20字内具体顺延理由 -->。',
-        '⚠️ 结束输出前请自检一次：切勿在写完底部状态栏/仪表盘/选项块后遗漏回执注释——未见到 <!-- MKW_UC_DONE --> 或 <!-- MKW_UC_DEFER --> 均视为漏标故障。',
+        '【本轮二选一门控闭环（交汇或顺延完全对等，严禁静默遗漏）】',
+        '下笔前请先独立过三项交汇门槛：① 玩家本轮输入未导致交汇前提失效或偏离；② 本楼主线并非亲密欢好、情感高潮或不宜打断的连贯戏；③ 融入交汇内容不会破坏当楼阅读体验。',
+        `- 三项全过 → 交汇落盘：将本幕内容自然融入正常主线正文（不用 <undercurrent> 包裹），并在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）附带一行不可见 HTML 注释回执：<!-- MKW_UC_DONE: ${summaryLenRule}（电报式硬事实，保留人物/地点/行动/局势变化/道具伏笔） -->。`,
+        '- 任一项勉强或不符 → 顺延本幕：不写交汇戏，仅在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）输出一行不可见 HTML 注释回执：<!-- MKW_UC_DEFER: 20字内具体顺延理由 -->。',
+        '⚠️ 顺延与交汇完全等价，绝不扣分；仅禁止既不落盘也不附顺延注释的静默遗漏。',
       ].join('\n'));
     } else {
       parts.push([
-        '【本轮强制二选一闭环（严禁静默遗漏）】',
-        '本轮暗流导播已激活。你在结束整条回复前，必须且只能二选一执行以下闭环动作，严禁在思维链里规划了暗流却在最终正文中既不写标签也不写顺延理由就静默结束：',
-        `1. 演出本幕（优先）：写完主线正文后，立刻紧接在【主线正文末尾、底部状态栏/仪表盘/选项块之前】独立成段输出完整的 <undercurrent title="4-8字意象小标题" time="剧情内时间坐标" summary="${summaryLenRule}（保留人物/地点/行动/道具/伏笔）">...</undercurrent>（字数参考：${wcRule}）。`,
-        '2. 顺延本幕（仅当本轮剧情确实不适合切镜或前提冲突时）：不输出 <undercurrent>，但必须在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）输出一行不可见 HTML 注释回执：<!-- MKW_UC_DEFER: 20字内具体顺延理由 -->。',
-        '⚠️ 结束输出前请自检一次：若你在 <thinking> 中已规划本幕暗流，写完主线正文末尾时务必先落笔 <undercurrent> 再继续写底部状态栏/仪表盘/选项块，或明确在回复最末尾给出 <!-- MKW_UC_DEFER --> 理由——两者皆无视为漏标故障。',
+        '【本轮二选一门控闭环（演或顺延完全对等，严禁静默遗漏）】',
+        '下笔前请先独立过三项切镜门槛：① 玩家本轮输入未导致本幕前提失效或冲突；② 本楼主线并非亲密欢好、情感高潮或高密度连续对话；③ 切出异处镜头不会破坏当楼阅读余韵。',
+        `- 三项全过 → 演出本幕：写完完整主线正文后，在【主线正文末尾、底部状态栏/仪表盘/选项块之前】独立成段输出 <undercurrent title="4-8字意象小标题" time="剧情内时间坐标" summary="${summaryLenRule}（电报式硬事实，保留人物/地点/行动/局势变化/道具伏笔）">...</undercurrent>（字数参考：${wcRule}）。`,
+        '- 任一项勉强或不符 → 顺延本幕：不输出 <undercurrent>，仅在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）输出一行不可见 HTML 注释回执：<!-- MKW_UC_DEFER: 20字内具体顺延理由 -->。',
+        '⚠️ 顺延与演出完全等价，绝不扣分；仅禁止既不写标签也不附顺延注释的静默遗漏。',
       ].join('\n'));
     }
 
@@ -1882,32 +1920,59 @@ const MKW_Undercurrent = (() => {
 
   // ==================== 静默 LLM 导播生成（沿用策划页完整世界书与附带楼层，严禁写入 chatHistory，绝不自动重试） ====================
   async function collectWorldAndChatContextForDirector(st) {
-    // 长期账本与内置世界书摘要（v2.5.41：按单幕三态拆清「未揭晓暗流」与「已定型世界履历」+ 自动统计近期高频人物）
+    const c = getConfig();
+    // 优先沿用策划页完整上下文（世界书勾选书目/条目 + 角色卡 + 附带楼层与清洗配置，绝不做粗暴截断）
+    let plannerFullText = '';
+    let plannerCharName = '';
+    try {
+      if (typeof collectFullContext === 'function' && typeof cfg !== 'undefined' && cfg && typeof cfg === 'object') {
+        const baseCtx = cfg.context && typeof cfg.context === 'object' ? { ...cfg.context } : {};
+        // 若策划页设为“不附带楼层”，暗流自动兜底补带最近 6 楼正文，不篡改玩家策划页设置
+        if (!baseCtx.floorMode || baseCtx.floorMode === 'none') {
+          baseCtx.floorMode = 'recent';
+          baseCtx.recentFloors = Math.max(6, Number(baseCtx.recentFloors) || 6);
+        }
+        const effCfg = { ...cfg, context: baseCtx };
+        const fullCtx = await collectFullContext(effCfg);
+        plannerFullText = stripClosedUndercurrentTags(String(fullCtx?.text || '').trim());
+        plannerCharName = String(fullCtx?.charName || '未命名角色卡');
+      }
+    } catch (err) {
+      console.warn('[幕后工坊·暗流] 沿用策划完整上下文失败，回退基础采集:', err);
+    }
+
+    // 长期账本与内置世界书摘要（v2.7.5：与外部镜像世界书严格互斥——开了镜像世界书且已在上下文中带入时，不重复罗列内置底表，仅留调度元数据）
+    const extWb = getActiveExtWorldbookState(c);
+    const skipLedgerByExtWb = Boolean(extWb.active && plannerFullText && isExtWorldbookPresentInContext(plannerFullText, extWb.bookName));
     const ledgerLines = [];
     const curAiFloorsForCtx = countAiFloors();
     const pendingMilestones = (st.ledger.milestones || []).filter((m) => m && getThreadBeatStats(m).pending > 0);
     const settledMilestones = (st.ledger.milestones || []).filter((m) => m && getThreadBeatStats(m).pending === 0);
     const unresolvedList = [...(st.ledger.activeThreads || []), ...pendingMilestones].slice(0, MAX_ACTIVE_THREADS);
-    if (unresolvedList.length > 0) {
-      ledgerLines.push('【未揭晓暗流档案（含进行中与已收官待揭晓 · 可供留白/回响/翻牌）】');
-      unresolvedList.forEach((t, idx) => {
-        const tagLbl = formatThreadStatusTag(t, curAiFloorsForCtx);
-        const bLogs = Array.isArray(t.beatsLog) ? t.beatsLog : [];
-        const beatBrief = bLogs.length > 0
-          ? ' | ' + bLogs.map((b) => {
-            const bm = getBeatStateMeta(normalizeBeatState(b.beatState, b));
-            const bTimeTag = [Number(b.floorIndex) > 0 ? `第${b.floorIndex}楼` : '', b.storyTime ? String(b.storyTime).trim() : ''].filter(Boolean).join('·');
-            return `第${b.beatIndex}幕[${bm.label}${bTimeTag ? `@${bTimeTag}` : ''}]《${b.title || ''}》`;
-          }).join('；')
-          : '';
-        ledgerLines.push(`${idx + 1}. [${tagLbl}] ${t.title}：${t.summary}${t.anchor ? `（锚点：${t.anchor}）` : ''}${beatBrief}`);
-      });
-    }
-    if (settledMilestones.length > 0) {
-      ledgerLines.push('【🌍 内置世界书 · 已定型履历（最近 6 条 · 仅作既定世界背景）】');
-      settledMilestones.slice(-6).forEach((m) => {
-        ledgerLines.push(`- ${m.title}：${m.summary}`);
-      });
+    if (skipLedgerByExtWb) {
+      ledgerLines.push(`【历史暗流档案来源说明】本卡已开启外部镜像世界书「${extWb.bookName}」且已随上文世界书一并传入，请直接参阅上文镜像世界书中的暗流条目，此处不再重复罗列内置底表。`);
+    } else {
+      if (unresolvedList.length > 0) {
+        ledgerLines.push('【未揭晓暗流档案（含进行中与已收官待揭晓 · 可供留白/回响/翻牌）】');
+        unresolvedList.forEach((t, idx) => {
+          const tagLbl = formatThreadStatusTag(t, curAiFloorsForCtx);
+          const bLogs = Array.isArray(t.beatsLog) ? t.beatsLog : [];
+          const beatBrief = bLogs.length > 0
+            ? ' | ' + bLogs.map((b) => {
+              const bm = getBeatStateMeta(normalizeBeatState(b.beatState, b));
+              const bTimeTag = [Number(b.floorIndex) > 0 ? `第${b.floorIndex}楼` : '', b.storyTime ? String(b.storyTime).trim() : ''].filter(Boolean).join('·');
+              return `第${b.beatIndex}幕[${bm.label}${bTimeTag ? `@${bTimeTag}` : ''}]《${b.title || ''}》`;
+            }).join('；')
+            : '';
+          ledgerLines.push(`${idx + 1}. [${tagLbl}] ${t.title}：${t.summary}${t.anchor ? `（锚点：${t.anchor}）` : ''}${beatBrief}`);
+        });
+      }
+      if (settledMilestones.length > 0) {
+        ledgerLines.push('【🌍 内置世界书 · 已定型履历（最近 6 条 · 仅作既定世界背景）】');
+        settledMilestones.slice(-6).forEach((m) => {
+          ledgerLines.push(`- ${m.title}：${m.summary}`);
+        });
+      }
     }
     const recentVolumesForHot = [...(st.ledger.activeThreads || []), ...(st.ledger.milestones || [])]
       .sort((a, b) => (Number(b?.updatedAt || b?.resolvedAt) || 0) - (Number(a?.updatedAt || a?.resolvedAt) || 0))
@@ -1950,29 +2015,13 @@ const MKW_Undercurrent = (() => {
     }
     const ledgerText = ledgerLines.join('\n') || '（暂无历史暗流账本，本轮为首次开线）';
 
-    // 优先沿用策划页完整上下文（世界书勾选书目/条目 + 角色卡 + 附带楼层与清洗配置，绝不做粗暴截断）
-    try {
-      if (typeof collectFullContext === 'function' && typeof cfg !== 'undefined' && cfg && typeof cfg === 'object') {
-        const baseCtx = cfg.context && typeof cfg.context === 'object' ? { ...cfg.context } : {};
-        // 若策划页设为“不附带楼层”，暗流自动兜底补带最近 6 楼正文，不篡改玩家策划页设置
-        if (!baseCtx.floorMode || baseCtx.floorMode === 'none') {
-          baseCtx.floorMode = 'recent';
-          baseCtx.recentFloors = Math.max(6, Number(baseCtx.recentFloors) || 6);
-        }
-        const effCfg = { ...cfg, context: baseCtx };
-        const fullCtx = await collectFullContext(effCfg);
-        const fullText = stripClosedUndercurrentTags(String(fullCtx?.text || '').trim());
-        if (fullText) {
-          return {
-            usedPlannerFullContext: true,
-            charName: String(fullCtx?.charName || '未命名角色卡'),
-            fullContextText: fullText,
-            ledgerText,
-          };
-        }
-      }
-    } catch (err) {
-      console.warn('[幕后工坊·暗流] 沿用策划完整上下文失败，回退基础采集:', err);
+    if (plannerFullText) {
+      return {
+        usedPlannerFullContext: true,
+        charName: plannerCharName,
+        fullContextText: plannerFullText,
+        ledgerText,
+      };
     }
 
     // 兜底采集（仅在 collectFullContext 不可用时启用）
@@ -2095,11 +2144,12 @@ const MKW_Undercurrent = (() => {
 
     try {
       const ctxData = await collectWorldAndChatContextForDirector(st);
-      const activeLensNames = LENS_DEFS.filter((l) => c.lenses.includes(l.id)).map((l) => `${l.name}（${l.desc}）`).join('；');
+      const checkedLensDefs = getCheckedLensDefs(c);
+      const activeLensNames = checkedLensDefs.map((l) => `${l.name}（${l.desc}）`).join('；');
       const ratioMap = {
-        protag: '偏主角联动（提高事件余波、拼图变数、错位反差权重）',
-        balanced: '均衡（独立世界群像与主角关联约各占 50%）',
-        world: '纯世界群像（他者独立纪传/局势博弈/众生旁观占比 ≥75%，去主角中心化）',
+        protag: '偏主角联动（提高与主角过往言行、人际关系或当前事件直接因果联动的幕次占比，但仍须严格在已勾选镜头池内选题）',
+        balanced: '均衡（独立世界群像与主角关联约各占 50%，全部严格在已勾选镜头池内选题）',
+        world: '纯世界群像（≥75% 幕次去主角中心化，聚焦外部人物与世界独立运转，但仍须严格在已勾选镜头池内选题）',
       };
       const remainingBeats = st.queue && Array.isArray(st.queue.beats)
         ? st.queue.beats.filter((b) => b.status !== 'consumed')
@@ -2131,7 +2181,7 @@ const MKW_Undercurrent = (() => {
 
       const sysPrompt = [
         '你是《幕后工坊》的「暗流·总编剧（Showrunner）」大纲策划引擎。你精通美剧、电影与长篇群像小说的叙事技法，擅长写出让正文模型“拿来就能演爆”的分镜级可演大纲。',
-        `允许使用的镜头池：${activeLensNames}`,
+        `【镜头池硬红线】本卷所有幕次的 lens 字段与构思方向必须且只能严格限定在以下玩家已勾选镜头中选择，严禁选用或自造未勾选的镜头类型：${activeLensNames}`,
         `主角联动比例：${ratioMap[c.protagRatio] || ratioMap.balanced}`,
         `正文模型单幕扩写目标与场面规模：${wcBudgetDesc}（注意：此字数是给正文模型扩写用的，你输出的每幕 directorText 仅须 180–250 字高密度五要素可演骨架，严禁写成成品散文！）`,
         c.montageOnTimeSkip ? '大跳时规则：若最近正文发生数月/数年/长期休整/换地图等大跨度跳时，优先采用多线时代蒙太奇（一次快切 2-3 个阶层或暗线的变迁）。' : '',
@@ -2238,7 +2288,7 @@ const MKW_Undercurrent = (() => {
           id: uid('beat'),
           beatIndex: consumedPrefix.length + idx + 1,
           stageLabel: '',
-          lens: String(b.lens || '群像暗流'),
+          lens: normalizeLensToCheckedPool(b.lens, c),
           technique: String(b.technique || '').slice(0, 24),
           timeTag: String(b.timeTag || '').slice(0, 32),
           title: String(b.title || `暗流第${idx + 1}幕`).slice(0, 32),
@@ -2315,7 +2365,7 @@ const MKW_Undercurrent = (() => {
           : (parsed.directorText
             ? {
               title: String(parsed.title || '暗流切镜').slice(0, 32),
-              lens: String(parsed.lens || '群像暗流'),
+              lens: normalizeLensToCheckedPool(parsed.lens, c),
               anchor: String(parsed.anchor || ''),
               directorText: String(parsed.directorText || '').trim(),
               isConvergence: Boolean(parsed.isConvergence),
@@ -2333,7 +2383,7 @@ const MKW_Undercurrent = (() => {
           source: triggerSource,
           title: singleBeat.title || '暗流切镜',
           ledgerTitle: singleLedgerTitle || singleBeat.title || '暗流切镜',
-          lens: singleBeat.lens || '群像暗流',
+          lens: normalizeLensToCheckedPool(singleBeat.lens, c),
           directorText: singleBeat.directorText,
           beatIndex: 1,
           arcId: singleArcId,
@@ -2688,7 +2738,7 @@ const MKW_Undercurrent = (() => {
       const hasDefer = msg.indexOf('MKW_UC_DEFER') >= 0;
       const hasClose = msg.indexOf('MKW_UC_CLOSE') >= 0;
       const hasReveal = msg.indexOf('MKW_UC_REVEAL') >= 0;
-      if (!c.enabled && !hasUcTag && !hasDone) return '';
+      if (!c.enabled && !hasUcTag && !hasDone && !hasDefer && !hasClose && !hasReveal) return '';
       const lines = [];
       if (hasUcTag) {
         lines.push('- 本楼包含《幕后工坊·暗流》生成的 <undercurrent> 双视角群像区块，这是正常的合法切镜标签，严禁将其误报为“视角跳跃/OOC/标签故障”或写入 messageFix 删改。');
@@ -2752,7 +2802,7 @@ const MKW_Undercurrent = (() => {
   }
 
   // ==================== 策划上下文注入（策划 AI 完整感知独立暗流工作记录 + 长期账本） ====================
-  function buildPlannerContextBlock() {
+  function buildPlannerContextBlock(fullContextText = '') {
     try {
       const c = getConfig();
       const st = getScopeState();
@@ -2762,7 +2812,14 @@ const MKW_Undercurrent = (() => {
         || st.ledger.activeThreads.length > 0
         || st.ledger.milestones.length > 0
         || st.workLogs.length > 0;
-      const checkedLensesText = LENS_DEFS.filter((l) => Array.isArray(c.lenses) && c.lenses.includes(l.id)).map((l) => `${l.name}（${l.desc}）`).join('；') || '（未勾选，默认均衡）';
+      if (!hasAnyData) {
+        return [
+          '【暗流·双视角群像导播（当前未开启）】',
+          '本角色卡尚未开启暗流功能。日常讨论设定、改世界书或修卡时请勿主动提及或输出 undercurrentOperations；仅当玩家主动询问暗流或要求编排双视角幕后剧情时，再结合当前剧情讨论并提示其开启「暗流」面板。',
+        ].join('\n');
+      }
+
+      const checkedLensesText = getCheckedLensDefs(c).map((l) => `${l.name}（${l.desc}）`).join('；');
       const protagRatioLabelMap = {
         protag: '偏主角联动',
         balanced: '均衡（独立群像与主角关联约各占50%）',
@@ -2771,20 +2828,20 @@ const MKW_Undercurrent = (() => {
       const protagRatioText = protagRatioLabelMap[c.protagRatio] || protagRatioLabelMap.balanced;
       const plannerRuleBlock = [
         '【策划 AI · 总编剧级暗流意图分流与叙事规范（与后台导播一把尺子）】',
-        `- 当前暗流设置：正文扩写字数目标=${c.wordCountRange}（此字数专指未来正文模型扩写 <undercurrent> 的篇幅：300-500字聚焦单场特写；500-800字可深挖单场或双切对照；800+字可多线交错）；默认卷轴=${c.mode === 'arc' ? `${c.arcLength}幕` : '单轮1幕'}。`,
+        `- 当前暗流设置：正文扩写字数目标=${c.wordCountRange}（此字数专指未来正文模型扩写 <undercurrent> 的篇幅：300-500字聚焦单场特写；500-800字可深挖单场或双切对照；800-1200 / unlimited 可多线交错）；默认卷轴=${c.mode === 'arc' ? `${c.arcLength}幕` : '单轮1幕'}。`,
         `- 【大纲篇幅红线】你给出的每幕 directorText 只是供正文模型自由演绎的骨架，请控制在 180–250 字左右的高密度五要素可演大纲，严禁自己按 ${c.wordCountRange} 字写成成品散文或小正文（否则正文模型会照抄复述或膨胀失控）。`,
-        `- 【镜头池与主角联动偏好】玩家当前勾选的镜头类型：${checkedLensesText}；主角联动比例：${protagRatioText}。规则：玩家未在对话中点名特定类型时，默认严格在勾选的镜头池与比例内编排；若玩家当场明确点名某种桥段/视角（即使不在勾选池内），则以玩家当场要求为准。`,
+        `- 【镜头池硬红线与主角联动偏好】玩家当前已勾选镜头池：${checkedLensesText}；主角联动比例：${protagRatioText}。规则：玩家未在对话中点名特定类型时，所有幕次的 lens 字段与构思方向必须且只能严格限定在上述已勾选镜头池内，严禁选用或自造未勾选镜头；若玩家当场明确点名某种桥段/视角，则以玩家当场要求为准。`,
         '- 1) 讨论阶段：玩家想盘剧情/写群像/埋伏笔时，先结合世界书已有角色、当前楼层与长期账本正常聊，给出 2-3 个带戏剧张力的方向（并提示定稿后可做成暗流在后台演）；此阶段绝不擅自输出世界书补丁或 undercurrentOperations JSON。',
-        '- 2) 定稿出单阶段（玩家拍板“就按这条写暗流”“排成 N 幕”“出导播单”时）：必须以总编剧水准构思——像优秀悬疑/群像小说一样灵活混编非线性时间线——从三大阵营12种技法（悬疑结构：平行交叉/倒叙前史/戏剧反讽/罗生门；潜流写意：冰山留白/静水深流日常暗涌/物件漂流/市井回声；节奏形式：蒙太奇/冷开场余震/一镜深潜对话室/档卷书信碎片）跨阵营混搭，5幕卷轴允许穿插1-2幕零强冲突的呼吸侧写幕，收尾自然多变（拒绝每幕“镜头定格”），相邻幕次与相邻卷轴避免技法雷同；3幕以上卷轴既不要全卷清一色“当下同步”太扁平，也不要把主线刚过去的几十分钟按顺序重放成流水账（可用双线交错ABAB、先果后因、前史切入等结构）；坚持全卡通用的事件阶段驱动（开放式RP中玩家随时可能跨日跳时或转场）：倒叙/前史幕在 timeTag 标清过去跨度（如“人物前史·数年前”），其余推进与交汇幕严禁写具体钟点或短时死刻度（严禁“06:50/半小时后”），只写弹性推进阶段（如“阶段一·暗中起手/终局·主线交汇”），正文落笔时自动吸附当楼主线时间并严守 ≤ 主线当前时间；多幕确保因果接力，末幕不必强行撞向主角——按剧情性质与主角联动比例自主决定 `isConvergence:true`（正史交汇）或 `false`（幕后独立收官/埋雷悬停）；同时依托世界书既有设定自然融入配角/同伴/劲敌的动态成长与代价（不机械报等级、不崩设定，有实质突破或身份变化时顺带记入摘要防吃设定）；多同伴/后宫卡若玩家单独外出，可视情况克制穿插 1 处不在场熟人的独立侧写（拒绝只剩想主角的工具人）；严禁要求正文模型在 `<undercurrent>` 标签外写切镜引子；账本未结案活线只是可选弹药而非硬作业，避免连着两卷死磕同一条旧线，优先结合玩家当下处境轮换新势力与冷板凳角色。',
-        '- 2b) 定稿回复末尾附上标准 JSON 代码块：`{"undercurrentOperations":[{"action":"arm|queue|ledger","arcTitle":"可选卷名","title":"4-8字意象标题","lens":"镜头类型","technique":"所用叙事技法","timeTag":"倒叙/前史写过去跨度(如数日前/数年前)；其余推进或呼吸幕写自然事件阶段或相对时段(严禁写具体钟点，亦不必套固定起承转合序号)","anchor":"具体实体锚点","relatedActors":["牵涉人物/圈层"],"isConvergence":false,"directorText":"五要素可演大纲：1.[技法与时空] 2.[视角与欲望] 3.[冲突与翻转] 4.[锚点与潜台词/禁直白写破点] 5.[尾拍停镜钩子]"}]}`（多幕数组放 N 条 `action:"queue"`，末幕按需设 `isConvergence:true` 或 `false`）。只有输出该 JSON（或 `<undercurrent>` 标签）时，前端才显示「🌊 应用到暗流」按钮。',
-        '- 2c) 【多元调性、尺度松绑与默认防 NTR 底线】大纲只给弹性引子与氛围方向、不写死走向，把临场发挥权留给正文模型；视当前角色卡与氛围自由混搭正经剧情、轻松搞笑、角色主动倒贴或成人向亲密张力铺垫（不必每卷都端着写权谋伏笔，恋爱/后宫/成人向卡可自然留出亲密/肉戏出口由正文按主预设发挥）；除非角色卡设定或玩家明确要求，默认严禁给主角核心伴侣安排 NTR/出轨或被他人亲密染指的桥段。',
+        '- 2a) 【定稿出单 · 技法与结构】玩家拍板“就按这条写暗流/排成 N 幕/出导播单”时，从三大阵营12种技法（悬疑结构：平行交叉/倒叙前史/戏剧反讽/罗生门；潜流写意：冰山留白/静水深流日常暗涌/物件漂流/市井回声；节奏形式：蒙太奇/冷开场余震/一镜深潜对话室/档卷书信碎片）跨阵营混搭；3幕以上避免全卷同步流水账（可用 ABAB 交错、先果后因、前史切入），5幕卷轴穿插1-2幕零强冲突呼吸侧写幕；收尾自然多变（拒绝每幕“镜头定格”），避免与近2卷技法雷同。',
+        '- 2b) 【定稿出单 · 时间弹性与禁无因瞬移】倒叙/前史幕在 timeTag 标明过去跨度（如“数日前/数年前”）；其余推进与交汇幕严禁写具体钟点或短时死刻度（严禁“06:50/半小时后”），只写弹性推进阶段（落笔时自动吸附主线时间且严守 ≤ 主线时间）。出单前必须先核对全部附带正文中的角色实时位置，严禁将留守/离队角色无合理过渡空降到主角现场。',
+        '- 2c) 【定稿出单 · 末幕自主与账本轮换】多幕确保因果接力，末幕按剧情性质与主角联动比例自主决定 `isConvergence:true`（正史交汇）或 `false`（幕后独立收官/埋雷悬停）；不连续两卷死磕同一条旧线，优先轮换冷板凳角色与新势力。',
+        '- 2d) 【定稿出单 · 动态成长、离场侧写与防泄密】依托世界书既有设定自然融入配角/同伴/劲敌的成长与代价（不机械报等级、不崩设定）；玩家独行时可克制穿插 1 处离场熟人侧写（禁止只剩想主角的工具人）；严禁要求正文在 `<undercurrent>` 标签外写切镜引子。',
+        '- 2e) 定稿回复末尾附上标准 JSON 代码块：`{"undercurrentOperations":[{"action":"arm|queue|ledger","arcTitle":"可选卷名","title":"4-8字意象标题","lens":"严格取自已勾选镜头池的名称","technique":"所用叙事技法","timeTag":"倒叙/前史写过去跨度；其余推进或呼吸幕写弹性事件阶段(严禁具体钟点)","anchor":"具体实体锚点","relatedActors":["牵涉人物/圈层"],"isConvergence":false,"beatIntent":"pending|world","directorText":"五要素可演大纲：1.[技法与时空] 2.[视角与欲望] 3.[冲突与翻转] 4.[锚点与潜台词/禁直白写破点] 5.[弹性尾拍出口]"}]}`（多幕数组放 N 条 `action:"queue"`，末幕按需设 `isConvergence:true` 或 `false`）。只有输出该 JSON（或 `<undercurrent>` 标签）时，前端才显示「🌊 应用到暗流」按钮。',
+        '- 2f) 【多元调性、尺度松绑与默认防 NTR 底线】大纲只给弹性引子与氛围方向、不写死走向，把临场发挥权留给正文模型；视当前角色卡与氛围自由混搭正经剧情、轻松搞笑、角色主动倒贴或成人向亲密张力铺垫；除非角色卡设定或玩家明确要求，默认严禁给主角核心伴侣安排 NTR/出轨或被他人亲密染指的桥段。',
         '- 3) 玩家要改世界书/角色卡设定 → 走原有世界书/角色卡补丁流程，勿混入暗流。',
         '- 4) 仅记伏笔备忘 → 输出 `{"undercurrentOperations":[{"action":"ledger","title":"...","anchor":"...","relatedActors":[...],"directorText":"..."}]}` 一键入账。',
         '- 5) 【通用暗流思维链模板（与界面一键复制按钮及统筹完全一致）】当玩家询问为何漏写暗流、或想把暗流核检缝进主预设思维链时，以此标准片段为基准解答或引导前往「统筹」无损缝合：\n' + UNIVERSAL_COT_SNIPPET,
       ];
-      if (!hasAnyData) {
-        return ['【暗流·双视角群像导播（当前角色卡暂无记录）】', ...plannerRuleBlock].join('\n');
-      }
 
       const lines = [
         '【暗流·双视角群像导播状态与独立工作记录（策划专属感知；后台自动暗流不显示在对话气泡中，但你必须知情并保持剧情连贯）】',
@@ -2802,21 +2859,27 @@ const MKW_Undercurrent = (() => {
           lines.push(`  · 第${b.beatIndex}幕[${stLbl}] 《${b.title}》${b.summary ? ` → 实写：${b.summary}` : ''}`);
         });
       }
-      if (st.ledger.activeThreads.length > 0) {
-        const curAiF = countAiFloors();
-        lines.push('- 长期暗流账本（活跃活线，永久保存）：');
-        st.ledger.activeThreads.slice(0, 10).forEach((t, i) => {
-          const tagLbl = formatThreadStatusTag(t, curAiF);
-          lines.push(`  ${i + 1}. [${tagLbl}] ${t.title}：${t.summary}${t.anchor ? `（锚点：${t.anchor}）` : ''}`);
-        });
-      }
-      if (st.ledger.milestones.length > 0) {
-        const curAiFm = countAiFloors();
-        lines.push('- 内置暗流世界书（已收官卷宗）：');
-        st.ledger.milestones.slice(-8).forEach((m) => {
-          const mTag = formatThreadStatusTag(m, curAiFm);
-          lines.push(`  · [${mTag}] ${m.title}：${m.summary}`);
-        });
+      const extWb = getActiveExtWorldbookState(c);
+      const skipPlannerLedgerByExtWb = Boolean(extWb.active && fullContextText && isExtWorldbookPresentInContext(fullContextText, extWb.bookName));
+      if (skipPlannerLedgerByExtWb) {
+        lines.push(`- 历史暗流账本：本卡已开启外部镜像世界书「${extWb.bookName}」且已随下方世界书一并传入，请直接参阅下方镜像世界书条目，此处不再重复罗列内置底表。`);
+      } else {
+        if (st.ledger.activeThreads.length > 0) {
+          const curAiF = countAiFloors();
+          lines.push('- 长期暗流账本（活跃活线，永久保存）：');
+          st.ledger.activeThreads.slice(0, 10).forEach((t, i) => {
+            const tagLbl = formatThreadStatusTag(t, curAiF);
+            lines.push(`  ${i + 1}. [${tagLbl}] ${t.title}：${t.summary}${t.anchor ? `（锚点：${t.anchor}）` : ''}`);
+          });
+        }
+        if (st.ledger.milestones.length > 0) {
+          const curAiFm = countAiFloors();
+          lines.push('- 内置暗流世界书（已收官卷宗）：');
+          st.ledger.milestones.slice(-8).forEach((m) => {
+            const mTag = formatThreadStatusTag(m, curAiFm);
+            lines.push(`  · [${mTag}] ${m.title}：${m.summary}`);
+          });
+        }
       }
       if (st.workLogs.length > 0) {
         lines.push('- 独立暗流工作记录（最近 6 条后台自动/手动流水，未混入对话框）：');
@@ -2838,13 +2901,18 @@ const MKW_Undercurrent = (() => {
     if (!raw) return null;
     const parsed = extractJsonBlock(raw);
     if (parsed && Array.isArray(parsed.undercurrentOperations) && parsed.undercurrentOperations.length > 0) {
+      const c = getConfig();
       const ops = parsed.undercurrentOperations
         .filter((op) => op && typeof op === 'object' && String(op.directorText || op.content || '').trim())
         .map((op, idx) => ({
           action: ['arm', 'queue', 'ledger'].includes(op.action) ? op.action : (parsed.undercurrentOperations.length > 1 ? 'queue' : 'arm'),
           arcTitle: String(op.arcTitle || parsed.arcTitle || '').trim().slice(0, 48),
           title: String(op.title || `策划暗流第${idx + 1}幕`).trim().slice(0, 40),
-          lens: String(op.lens || '暗流博弈与拼图').trim(),
+          lens: normalizeLensToCheckedPool(op.lens, c),
+          technique: String(op.technique || '').trim().slice(0, 24),
+          timeTag: String(op.timeTag || '').trim().slice(0, 32),
+          relatedActors: Array.isArray(op.relatedActors) ? op.relatedActors.map((a) => String(a || '').trim()).filter(Boolean).slice(0, 12) : [],
+          beatIntent: (String(op.beatIntent || '').toLowerCase().includes('world') || String(op.beatIntent || '').includes('独立')) ? 'world' : (String(op.beatIntent || '').toLowerCase().includes('pending') ? 'pending' : ''),
           anchor: String(op.anchor || '').trim().slice(0, 120),
           directorText: String(op.directorText || op.content || '').trim(),
           isConvergence: Boolean(op.isConvergence),
@@ -2859,6 +2927,11 @@ const MKW_Undercurrent = (() => {
           action: first.action,
           title: first.title,
           lens: first.lens,
+          technique: first.technique,
+          timeTag: first.timeTag,
+          relatedActors: first.relatedActors,
+          beatIntent: first.beatIntent,
+          isConvergence: first.isConvergence,
           anchor: first.anchor,
           directorText: first.directorText,
         };
@@ -2891,12 +2964,17 @@ const MKW_Undercurrent = (() => {
   }
 
   function applyArcBatchToUndercurrent({ arcTitle = '', beats = [] } = {}) {
+    const c = getConfig();
     const cleanBeats = (Array.isArray(beats) ? beats : [])
       .map((b, idx) => ({
         id: uid('beat'),
         beatIndex: idx + 1,
         stageLabel: '',
-        lens: String(b.lens || '暗流博弈与拼图').trim(),
+        lens: normalizeLensToCheckedPool(b.lens, c),
+        technique: String(b.technique || '').trim().slice(0, 24),
+        timeTag: String(b.timeTag || '').trim().slice(0, 32),
+        relatedActors: Array.isArray(b.relatedActors) ? b.relatedActors.map((a) => String(a || '').trim()).filter(Boolean).slice(0, 12) : [],
+        beatIntent: (String(b.beatIntent || '').toLowerCase().includes('world') || String(b.beatIntent || '').includes('独立')) ? 'world' : (String(b.beatIntent || '').toLowerCase().includes('pending') ? 'pending' : ''),
         title: String(b.title || `第${idx + 1}幕`).trim().slice(0, 40),
         anchor: String(b.anchor || '').trim().slice(0, 120),
         isConvergence: Boolean(b.isConvergence),
@@ -2924,6 +3002,7 @@ const MKW_Undercurrent = (() => {
     };
     if (st.floorState) st.floorState.cooldownUntilFloor = 0;
     armBeatAsPending(st, cleanBeats[0], st.queue, 'explicit_arm');
+    const mergedArcActors = Array.from(new Set(cleanBeats.flatMap((b) => Array.isArray(b.relatedActors) ? b.relatedActors : []))).slice(0, 16);
     upsertLedgerThread(st, {
       arcId: st.queue.arcId,
       title: cleanArcTitle,
@@ -2931,6 +3010,7 @@ const MKW_Undercurrent = (() => {
       stage: `进行中 0/${cleanBeats.length}`,
       summary: `共 ${cleanBeats.length} 幕：${cleanBeats.map((b) => b.title).join(' → ')}`,
       anchor: cleanBeats[0].anchor || '',
+      relatedActors: mergedArcActors,
       lastTouchedFloor: countAiFloors(),
       source: '策划对话整卷应用',
     });
@@ -2947,17 +3027,21 @@ const MKW_Undercurrent = (() => {
     return true;
   }
 
-  function applyProposalToUndercurrent({ mode = 'arm', title = '', lens = '', anchor = '', directorText = '' } = {}) {
+  function applyProposalToUndercurrent({ mode = 'arm', title = '', lens = '', anchor = '', directorText = '', technique = '', timeTag = '', relatedActors = [], beatIntent = '', isConvergence = false } = {}) {
     const cleanText = String(directorText || '').trim();
     if (!cleanText) {
       notifyToast('⚠️ 暗流内容不能为空');
       return false;
     }
-    const cleanTitle = String(title || '策划应用暗流').trim().slice(0, 40);
-    const cleanLens = String(lens || '暗流博弈与拼图').trim();
-    const cleanAnchor = String(anchor || '').trim().slice(0, 120);
-
     const c = getConfig();
+    const cleanTitle = String(title || '策划应用暗流').trim().slice(0, 40);
+    const cleanLens = normalizeLensToCheckedPool(lens, c);
+    const cleanAnchor = String(anchor || '').trim().slice(0, 120);
+    const cleanTech = String(technique || '').trim().slice(0, 24);
+    const cleanTimeTag = String(timeTag || '').trim().slice(0, 32);
+    const cleanActors = Array.isArray(relatedActors) ? relatedActors.map((a) => String(a || '').trim()).filter(Boolean).slice(0, 12) : [];
+    const cleanBeatIntent = (String(beatIntent || '').toLowerCase().includes('world') || String(beatIntent || '').includes('独立')) ? 'world' : (String(beatIntent || '').toLowerCase().includes('pending') ? 'pending' : '');
+
     if (!c.enabled && (mode === 'arm' || mode === 'queue')) {
       updateConfig((draft) => { draft.enabled = true; return draft; });
     }
@@ -2969,6 +3053,7 @@ const MKW_Undercurrent = (() => {
         stage: '策划录入',
         summary: cleanText.replace(/\s+/g, ' ').slice(0, 240),
         anchor: cleanAnchor,
+        relatedActors: cleanActors,
         source: '策划对话应用',
       });
       appendWorkLog(st, {
@@ -2993,9 +3078,13 @@ const MKW_Undercurrent = (() => {
         beatIndex: nextIdx,
         stageLabel: '',
         lens: cleanLens,
+        technique: cleanTech,
+        timeTag: cleanTimeTag,
+        relatedActors: cleanActors,
+        beatIntent: cleanBeatIntent,
         title: cleanTitle,
         anchor: cleanAnchor,
-        isConvergence: false,
+        isConvergence: Boolean(isConvergence),
         directorText: cleanText,
         status: 'pending',
         floorIndex: null,
@@ -3038,10 +3127,13 @@ const MKW_Undercurrent = (() => {
       title: cleanTitle,
       ledgerTitle: cleanTitle,
       lens: cleanLens,
+      technique: cleanTech,
+      timeTag: cleanTimeTag,
+      beatIntent: cleanBeatIntent,
       directorText: cleanText,
       beatIndex: 1,
       arcId: armArcId,
-      isConvergence: false,
+      isConvergence: Boolean(isConvergence),
       status: 'armed',
       createdAt: safeNow(),
     };
@@ -3051,6 +3143,7 @@ const MKW_Undercurrent = (() => {
       stage: '待发暗流',
       summary: cleanText.replace(/\s+/g, ' ').slice(0, 200),
       anchor: cleanAnchor,
+      relatedActors: cleanActors,
       source: '策划对话应用',
     });
     appendWorkLog(st, {
@@ -3156,7 +3249,11 @@ const MKW_Undercurrent = (() => {
         const arcTitle = mask.querySelector('#mkw_uc_ap_arc_title')?.value || proposal.arcTitle;
         const cards = Array.from(mask.querySelectorAll('[data-beat-card]'));
         const beats = cards.map((card, i) => ({
-          lens: proposal.operations[i]?.lens || '暗流博弈与拼图',
+          lens: proposal.operations[i]?.lens || '',
+          technique: proposal.operations[i]?.technique || '',
+          timeTag: proposal.operations[i]?.timeTag || '',
+          relatedActors: proposal.operations[i]?.relatedActors || [],
+          beatIntent: proposal.operations[i]?.beatIntent || '',
           title: card.querySelector('.mkw-ap-b-title')?.value || '',
           anchor: card.querySelector('.mkw-ap-b-anchor')?.value || '',
           directorText: card.querySelector('.mkw-ap-b-text')?.value || '',
@@ -3170,6 +3267,11 @@ const MKW_Undercurrent = (() => {
         lens: mask.querySelector('#mkw_uc_ap_lens')?.value || '',
         anchor: mask.querySelector('#mkw_uc_ap_anchor')?.value || '',
         directorText: mask.querySelector('#mkw_uc_ap_text')?.value || '',
+        technique: proposal.technique || '',
+        timeTag: proposal.timeTag || '',
+        relatedActors: proposal.relatedActors || [],
+        beatIntent: proposal.beatIntent || '',
+        isConvergence: Boolean(proposal.isConvergence),
       });
       mask.querySelector('#mkw_uc_ap_arm')?.addEventListener('click', () => {
         if (applyProposalToUndercurrent({ mode: 'arm', ...readForm() })) close();
@@ -4438,18 +4540,18 @@ const MKW_Undercurrent = (() => {
             const tailText = pdCur.isConvergence
               ? [
                   UC_TAIL_START,
-                  `【本轮暗流交汇闭环提醒】上文已下发本轮交汇幕导播单${titleHint}。结束本楼回复前，请按当楼剧情自主二选一闭环：`,
-                  '- 若适合交汇落盘：将本幕自然融入正常主线正文（不用 <undercurrent> 包裹），并在整条回复最末尾附带不可见注释：<!-- MKW_UC_DONE: 完整实写摘要 -->；',
-                  '- 若本轮不宜打断或前提失效：安心顺延，并在整条回复最末尾输出一行不可见注释：<!-- MKW_UC_DEFER: 20字内顺延理由 -->；',
-                  '（演或顺延由你自主判断，仅禁止两者皆无的静默遗漏。）',
+                  `【本轮暗流交汇门控提醒】上文已下发本轮交汇幕导播单${titleHint}。先独立核对三项门槛（前提未失效、非亲密/高潮连贯戏、不破坏当楼体验），交汇与顺延完全等价：`,
+                  '- 三项全过 → 交汇落盘：自然融入正常主线正文（不用 <undercurrent> 包裹），并在整条回复最末尾附带不可见注释：<!-- MKW_UC_DONE: 电报式硬事实摘要 -->；',
+                  '- 任一项勉强或不符 → 安心顺延：不写交汇戏，仅在整条回复最末尾输出一行不可见注释：<!-- MKW_UC_DEFER: 20字内顺延理由 -->；',
+                  '（顺延与交汇完全等价，绝不扣分；仅禁止两者皆无的静默遗漏。）',
                   UC_TAIL_END,
                 ].join('\n')
               : [
                   UC_TAIL_START,
-                  `【本轮暗流闭环提醒】上文已下发本轮暗流导播单${titleHint}。写完本楼正常主线正文末尾时，请按当楼剧情自主二选一闭环：`,
-                  '- 若适合演出：紧接主线正文末尾（底部附属面板/选项块之前）独立成段输出完整 <undercurrent title="4-8字意象小标题" time="剧情内时间坐标" summary="...">...</undercurrent>；',
-                  '- 若本轮不宜切镜或前提冲突：安心顺延不写标签，但务必在整条回复最末尾（所有折叠面板之外）输出一行不可见注释：<!-- MKW_UC_DEFER: 20字内顺延理由 -->；',
-                  '（演或顺延由你自主判断，仅禁止两者皆无的静默遗漏。）',
+                  `【本轮暗流门控提醒】上文已下发本轮暗流导播单${titleHint}。先独立核对三项门槛（前提未失效、非亲密/高潮/高密度连贯对话、不破坏当楼余韵），演出与顺延完全等价：`,
+                  '- 三项全过 → 演出本幕：紧接主线正文末尾（底部附属面板/选项块之前）独立成段输出完整 <undercurrent title="4-8字意象小标题" time="剧情内时间坐标" summary="电报式硬事实摘要">...</undercurrent>；',
+                  '- 任一项勉强或不符 → 安心顺延：不输出标签，仅在整条回复最末尾（所有折叠面板之外）输出一行不可见注释：<!-- MKW_UC_DEFER: 20字内顺延理由 -->；',
+                  '（顺延与演出完全等价，绝不扣分；仅禁止两者皆无的静默遗漏。）',
                   UC_TAIL_END,
                 ].join('\n');
             chatArr.splice(lastSysIdx + 1, 0, { role: 'system', content: tailText });

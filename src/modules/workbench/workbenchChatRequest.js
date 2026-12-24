@@ -52,11 +52,25 @@ async function sendChatTurnRequest({
     const toolTrace = [];
     let apiRequestCount = 0;
     let toolFallbackNote = '';
+    const stripRouteMarkerForStream = (raw) => {
+      let s = String(raw || '');
+      s = s.replace(/\[MKW_ESCALATE_WORK\]\s*/gi, '').replace(/\[MKW_ROUTE_CASUAL\]\s*/gi, '');
+      const token = '[MKW_ROUTE_CASUAL]';
+      const idx = s.lastIndexOf('[');
+      if (idx >= 0) {
+        const tail = s.slice(idx);
+        if (tail.length < token.length && token.toLowerCase().startsWith(tail.toLowerCase())) s = s.slice(0, idx);
+      }
+      return s;
+    };
     const onWbStreamChunk = (partial) => {
-      if (wbRouteDec?.gray && /\[MKW_ESCALATE_WORK\]/i.test(String(partial || ''))) return;
+      const rawPartial = String(partial || '');
+      if (wbRouteDec?.gray && /\[MKW_ESCALATE_WORK\]/i.test(rawPartial)) return;
+      const displayPartial = wbRouteDec?.selfCheck ? stripRouteMarkerForStream(rawPartial) : rawPartial;
+      if (!displayPartial) return;
       if (wbChatClearSeq !== reqClearSeq || activeChatCardKey !== reqOriginCardKey) return;
       if (streamMsgIdx >= 0 && chatHistory[streamMsgIdx]?._streamReqId === reqStreamId) {
-        chatHistory[streamMsgIdx].content = partial;
+        chatHistory[streamMsgIdx].content = displayPartial;
         const now = Date.now();
         if (now - lastStreamRender > 120) {
           lastStreamRender = now;
@@ -68,6 +82,7 @@ async function sendChatTurnRequest({
     };
 
     let escalatedToWork = false;
+    let selfCasualRoute = false;
     let cardToolCfg = { enabled: false, maxRounds: 4, selected: [] };
     try { if (typeof getCardModToolsCfg === 'function') cardToolCfg = getCardModToolsCfg(); } catch {}
     const cardBizDefs = (!wbUseCasualRoute && cardToolCfg.enabled && typeof MKW_PresetTools !== 'undefined')
@@ -146,6 +161,22 @@ async function sendChatTurnRequest({
         const bizCalls = tCalls.filter((tc) => tc && tc.function && tc.function.name && tc.function.name !== JB_TOOL_NAME);
         const sinkText = sinkCalls.map((tc) => (typeof jbExtractPayload === 'function' ? jbExtractPayload(tc) : '')).filter(Boolean).join('\n\n');
         const content = String(resObj?.content || '');
+        if (wbRouteDec?.selfCheck && typeof extractRouteCasualDirective === 'function') {
+          for (const cand of [content, sinkText]) {
+            if (!cand) continue;
+            const routeEx = extractRouteCasualDirective(cand);
+            if (routeEx.casual) {
+              selfCasualRoute = true;
+              reply = routeEx.cleanText;
+              toolDone = true;
+              break;
+            }
+          }
+          if (selfCasualRoute) {
+            toolTrace.length = 0;
+            break;
+          }
+        }
         if (isFinalWrap) {
           reply = sinkText || content;
           toolDone = true;
@@ -210,10 +241,18 @@ async function sendChatTurnRequest({
         reply = String(resObj?.content || '');
       }
     }
+  if (!wbUseCasualRoute && wbRouteDec?.selfCheck && !selfCasualRoute && typeof extractRouteCasualDirective === 'function') {
+    const routeEx = extractRouteCasualDirective(typeof reply === 'string' ? reply : String(reply?.content || ''));
+    if (routeEx.casual) {
+      selfCasualRoute = true;
+      reply = routeEx.cleanText;
+      toolTrace.length = 0;
+    }
+  }
   if (wbRouteDec?.gray && typeof extractEscalateWorkDirective === 'function') {
     const esc = extractEscalateWorkDirective(typeof reply === 'string' ? reply : String(reply?.content || ''));
     reply = esc.cleanText;
     if (esc.escalated) escalatedToWork = true;
   }
-  return { stale: false, reply, escalatedToWork, streamMsgIdx, curChatSpeaker, toolTrace, apiRequestCount, toolFallbackNote };
+  return { stale: false, reply, escalatedToWork, selfCasualRoute, streamMsgIdx, curChatSpeaker, toolTrace, apiRequestCount, toolFallbackNote };
 }

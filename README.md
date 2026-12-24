@@ -2,7 +2,7 @@
 
 SillyTavern / TauriTavern 酒馆助手多部门协作脚本，采用 **AGPL-3.0** 协议开源。兼容安卓网页版/TT 客户端、iOS 网页版/TT 客户端与桌面端浏览器。
 
-当前版本：**2.7.3**（完全兼容旧版数据与备份）。
+当前版本：**2.7.7**（完全兼容旧版数据与备份）。
 
 ## 核心功能
 
@@ -21,9 +21,9 @@ SillyTavern / TauriTavern 酒馆助手多部门协作脚本，采用 **AGPL-3.0*
 
 ```bash
 node scripts/build.mjs
-node tests/regression-2.7.3.mjs
-node tests/boot-smoke-2.7.3.mjs
-node tests/studio-context-2.7.3.mjs
+node tests/regression-2.7.7.mjs
+node tests/boot-smoke-2.7.7.mjs
+node tests/studio-context-2.7.7.mjs
 ```
 
 构建会校验全部源码模块语法，并在 `dist/` 生成安装 JSON、单文件 JS 与 `version.json`。

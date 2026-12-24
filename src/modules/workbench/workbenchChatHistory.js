@@ -20,7 +20,7 @@ async function prepareChatHistoryForTurn({ userText, systemPrompt, chatHandoffCo
           moduleKey: 'card_mod',
           userText: String(userText || ''),
           hasNewImages: Array.isArray(turnAttachments) && turnAttachments.some((a) => a && a.kind === 'image'),
-          hasAttachments: false,
+          hasAttachments: Array.isArray(turnAttachments) && turnAttachments.some((a) => a && a.kind !== 'image'),
           hasCheckedItems: false,
           hasPendingHandoff: Boolean(chatHandoffCommitBlock),
           lastAssistantMsg: lastWbAi,
@@ -252,9 +252,12 @@ async function buildChatTurnMessages({ chatHandoffCommitBlock, turnAttachments, 
           grayEscalation: Boolean(wbRouteDec?.gray),
         })
       : '';
+    const wbWorkSysContent = (!wbUseCasualRoute && wbRouteDec?.selfCheck && typeof buildWorkRouteSelfCheckGuard === 'function')
+      ? `${buildWorkRouteSelfCheckGuard({ dept: 'chat' })}\n\n<task>\n${systemPrompt}\n</task>`
+      : `<task>\n${systemPrompt}\n</task>`;
     const messages = [
       ...presetPrefix,
-      { role: 'system', content: wbUseCasualRoute && wbCasualSys ? wbCasualSys : `<task>\n${systemPrompt}\n</task>` },
+      { role: 'system', content: wbUseCasualRoute && wbCasualSys ? wbCasualSys : wbWorkSysContent },
       ...(wbUseCasualRoute ? [] : summaryMsg),
       ...chatPersonaMemMsgs,
       ...(wbUseCasualRoute ? validHistory.slice(-20) : validHistory),
