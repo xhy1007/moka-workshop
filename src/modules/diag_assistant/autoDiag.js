@@ -885,6 +885,11 @@ const MKW_AutoDiag = (function () {
             if (pendingWritePromise) {
               await pendingWritePromise;
             }
+            try {
+              if (typeof MKW_Undercurrent !== 'undefined' && typeof MKW_Undercurrent.markHostRedraw === 'function') {
+                MKW_Undercurrent.markHostRedraw(floor, 1800);
+              }
+            } catch {}
             await th.setChatMessages([{ message_id: floor }], { refresh: 'affected' });
             restoreUcExtraIfLost();
             notifyUcRefreshDom();

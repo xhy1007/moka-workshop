@@ -10,9 +10,9 @@ const llmSrc = fs.readFileSync(path.join(ROOT, 'src/llmClient.js'), 'utf8');
 
 // ---------- 静态检查 ----------
 const constantsSrc = fs.readFileSync(path.join(ROOT, 'src/constants.js'), 'utf8');
-assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.7\.7'/);
-const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.7.7.js'), 'utf8');
-assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.7.7'), '构建产物头部版本必须为 2.7.7');
+assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.7\.8'/);
+const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.7.8.js'), 'utf8');
+assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.7.8'), '构建产物头部版本必须为 2.7.8');
 assert.ok(!builtJs.includes('tr_act_diagnose'), '策划页隐藏诊断按钮应已移除');
 assert.ok(!builtJs.includes('syncWorkModeUi'), '隐藏诊断按钮的同步逻辑应已移除');
 assert.ok(!llmSrc.includes('tr_act_diagnose'));
@@ -853,7 +853,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const entrySrc = read('index.js');
-  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.7.7';"), '扩展入口必须带版本号防缓存参数');
+  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.7.8';"), '扩展入口必须带版本号防缓存参数');
   const buildSrc = read('scripts/build.mjs');
   assert.ok(buildSrc.includes('v=${VERSION}') && buildSrc.includes('index.js'), '构建脚本应自动重写入口版本参数');
   const idxTopDispose = builtJs.indexOf('topWin.__trtpWanengDispose');
@@ -992,7 +992,7 @@ assert.equal(ins.safeBottom, 48, 'safeBottom 仍应受 48 上限约束');
 // 构建产物确实包含修复标记
 assert.ok(builtJs.includes('backupEndpointUrlKey'), '构建产物应包含 P1 备份 URL 归一化修复');
 assert.ok(builtJs.includes('--tt-inset-top'), '构建产物应包含 P2 TT 安全区读取');
-assert.ok(builtJs.includes("EXT_VERSION = '2.7.7'"), '构建产物应为 2.7.7');
+assert.ok(builtJs.includes("EXT_VERSION = '2.7.8'"), '构建产物应为 2.7.8');
   console.log('PASS 2.7.1 fixes: P1 DESK-15b / P2 TT-03');
 }
 
@@ -1160,7 +1160,7 @@ assert.ok(builtJs.includes("EXT_VERSION = '2.7.7'"), '构建产物应为 2.7.7')
   assert.equal(listObj.files.length, 500, 'read_file_basket 目录 JSON 不应被切坏');
 }
 
-// 2.7.7：分流双向兜底 A+B（仅 hybrid 生效；工作模型自检标记，闲聊直接回复且标签跟随）
+// 2.7.8：分流双向兜底 A+B（仅 hybrid 生效；工作模型自检标记，闲聊直接回复且标签跟随）
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const hybridCfg = {
@@ -1235,4 +1235,4 @@ assert.ok(builtJs.includes("EXT_VERSION = '2.7.7'"), '构建产物应为 2.7.7')
   assert.ok(diagSrc.includes('!isCasualMode && !usedDiagCasualRoute && !selfCasualRoute) {'), '质检自检闲聊不得触发工作记忆压缩');
 }
 
-console.log('PASS 2.7.7 regression: hybrid A+B route verification + work self-check no-tool guard + casual tag');
+console.log('PASS 2.7.8 regression: hybrid A+B route verification + work self-check no-tool guard + casual tag');

@@ -1,5 +1,5 @@
 /**
- * 幕后工坊 2.7.7（完全兼容旧版数据与备份）
+ * 幕后工坊 2.7.8（完全兼容旧版数据与备份）
  * 兼容：TT酒馆（安卓/iOS/桌面）与 SillyTavern 1.19+
  */
 (() => {
@@ -87,7 +87,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.7.7';
+const EXT_VERSION = '2.7.8';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -31853,6 +31853,11 @@ const MKW_AutoDiag = (function () {
             if (pendingWritePromise) {
               await pendingWritePromise;
             }
+            try {
+              if (typeof MKW_Undercurrent !== 'undefined' && typeof MKW_Undercurrent.markHostRedraw === 'function') {
+                MKW_Undercurrent.markHostRedraw(floor, 1800);
+              }
+            } catch {}
             await th.setChatMessages([{ message_id: floor }], { refresh: 'affected' });
             restoreUcExtraIfLost();
             notifyUcRefreshDom();
@@ -38203,7 +38208,7 @@ const MKW_PresetAi = (function () {
   const PRESET_AI_SYSTEM_PROMPT = `【当前任务环境：酒馆全能助手 & 预设/文件工作台】
 你是常驻在 SillyTavern（酒馆 / TavernHelper）中的全能型个人 AI 助手：既精通酒馆预设架构、世界书、正则、变量/MVU、状态栏美化与插件脚本工程，也能像通用助手一样回答知识问题、构思设定、排错分析、改造任意上传文件或从零编写新文件并打包交付。
 
-【世界书为静态档案 · 动态实况优先】分析剧情、排查问题或跨部门统筹时，默认知晓世界书只是静态初始参考档案（背景、规则与开局状态）；角色当前位置、关系进展与剧情现状一律以附带的全部最新聊天正文（按时间从旧到新）与实时状态为准，严禁拿静态世界书旧设定覆盖已发生的动态剧情。\n\n【幕后工坊·通用暗流思维链标准模板（统筹专属知情：用户要求把暗流思维链缝合进任意主预设时，务必以此规范为基础按目标预设风格无损改写，严禁丢弃无导播单=NONE、先判DEFER/ACT门控、禁标签外切镜引子、普通幕/交汇幕分流或顺延注释）】\n[幕后暗流思维链核检（通用 · 可缝合至任意主预设思考区）]\n规划本轮输出前，先扫描上下文是否存在「【暗流双视角导播」：\n1. 无导播单：标记 NONE，本轮严禁自行捏造或输出 <undercurrent> 标签。\n2. 有普通幕导播单：先做门控判定，再决定是否构思内容——\n   - 若本楼正处亲密欢好/情绪高潮/高密度连贯对话，或玩家转向致前提失效：直接判 DEFER，不构思也不写 <undercurrent>，仅在整条回复最末尾输出 <!-- MKW_UC_DEFER: 20字内顺延理由 -->；\n   - 确适合切镜：判 ACT，先写足主线正文（严禁在标签外写“与此同时/另一边”等切镜引子），再于主线正文末尾、底部状态栏/总结/选项块之前独立成段输出 <undercurrent title=\"4-8字小标题\" time=\"剧情内时间\" summary=\"按导播单字数要求写全人物/地点/行动/局势变化/道具伏笔的电报式硬事实摘要，勿重复时间或写氛围描写\">...</undercurrent>。\n3. 有交汇幕导播单：同样先判前提与节奏，适合则自然融入主线正文（不用 <undercurrent> 包裹）并在回复最末尾附带 <!-- MKW_UC_DONE: 电报式完整硬事实摘要 -->；不宜打断或前提失效则顺延并附带 <!-- MKW_UC_DEFER: 20字内顺延理由 -->。
+【世界书为静态档案 · 动态实况优先】分析剧情、排查问题或跨部门统筹时，默认知晓世界书只是静态初始参考档案（背景、规则与开局状态）；角色当前位置、关系进展与剧情现状一律以附带的全部最新聊天正文（按时间从旧到新）与实时状态为准，严禁拿静态世界书旧设定覆盖已发生的动态剧情。\n\n【幕后工坊·通用暗流思维链标准模板（统筹专属知情：用户要求把暗流思维链缝合进任意主预设时，务必以此规范为基础按目标预设风格无损改写，严禁丢弃无导播单=NONE、先判DEFER/ACT门控、禁标签外切镜引子、普通幕/交汇幕分流或顺延注释）】\n[幕后暗流思维链核检（通用 · 可缝合至任意主预设思考区）]\n规划本轮输出前，先扫描上下文是否存在「【暗流双视角导播」：\n1. 无导播单：标记 NONE，本轮严禁自行捏造或输出 <undercurrent> 标签。\n2. 有普通幕导播单：先结合本轮玩家走向、当下氛围与本幕时间节点自主判断是否适合切镜（若导播单含【肉戏顺延已开启】且本楼为亲密戏，直接判 DEFER）——\n   - 认为不宜切镜或前提失效：判 DEFER，不构思也不写 <undercurrent>，仅在整条回复最末尾输出 <!-- MKW_UC_DEFER: 20字内顺延理由 -->；\n   - 认为时机合适：判 ACT，先写足主线正文（严禁在标签外写“与此同时/另一边”等切镜引子），再于主线正文末尾、底部状态栏/总结/选项块之前独立成段输出 <undercurrent title=\"4-8字小标题\" time=\"剧情内时间\" summary=\"按导播单字数要求写全人物/地点/行动/局势变化/道具伏笔的电报式硬事实摘要，勿重复时间或写氛围描写\">...</undercurrent>。\n3. 有交汇幕导播单：同样先自主判断前提与时机是否契合（遵守导播单中的顺延约束），适合则自然融入主线正文（不用 <undercurrent> 包裹）并在回复最末尾附带 <!-- MKW_UC_DONE: 电报式完整硬事实摘要 -->；不宜则顺延并附带 <!-- MKW_UC_DEFER: 20字内顺延理由 -->。
 
 <内置思维链协议（按需触发：需要输出 JSON 改动或复杂排错时使用 <preset_cot>）>
 - 若仅为简单闲聊、短问答或顺口确认（分支 A 且无需输出 JSON），可直接用自然中文回复，无需输出 <preset_cot>；
@@ -59244,7 +59249,7 @@ const MKW_Undercurrent = (() => {
     ledgerFactSheet: true,
     externalWorldbookSync: false,
     extWbCardPrefs: {},
-    tailAnchorEnabled: false,
+    deferOnIntimate: false,
     tagWhitelistPatchEnabled: false,
     smartDefer: true,
     montageOnTimeSkip: true,
@@ -59265,10 +59270,10 @@ const MKW_Undercurrent = (() => {
     '[幕后暗流思维链核检（通用 · 可缝合至任意主预设思考区）]',
     '规划本轮输出前，先扫描上下文是否存在「【暗流双视角导播」：',
     '1. 无导播单：标记 NONE，本轮严禁自行捏造或输出 <undercurrent> 标签。',
-    '2. 有普通幕导播单：先做门控判定，再决定是否构思内容——',
-    '   - 若本楼正处亲密欢好/情绪高潮/高密度连贯对话，或玩家转向致前提失效：直接判 DEFER，不构思也不写 <undercurrent>，仅在整条回复最末尾输出 <!-- MKW_UC_DEFER: 20字内顺延理由 -->；',
-    '   - 确适合切镜：判 ACT，先写足主线正文（严禁在标签外写“与此同时/另一边”等切镜引子），再于主线正文末尾、底部状态栏/总结/选项块之前独立成段输出 <undercurrent title="4-8字小标题" time="剧情内时间" summary="按导播单字数要求写全人物/地点/行动/局势变化/道具伏笔的电报式硬事实摘要，勿重复时间或写氛围描写">...</undercurrent>。',
-    '3. 有交汇幕导播单：同样先判前提与节奏，适合则自然融入主线正文（不用 <undercurrent> 包裹）并在回复最末尾附带 <!-- MKW_UC_DONE: 电报式完整硬事实摘要 -->；不宜打断或前提失效则顺延并附带 <!-- MKW_UC_DEFER: 20字内顺延理由 -->。',
+    '2. 有普通幕导播单：先结合本轮玩家走向、当下氛围与本幕时间节点自主判断是否适合切镜（若导播单含【肉戏顺延已开启】且本楼为亲密戏，直接判 DEFER）——',
+    '   - 认为不宜切镜或前提失效：判 DEFER，不构思也不写 <undercurrent>，仅在整条回复最末尾输出 <!-- MKW_UC_DEFER: 20字内顺延理由 -->；',
+    '   - 认为时机合适：判 ACT，先写足主线正文（严禁在标签外写“与此同时/另一边”等切镜引子），再于主线正文末尾、底部状态栏/总结/选项块之前独立成段输出 <undercurrent title="4-8字小标题" time="剧情内时间" summary="按导播单字数要求写全人物/地点/行动/局势变化/道具伏笔的电报式硬事实摘要，勿重复时间或写氛围描写">...</undercurrent>。',
+    '3. 有交汇幕导播单：同样先自主判断前提与时机是否契合（遵守导播单中的顺延约束），适合则自然融入主线正文（不用 <undercurrent> 包裹）并在回复最末尾附带 <!-- MKW_UC_DONE: 电报式完整硬事实摘要 -->；不宜则顺延并附带 <!-- MKW_UC_DEFER: 20字内顺延理由 -->。',
   ].join('\n');
 
   function getCheckedLensDefs(c = getConfig()) {
@@ -59386,7 +59391,7 @@ const MKW_Undercurrent = (() => {
       if (nk) cleanedCardPrefs[nk] = Boolean(rawCardPrefs[k]);
     });
     out.extWbCardPrefs = cleanedCardPrefs;
-    out.tailAnchorEnabled = Boolean(out.tailAnchorEnabled);
+    out.deferOnIntimate = Boolean(out.deferOnIntimate);
     out.tagWhitelistPatchEnabled = Boolean(out.tagWhitelistPatchEnabled);
     out.smartDefer = out.smartDefer !== false;
     out.montageOnTimeSkip = out.montageOnTimeSkip !== false;
@@ -59571,10 +59576,49 @@ const MKW_Undercurrent = (() => {
     } catch {}
   }
 
-  function appendWorkLog(st, { kind = 'auto', title = '', summary = '', detail = '', floorIndex = null } = {}) {
+  function formatBeatOrdinal(beatIndex) {
+    const n = Number(beatIndex) || 1;
+    return n <= 1 ? '首幕' : `第${n}幕`;
+  }
+
+  const hostRedrawSuppressUntil = new Map();
+  function markHostRedraw(floor, ttlMs = 1800) {
+    const fl = Number(floor);
+    if (!Number.isInteger(fl) || fl < 0) return;
+    hostRedrawSuppressUntil.set(fl, Date.now() + Math.max(300, Number(ttlMs) || 1800));
+  }
+  function isHostRedrawSuppressed(floor) {
+    const fl = Number(floor);
+    if (!Number.isInteger(fl) || fl < 0) return false;
+    const until = hostRedrawSuppressUntil.get(fl) || 0;
+    if (!until) return false;
+    if (Date.now() <= until) return true;
+    hostRedrawSuppressUntil.delete(fl);
+    return false;
+  }
+
+  function sanitizeLogDiffItems(rawItems) {
+    if (!Array.isArray(rawItems) || rawItems.length === 0) return [];
+    const pickSnap = (s) => {
+      if (!s || typeof s !== 'object') return null;
+      return {
+        title: String(s.title || '').trim().slice(0, 48),
+        isConvergence: Boolean(s.isConvergence),
+        directorText: String(s.directorText || '').trim().slice(0, 600),
+      };
+    };
+    return rawItems.slice(0, 8).map((it) => ({
+      beatIndex: Number(it?.beatIndex) || 1,
+      before: pickSnap(it?.before),
+      after: pickSnap(it?.after),
+    })).filter((it) => it.before || it.after);
+  }
+
+  function appendWorkLog(st, { kind = 'auto', title = '', summary = '', detail = '', diffItems = null, floorIndex = null } = {}) {
     if (!st) return;
     if (!Array.isArray(st.workLogs)) st.workLogs = [];
-    st.workLogs.push({
+    const cleanDiff = sanitizeLogDiffItems(diffItems);
+    const entry = {
       id: uid('log'),
       ts: safeNow(),
       kind, // 'auto' | 'manual' | 'planner_apply' | 'consumed' | 'inspect' | 'rollback'
@@ -59582,7 +59626,9 @@ const MKW_Undercurrent = (() => {
       summary: String(summary || '').trim().slice(0, 260),
       detail: String(detail || '').trim().slice(0, 1200),
       floorIndex: Number.isInteger(floorIndex) ? floorIndex : getLatestAiFloorInfo().floorIndex,
-    });
+    };
+    if (cleanDiff.length > 0) entry.diffItems = cleanDiff;
+    st.workLogs.push(entry);
     if (st.workLogs.length > MAX_WORK_LOGS) {
       st.workLogs = st.workLogs.slice(-MAX_WORK_LOGS);
     }
@@ -59607,12 +59653,16 @@ const MKW_Undercurrent = (() => {
       const swipeId = Number.isInteger(Number(m.swipe_id)) ? Number(m.swipe_id) : 0;
       const mes = String(m.mes || '');
       const sendDate = String(m.send_date || '');
+      const stableLen = mes
+        .replace(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>/gi, '')
+        .replace(/<StatusPlaceHolderImpl\s*\/?>/gi, '')
+        .trim().length;
       return {
         floorIndex: i,
         swipeId,
         mes,
         sendDate,
-        sig: `${i}:${swipeId}:${sendDate}:${mes.length}`,
+        sig: `${i}:${swipeId}:${sendDate}:${stableLen}`,
       };
     }
     return { floorIndex: -1, swipeId: 0, mes: '', sendDate: '', sig: '' };
@@ -60585,10 +60635,12 @@ const MKW_Undercurrent = (() => {
     return sections.join('\n\n');
   }
 
-  function syncDeferHistoryWithFloors(pd, maxAiFloor) {
-    if (!pd || typeof pd !== 'object') return false;
+  function syncDeferHistoryWithFloors(pd, maxAiFloor, opts = {}) {
+    const ret = (normalized, pruned) => (opts?.returnDetail ? { changed: Boolean(normalized || pruned), normalized: Boolean(normalized), pruned: Boolean(pruned) } : Boolean(normalized || pruned));
+    if (!pd || typeof pd !== 'object') return ret(false, false);
     const cap = Number.isFinite(Number(maxAiFloor)) ? Number(maxAiFloor) : 0;
-    let changed = false;
+    let normalized = false;
+    let pruned = false;
     if (!Array.isArray(pd.deferHistory)) {
       pd.deferHistory = [];
       // 兼容旧版孤立 deferCount（仅在当前仍有有效顺延楼层且未越界时迁移 1 条基线）
@@ -60599,17 +60651,20 @@ const MKW_Undercurrent = (() => {
           kind: pd.lastDeferKind || 'missing',
           reason: String(pd.lastDeferReason || ''),
         });
-        changed = true;
+        normalized = true;
+      } else if (oldFloor > 0 && cap > 0 && oldFloor > cap) {
+        pruned = true;
       } else if ((Number(pd.deferCount) || 0) > 0 && cap <= 0) {
-        return false;
+        return ret(false, false);
       }
     }
     const dedupMap = new Map();
     const prevLen = pd.deferHistory.length;
     for (const item of pd.deferHistory) {
-      if (!item || typeof item !== 'object') { changed = true; continue; }
+      if (!item || typeof item !== 'object') { normalized = true; continue; }
       const fIdx = Number(item.floorIndex) || 0;
-      if (fIdx <= 0 || (cap > 0 && fIdx > cap)) { changed = true; continue; }
+      if (fIdx <= 0) { normalized = true; continue; }
+      if (cap > 0 && fIdx > cap) { pruned = true; continue; }
       dedupMap.set(fIdx, {
         floorIndex: fIdx,
         kind: item.kind === 'explicit' ? 'explicit' : 'missing',
@@ -60617,21 +60672,21 @@ const MKW_Undercurrent = (() => {
       });
     }
     const nextArr = Array.from(dedupMap.values()).sort((a, b) => a.floorIndex - b.floorIndex);
-    if (nextArr.length !== prevLen) changed = true;
+    if (nextArr.length !== prevLen) normalized = true;
     pd.deferHistory = nextArr;
     const newCount = nextArr.length;
-    if (pd.deferCount !== newCount) { pd.deferCount = newCount; changed = true; }
+    if (pd.deferCount !== newCount) { pd.deferCount = newCount; normalized = true; }
     if (newCount > 0) {
       const last = nextArr[newCount - 1];
-      if (pd.lastDeferFloor !== last.floorIndex) { pd.lastDeferFloor = last.floorIndex; changed = true; }
-      if (pd.lastDeferKind !== last.kind) { pd.lastDeferKind = last.kind; changed = true; }
-      if ((pd.lastDeferReason || '') !== last.reason) { pd.lastDeferReason = last.reason; changed = true; }
+      if (pd.lastDeferFloor !== last.floorIndex) { pd.lastDeferFloor = last.floorIndex; normalized = true; }
+      if (pd.lastDeferKind !== last.kind) { pd.lastDeferKind = last.kind; normalized = true; }
+      if ((pd.lastDeferReason || '') !== last.reason) { pd.lastDeferReason = last.reason; normalized = true; }
     } else {
-      if (pd.lastDeferFloor) { pd.lastDeferFloor = null; changed = true; }
-      if (pd.lastDeferKind) { pd.lastDeferKind = ''; changed = true; }
-      if (pd.lastDeferReason) { pd.lastDeferReason = ''; changed = true; }
+      if (pd.lastDeferFloor) { pd.lastDeferFloor = null; normalized = true; }
+      if (pd.lastDeferKind) { pd.lastDeferKind = ''; normalized = true; }
+      if (pd.lastDeferReason) { pd.lastDeferReason = ''; normalized = true; }
     }
-    return changed;
+    return ret(normalized, pruned);
   }
 
   function recordDeferOnFloor(pd, floorIndex, kind, reason, maxAiFloor) {
@@ -60833,8 +60888,8 @@ const MKW_Undercurrent = (() => {
       parts.push([
         '【插入位置、文风承接与顺延红线】',
         c.smartDefer
-          ? `- 【玩家输入绝对优先与无压顺延（Soft Defer）】暗流大纲永远为玩家的自由输入让路！只要本轮玩家主动转向了新方向/新地点/新情绪/新事件导致本幕交汇前提失效，或主角正处于亲密欢好/高潮/不适合打断的剧情中，严禁为了完成大纲而硬拽主角留场或生硬塞入——请直接把舞台 100% 让给玩家，不输出 <!-- MKW_UC_DONE --> 或 <undercurrent>，仅在整条回复最末尾附带一行不可见注释：<!-- MKW_UC_DEFER: 20字内简短顺延理由 -->。若处于激战且本幕能顺势制造压迫感，可干脆短切落盘。${(Number(pd.deferCount) || 0) >= 3 && pd.lastDeferKind === 'explicit' ? `（注：本幕已连续主动顺延 ${pd.deferCount} 楼；若仍不契合玩家当前剧情，请继续安心顺延，严禁为了完成大纲而硬插。）` : ''}`
-          : '',
+          ? `- 【自主时机判断（Soft Defer）】暗流导播仅作剧情辅助，你拥有本轮最终判断权。下笔前请结合本轮玩家输入、当前主线氛围与本幕对应的剧情时间节点，自主判断此刻融入交汇还是顺延更自然：若玩家转向导致交汇前提失效，或你判断此刻融入会破坏当楼体验，则顺延本幕（不输出 <!-- MKW_UC_DONE --> 或 <undercurrent>，仅在整条回复最末尾附带一行不可见注释：<!-- MKW_UC_DEFER: 20字内简短顺延理由 -->）；若当下时机契合，则自然融入正文并附落盘回执。${c.deferOnIntimate ? '【肉戏顺延已开启】若本楼主线正处于亲密/欢好戏份，直接顺延本幕（输出 <!-- MKW_UC_DEFER: 亲密戏顺延 -->），严禁在本楼输出暗流或强行打断。' : ''}`
+          : (c.deferOnIntimate ? '- 【肉戏顺延已开启】若本楼主线正处于亲密/欢好戏份，直接顺延本幕（不输出 <!-- MKW_UC_DONE -->，仅在回复最末尾输出 <!-- MKW_UC_DEFER: 亲密戏顺延 -->），严禁在本楼输出暗流或强行打断。' : ''),
         '- 【文风与人称无缝承接】严格承接当前聊天楼层的语言、叙事人称与文风基调，严禁破坏主预设原有的状态栏、思维链（<thinking> 等）或格式标签。',
         `- 【独立字数红线】本幕交汇戏份参考篇幅：${wcRule}，严禁为了塞入交汇戏而敷衍主角当下的正常互动。`,
       ].filter(Boolean).join('\n'));
@@ -60845,8 +60900,8 @@ const MKW_Undercurrent = (() => {
       parts.push([
         '【插入位置、兼容与隔离红线】',
         c.smartDefer
-          ? `- 【玩家输入绝对优先与精细切镜准则（Soft Defer）】暗流永远为玩家的自由输入让路：① 若玩家本轮新输入已使本幕的前提/因果失效或产生矛盾，或强行切镜会破坏玩家当楼兴致，严禁硬演——直接输出 <!-- MKW_UC_DEFER: 20字内简短顺延理由 --> 顺延（不输出 <undercurrent> 或 <!-- MKW_UC_DONE -->）；② 主角亲密/欢好与情绪高潮戏份：默认直接顺延（输出 <!-- MKW_UC_DEFER: 20字内简短顺延理由 -->），把整楼氛围完整留给主线，严禁在亲密戏尾巴硬贴冷冰冰的异处切镜；③ 战斗戏份：若本幕能拉满同步压迫感可干脆短切，否则直接顺延。${(Number(pd.deferCount) || 0) >= 3 && pd.lastDeferKind === 'explicit' ? `（注：本幕已连续主动顺延 ${pd.deferCount} 楼；若仍不契合玩家当前剧情，请继续安心顺延，严禁硬插。）` : ''}`
-          : '',
+          ? `- 【自主时机判断（Soft Defer）】暗流导播仅作剧情辅助，你拥有本轮最终判断权。下笔前请结合本轮玩家输入、当前主线氛围与本幕对应的剧情时间节点，自主判断此刻切镜演出还是顺延更自然：若玩家转向导致本幕前提/因果失效，或你判断此刻切镜不合适，则顺延本幕（不输出 <undercurrent> 或 <!-- MKW_UC_DONE -->，仅在整条回复最末尾附带一行不可见注释：<!-- MKW_UC_DEFER: 20字内简短顺延理由 -->）；若当下时机契合，则正常演出。${c.deferOnIntimate ? '【肉戏顺延已开启】若本楼主线正处于亲密/欢好戏份，直接顺延本幕（输出 <!-- MKW_UC_DEFER: 亲密戏顺延 -->），严禁在本楼输出暗流。' : ''}`
+          : (c.deferOnIntimate ? '- 【肉戏顺延已开启】若本楼主线正处于亲密/欢好戏份，直接顺延本幕（不输出 <undercurrent>，仅在回复最末尾输出 <!-- MKW_UC_DEFER: 亲密戏顺延 -->），严禁在本楼输出暗流。' : ''),
         '- 【单轮局部豁免与防重接管】正文主线严格遵循当前楼层的语言、人称与文风基调，严禁破坏主预设原有的状态栏、思维链（<thinking> 等）或格式标签；仅在 <undercurrent> 标签内部临时豁免“锁定主角视角”限制，写完即刻回归主角视角。若主预设自带“平行世界 / 群像指导 / 世界动态 / 每楼小剧场”等同类板块，本轮请由 <undercurrent> 统一承接异处群像描写，暂不额外另开同类板块，避免重复。',
         singleDualHint,
         `- 【固定文末位置与严禁标签外引子红线】请务必先把本楼完整的主线正文全部写完，再将本段群像暗流统一放在【本楼正常主线正文的末尾】（不要插在主线正文半路打断阅读流，也不要破坏主预设底部的状态栏/选项块），并用 <undercurrent title="4-8字不含剧透的意象小标题" time="本幕剧情内时间坐标（如4月17日下午/三日前雨夜/与主线同步，无日期卡写相对时段）" summary="${summarySpec}">...</undercurrent> 完整包裹（${softBlockHint}本段暗流字数要求：${wcRule}）。`,
@@ -60861,21 +60916,20 @@ const MKW_Undercurrent = (() => {
 
     if (factSheet) parts.push(factSheet);
 
+    const intimateClause = c.deferOnIntimate ? '（已开启肉戏顺延：若本楼正处亲密/欢好戏份，直接顺延）' : '';
     if (pd.isConvergence) {
       parts.push([
-        '【本轮二选一门控闭环（交汇或顺延完全对等，严禁静默遗漏）】',
-        '下笔前请先独立过三项交汇门槛：① 玩家本轮输入未导致交汇前提失效或偏离；② 本楼主线并非亲密欢好、情感高潮或不宜打断的连贯戏；③ 融入交汇内容不会破坏当楼阅读体验。',
-        `- 三项全过 → 交汇落盘：将本幕内容自然融入正常主线正文（不用 <undercurrent> 包裹），并在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）附带一行不可见 HTML 注释回执：<!-- MKW_UC_DONE: ${summaryLenRule}（电报式硬事实，保留人物/地点/行动/局势变化/道具伏笔） -->。`,
-        '- 任一项勉强或不符 → 顺延本幕：不写交汇戏，仅在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）输出一行不可见 HTML 注释回执：<!-- MKW_UC_DEFER: 20字内具体顺延理由 -->。',
-        '⚠️ 顺延与交汇完全等价，绝不扣分；仅禁止既不落盘也不附顺延注释的静默遗漏。',
+        '【本轮自主决策闭环（交汇或顺延完全对等，严禁静默遗漏）】',
+        `请结合本轮玩家输入、主线节奏与本幕时间节点，自主决定交汇或顺延${intimateClause}：`,
+        `- 适合本楼 → 交汇落盘：将本幕内容自然融入正常主线正文（不用 <undercurrent> 包裹），并在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）附带一行不可见 HTML 注释回执：<!-- MKW_UC_DONE: ${summaryLenRule}（电报式硬事实，保留人物/地点/行动/局势变化/道具伏笔） -->。`,
+        '- 更宜顺延 → 顺延本幕：不写交汇戏，仅在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）输出一行不可见 HTML 注释回执：<!-- MKW_UC_DEFER: 20字内具体顺延理由 -->。',
       ].join('\n'));
     } else {
       parts.push([
-        '【本轮二选一门控闭环（演或顺延完全对等，严禁静默遗漏）】',
-        '下笔前请先独立过三项切镜门槛：① 玩家本轮输入未导致本幕前提失效或冲突；② 本楼主线并非亲密欢好、情感高潮或高密度连续对话；③ 切出异处镜头不会破坏当楼阅读余韵。',
-        `- 三项全过 → 演出本幕：写完完整主线正文后，在【主线正文末尾、底部状态栏/仪表盘/选项块之前】独立成段输出 <undercurrent title="4-8字意象小标题" time="剧情内时间坐标" summary="${summaryLenRule}（电报式硬事实，保留人物/地点/行动/局势变化/道具伏笔）">...</undercurrent>（字数参考：${wcRule}）。`,
-        '- 任一项勉强或不符 → 顺延本幕：不输出 <undercurrent>，仅在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）输出一行不可见 HTML 注释回执：<!-- MKW_UC_DEFER: 20字内具体顺延理由 -->。',
-        '⚠️ 顺延与演出完全等价，绝不扣分；仅禁止既不写标签也不附顺延注释的静默遗漏。',
+        '【本轮自主决策闭环（演出或顺延完全对等，严禁静默遗漏）】',
+        `请结合本轮玩家输入、主线节奏与本幕时间节点，自主决定演出或顺延${intimateClause}：`,
+        `- 适合本楼 → 演出本幕：写完完整主线正文后，在【主线正文末尾、底部状态栏/仪表盘/选项块之前】独立成段输出 <undercurrent title="4-8字意象小标题" time="剧情内时间坐标" summary="${summaryLenRule}（电报式硬事实，保留人物/地点/行动/局势变化/道具伏笔）">...</undercurrent>（字数参考：${wcRule}）。`,
+        '- 更宜顺延 → 顺延本幕：不输出 <undercurrent>，仅在整条回复最末尾（所有状态栏/仪表盘/折叠面板之外）输出一行不可见 HTML 注释回执：<!-- MKW_UC_DEFER: 20字内具体顺延理由 -->。',
       ].join('\n'));
     }
 
@@ -60963,8 +61017,9 @@ const MKW_Undercurrent = (() => {
   function reconcileRollback(st, opts = {}) {
     const chat = getStChatArray();
     const curLen = chat.length;
-    if (!st) return false;
+    if (!st || curLen === 0) return false;
     let changed = false;
+    let stateNormalized = false;
 
     if (Array.isArray(st.arcHistory) && st.arcHistory.length > 0) {
       const kept = st.arcHistory.filter((h) => !Number.isInteger(h.floorIndex) || h.floorIndex < curLen);
@@ -61004,8 +61059,10 @@ const MKW_Undercurrent = (() => {
         }
       }
     }
-    if (st.pendingDirective && syncDeferHistoryWithFloors(st.pendingDirective, Math.max(0, curLen - 1))) {
-      changed = true;
+    if (st.pendingDirective) {
+      const deferSync = syncDeferHistoryWithFloors(st.pendingDirective, Math.max(0, curLen - 1), { returnDetail: true });
+      if (deferSync.pruned) changed = true;
+      else if (deferSync.normalized) stateNormalized = true;
     }
     if (st.floorState) {
       const curAiFloorsRb = countAiFloors();
@@ -61101,6 +61158,8 @@ const MKW_Undercurrent = (() => {
       saveScopeState(st);
       syncInjectionChannel();
       if (!opts?.silentEmit) emitChanged({ reason: 'rollback' });
+    } else if (stateNormalized) {
+      saveScopeState(st);
     }
     return changed;
   }
@@ -61119,6 +61178,11 @@ const MKW_Undercurrent = (() => {
       arcId: queue?.arcId || '',
       isConvergence,
       beatIntent: beat.beatIntent || '',
+      deferHistory: [],
+      deferCount: 0,
+      lastDeferFloor: null,
+      lastDeferKind: '',
+      lastDeferReason: '',
       status: 'armed',
       createdAt: safeNow(),
     };
@@ -61379,7 +61443,7 @@ const MKW_Undercurrent = (() => {
         ? `\n【本卷已演完落盘幕次（完整实写摘要）】\n${consumedBeatsForInspect.map((b) => `- 第${b.beatIndex}幕《${b.title}》${b.floorIndex ? `（第${b.floorIndex}楼${b.landedCanon ? '·正史落盘' : ''}）` : ''}${b.technique ? `[${b.technique}]` : ''}：${b.summary || '（无摘要）'}`).join('\n')}`
         : '\n【本卷已演完落盘幕次】暂无（尚未消费任何幕次）。';
       const inspectDeferHint = st.pendingDirective && (Number(st.pendingDirective.deferCount) || 0) >= 1
-        ? `\n【顺延实况】当前待发幕《${st.pendingDirective.title}》已顺延 ${st.pendingDirective.deferCount} 楼${st.pendingDirective.lastDeferReason ? `（正文模型顺延理由：${st.pendingDirective.lastDeferReason}）` : ''}。请先辨别原因：若只是玩家正在亲密互动/激战/长对话等暂时不方便打断，优先 keep 原样等待；若玩家已主动转向新剧情导致旧线错位，请果断 revise。`
+        ? `\n【顺延实况】当前待发幕《${st.pendingDirective.title}》已顺延 ${st.pendingDirective.deferCount} 楼${st.pendingDirective.lastDeferReason ? `（最近顺延理由：${st.pendingDirective.lastDeferReason}）` : ''}。请结合当前剧情时间线自行判断：若原幕仍具时效且仅在等待合适窗口，可 keep；若剧情已推进偏离或原定时间节点已过，请果断 revise 调整。`
         : '';
       const modeInstruction = isInspect && remainingBeats.length > 0
         ? `【巡检与校准模式】当前长线卷轴《${st.queue.title || '未命名卷轴'}》共有 ${st.queue.beats.length} 幕，已演完 ${consumedBeatsForInspect.length} 幕，还剩 ${remainingBeats.length} 幕未演完：${inspectConsumedBlock}${inspectDeferHint}\n\n【尚未注入的剩余幕次】\n${remainingBeats.map((b) => `- 第${b.beatIndex}幕《${b.title}》${[b.technique, b.timeTag].filter(Boolean).length ? `（${[b.technique, b.timeTag].filter(Boolean).join(' · ')}）` : ''}${b.isConvergence ? '[交汇幕]' : ''}：\n  ${b.directorText}`).join('\n')}\n\n【必须执行 revise 改写的红线（满足任一即果断改写，严禁习惯性偷懒 keep）】\n1) 主角在最新正文中已提前碰破、解决或破坏了剩余幕次的锚点/悬念；\n2) 关键牵涉人物的位置、生死、阵营或关系发生突变；\n3) 上述“已演完实写摘要”与剩余幕次的原定剧本产生明显偏差或更好的因果接力机会；\n4) 玩家已主动输入新方向/新地点/新事件（或顺延理由表明主线已转向），导致原定剩余幕次与玩家兴致偏离——【玩家转向优先准则】严禁把玩家强行拉回旧线！请用 revise 二选一：① 顺水推舟把剩余幕次改写成贴合玩家新方向的发展；② 若旧线已与玩家新剧情无关，将剩余队列收敛为 1 幕纯幕后独立收官（isConvergence:false）体面归档进账本，把舞台彻底还给玩家（注：若顺延仅因玩家在亲密戏/长互动中暂时未推进，则直接 keep 耐心等待，不必乱改）。\n\n无论 keep 还是 revise，必须先在 directorReasoning 完成巡检三步硬核对：① 主角与涉事人物实时坐标核对 ② 逐幕比对剩余锚点/关系/时机是否穿帮或可更好接力 ③ 给出 keep 或 revise 结论。若无需改动，也可顺手在 ledgerUpdates 中结案或单幕翻牌已揭晓旧伏笔。返回 JSON：{"directorReasoning":"巡检三步硬核对（1.实时坐标核对 2.逐幕锚点与关系校验 3.结论）","action":"keep","note":"简要说明为何无需改动",${ledgerUpdateHint}}；\n若需要改写剩余幕次（已演完幕次会自动锁定保留，只输出剩余幕次），返回 JSON：{"directorReasoning":"巡检三步硬核对（1.实时坐标核对 2.指出偏离点与改写理由 3.改写方案）","action":"revise","arcTitle":"${String(st.queue.title || '暗流卷轴').replace(/"/g, '\\"')}",${ledgerUpdateHint},"beats":[{"beatIndex":${consumedBeatsForInspect.length + 1},"lens":"镜头类型名","technique":"所用叙事技法","timeTag":"倒叙/前史写过去跨度(如数日前/数年前)；其余推进或呼吸幕写自然事件阶段或相对时段(严禁写具体钟点，亦不必套固定起承转合序号)","title":"4-8字意象小标题","anchor":"具体实体锚点","isConvergence":false,"beatIntent":"pending(暗雷待揭晓)|world(独立世态/他者成长)","directorText":"${outlineSpec}"}, ...]}`
@@ -61471,46 +61535,134 @@ const MKW_Undercurrent = (() => {
       if (parsed && parsed.action === 'keep') {
         st.floorState.lastCheckFloor = curAiFloors;
         st.floorState.totalTriggered = (Number(st.floorState.totalTriggered) || 0) + 1;
+        const curArcTitleBeforeKeep = String(st.queue?.title || '当前卷轴');
         const resolvedInKeep = parsed.ledgerUpdates ? applyLedgerUpdatesFromPlan(st, parsed.ledgerUpdates) : [];
-        const keepNote = String(parsed.note || '当前长线队列与最新正文契合，继续等待落子。');
-        const resolvedNote = resolvedInKeep.length > 0 ? `（顺手结案：${resolvedInKeep.join('、')}）` : '';
+        const currentArcClosed = Boolean(
+          resolvedInKeep.length > 0
+          && st.queue
+          && Array.isArray(st.queue.beats)
+          && st.queue.beats.every((b) => b.status === 'consumed')
+          && !st.pendingDirective
+        );
+        if (currentArcClosed) {
+          const cdRounds = Number.isFinite(Number(c.arcCooldownRounds)) ? Math.max(0, Math.round(Number(c.arcCooldownRounds))) : 2;
+          if (cdRounds > 0) {
+            st.floorState.cooldownStartFloor = curAiFloors;
+            st.floorState.cooldownUntilFloor = curAiFloors + cdRounds;
+          }
+        }
+        const resolvedTag = resolvedInKeep.length > 0 ? ` · 结案${resolvedInKeep.length}条` : '';
         appendWorkLog(st, {
           kind: 'inspect',
-          title: resolvedInKeep.length > 0 ? `巡检通过 · 顺手结案 ${resolvedInKeep.length} 条旧线` : `巡检通过 · 保留原队列`,
-          summary: `${keepNote}${resolvedNote}`,
+          title: currentArcClosed
+            ? `巡检提前结案：《${curArcTitleBeforeKeep}》（已清理后续幕次）`
+            : `巡检未改动：《${curArcTitleBeforeKeep}》${resolvedTag}`,
+          summary: '',
         });
         saveScopeState(st);
-        if (resolvedInKeep.length > 0) syncInjectionChannel();
+        if (resolvedInKeep.length > 0 || currentArcClosed) syncInjectionChannel();
         emitChanged({ reason: 'inspect_keep' });
-        if (triggerSource === 'auto') showUcPill('success', resolvedInKeep.length > 0 ? `✓ 巡检通过 · 已结案${resolvedInKeep.length}条` : '✓ 巡检通过 · 保留原队列', 1800);
-        if (triggerSource === 'manual') notifyToast(`🌊 暗流巡检完成：当前队列无需改写${resolvedNote}`);
-        return { action: 'keep', resolvedTitles: resolvedInKeep };
+        if (triggerSource === 'auto') showUcPill('success', currentArcClosed ? '✓ 巡检已提前结案' : (resolvedInKeep.length > 0 ? `✓ 巡检未改动 · 已结案${resolvedInKeep.length}条` : '✓ 巡检未改动'), 1800);
+        if (triggerSource === 'manual') notifyToast(currentArcClosed ? `🌊 暗流巡检已提前结案《${curArcTitleBeforeKeep}》，后续幕次已清理` : `🌊 暗流巡检完成：未改动${resolvedTag}`);
+        return { action: 'keep', resolvedTitles: resolvedInKeep, currentArcClosed };
+      }
+
+      if (parsed && parsed.action === 'revise' && (!Array.isArray(parsed.beats) || parsed.beats.length === 0) && parsed.ledgerUpdates) {
+        const curArcTitleBeforeClose = String(st.queue?.title || '当前卷轴');
+        const resolvedInEmptyRevise = applyLedgerUpdatesFromPlan(st, parsed.ledgerUpdates);
+        if (resolvedInEmptyRevise.length > 0) {
+          st.floorState.lastCheckFloor = curAiFloors;
+          st.floorState.totalTriggered = (Number(st.floorState.totalTriggered) || 0) + 1;
+          const cdRounds = Number.isFinite(Number(c.arcCooldownRounds)) ? Math.max(0, Math.round(Number(c.arcCooldownRounds))) : 2;
+          if (cdRounds > 0 && !st.pendingDirective) {
+            st.floorState.cooldownStartFloor = curAiFloors;
+            st.floorState.cooldownUntilFloor = curAiFloors + cdRounds;
+          }
+          appendWorkLog(st, {
+            kind: 'inspect',
+            title: `巡检提前结案：《${curArcTitleBeforeClose}》（已清理后续幕次）`,
+            summary: '',
+          });
+          saveScopeState(st);
+          syncInjectionChannel();
+          emitChanged({ reason: 'inspect_early_close' });
+          if (triggerSource === 'auto') showUcPill('success', '✓ 巡检已提前结案', 1800);
+          if (triggerSource === 'manual') notifyToast(`🌊 暗流巡检已提前结案《${curArcTitleBeforeClose}》，后续幕次已清理`);
+          return { action: 'early_close', resolvedTitles: resolvedInEmptyRevise };
+        }
       }
 
       if (parsed && (parsed.action === 'create_arc' || parsed.action === 'revise') && Array.isArray(parsed.beats) && parsed.beats.length > 0) {
-        const arcId = parsed.action === 'revise' && st.queue?.arcId ? st.queue.arcId : uid('arc');
-        const consumedPrefix = parsed.action === 'revise' && Array.isArray(st.queue?.beats)
+        const isRevise = parsed.action === 'revise';
+        const arcId = isRevise && st.queue?.arcId ? st.queue.arcId : uid('arc');
+        const consumedPrefix = isRevise && Array.isArray(st.queue?.beats)
           ? st.queue.beats.filter((b) => b.status === 'consumed')
           : [];
-        const newBeats = parsed.beats.map((b, idx) => ({
-          id: uid('beat'),
-          beatIndex: consumedPrefix.length + idx + 1,
-          stageLabel: '',
-          lens: normalizeLensToCheckedPool(b.lens, c),
-          technique: String(b.technique || '').slice(0, 24),
-          timeTag: String(b.timeTag || '').slice(0, 32),
-          title: String(b.title || `暗流第${idx + 1}幕`).slice(0, 32),
-          anchor: String(b.anchor || '').slice(0, 120),
-          isConvergence: Boolean(b.isConvergence),
-          beatIntent: (String(b.beatIntent || '').toLowerCase().includes('world') || String(b.beatIntent || '').includes('独立')) ? 'world' : (String(b.beatIntent || '').toLowerCase().includes('pending') ? 'pending' : ''),
-          directorText: String(b.directorText || '').trim(),
-          status: 'pending',
-          floorIndex: null,
-          swipeId: null,
-          summary: '',
-        })).filter((b) => b.directorText);
+        const prevRemainingBeats = isRevise && Array.isArray(st.queue?.beats)
+          ? st.queue.beats.filter((b) => b.status !== 'consumed')
+          : [];
+        const newBeats = parsed.beats.map((b, idx) => {
+          const realBeatIdx = consumedPrefix.length + idx + 1;
+          return {
+            id: uid('beat'),
+            beatIndex: realBeatIdx,
+            stageLabel: '',
+            lens: normalizeLensToCheckedPool(b.lens, c),
+            technique: String(b.technique || '').slice(0, 24),
+            timeTag: String(b.timeTag || '').slice(0, 32),
+            title: String(b.title || `暗流第${realBeatIdx}幕`).slice(0, 32),
+            anchor: String(b.anchor || '').slice(0, 120),
+            isConvergence: Boolean(b.isConvergence),
+            beatIntent: (String(b.beatIntent || '').toLowerCase().includes('world') || String(b.beatIntent || '').includes('独立')) ? 'world' : (String(b.beatIntent || '').toLowerCase().includes('pending') ? 'pending' : ''),
+            directorText: String(b.directorText || '').trim(),
+            status: 'pending',
+            floorIndex: null,
+            swipeId: null,
+            summary: '',
+          };
+        }).filter((b) => b.directorText);
 
         if (newBeats.length > 0) {
+          const normCmp = (s) => String(s || '').trim().replace(/\s+/g, ' ');
+          const diffItems = [];
+          if (isRevise) {
+            const maxLen = Math.max(prevRemainingBeats.length, newBeats.length);
+            for (let di = 0; di < maxLen; di++) {
+              const oldB = prevRemainingBeats[di] || null;
+              const newB = newBeats[di] || null;
+              const same = Boolean(
+                oldB && newB
+                && normCmp(oldB.title) === normCmp(newB.title)
+                && Boolean(oldB.isConvergence) === Boolean(newB.isConvergence)
+                && normCmp(oldB.directorText) === normCmp(newB.directorText)
+              );
+              if (!same) {
+                diffItems.push({
+                  beatIndex: Number(newB?.beatIndex || oldB?.beatIndex || (consumedPrefix.length + di + 1)),
+                  before: oldB ? { title: oldB.title || '', isConvergence: Boolean(oldB.isConvergence), directorText: oldB.directorText || '' } : null,
+                  after: newB ? { title: newB.title || '', isConvergence: Boolean(newB.isConvergence), directorText: newB.directorText || '' } : null,
+                });
+              }
+            }
+            if (diffItems.length === 0) {
+              st.floorState.lastCheckFloor = curAiFloors;
+              st.floorState.totalTriggered = (Number(st.floorState.totalTriggered) || 0) + 1;
+              const resolvedNoDiff = parsed.ledgerUpdates ? applyLedgerUpdatesFromPlan(st, parsed.ledgerUpdates) : [];
+              const resolvedTag = resolvedNoDiff.length > 0 ? ` · 结案${resolvedNoDiff.length}条` : '';
+              appendWorkLog(st, {
+                kind: 'inspect',
+                title: `巡检未改动：《${st.queue?.title || '当前卷轴'}》${resolvedTag}`,
+                summary: '',
+              });
+              saveScopeState(st);
+              if (resolvedNoDiff.length > 0) syncInjectionChannel();
+              emitChanged({ reason: 'inspect_keep' });
+              if (triggerSource === 'auto') showUcPill('success', '✓ 巡检未改动', 1800);
+              if (triggerSource === 'manual') notifyToast(`🌊 暗流巡检完成：未改动${resolvedTag}`);
+              return { action: 'keep', resolvedTitles: resolvedNoDiff };
+            }
+          }
+
           st.floorState.lastCheckFloor = curAiFloors;
           st.floorState.totalTriggered = (Number(st.floorState.totalTriggered) || 0) + 1;
           st.queue = {
@@ -61520,7 +61672,34 @@ const MKW_Undercurrent = (() => {
             beats: consumedPrefix.concat(newBeats),
             updatedAt: safeNow(),
           };
-          applyLedgerUpdatesFromPlan(st, parsed.ledgerUpdates);
+          const resolvedInArc = applyLedgerUpdatesFromPlan(st, parsed.ledgerUpdates);
+          const currentArcClosedInRevise = Boolean(
+            isRevise
+            && resolvedInArc.length > 0
+            && st.queue
+            && Array.isArray(st.queue.beats)
+            && st.queue.beats.every((b) => b.status === 'consumed')
+            && !st.pendingDirective
+          );
+          if (currentArcClosedInRevise) {
+            const cdRounds = Number.isFinite(Number(c.arcCooldownRounds)) ? Math.max(0, Math.round(Number(c.arcCooldownRounds))) : 2;
+            if (cdRounds > 0) {
+              st.floorState.cooldownStartFloor = curAiFloors;
+              st.floorState.cooldownUntilFloor = curAiFloors + cdRounds;
+            }
+            appendWorkLog(st, {
+              kind: 'inspect',
+              title: `巡检提前结案：《${st.queue.title}》（已清理后续幕次）`,
+              summary: '',
+            });
+            saveScopeState(st);
+            syncInjectionChannel();
+            emitChanged({ reason: 'inspect_early_close' });
+            if (triggerSource === 'auto') showUcPill('success', '✓ 巡检已提前结案', 1800);
+            if (triggerSource === 'manual') notifyToast(`🌊 暗流巡检已提前结案《${st.queue.title}》，后续幕次已清理`);
+            return { action: 'early_close', resolvedTitles: resolvedInArc };
+          }
+
           const arcLedgerTitle = (st.queue && st.queue.title) ? st.queue.title : ((parsed.ledgerThread && parsed.ledgerThread.title) ? parsed.ledgerThread.title : '暗流新卷');
           if (arcLedgerTitle) {
             upsertLedgerThread(st, {
@@ -61535,7 +61714,7 @@ const MKW_Undercurrent = (() => {
               source: triggerSource === 'auto' ? '后台自动规划' : '手动规划',
             });
           }
-          if (parsed.action !== 'revise') {
+          if (!isRevise) {
             if (!Array.isArray(st.recentArcStyles)) st.recentArcStyles = [];
             const usedTechs = Array.from(new Set(newBeats.map((b) => String(b.technique || '').trim()).filter(Boolean))).slice(0, 6);
             st.recentArcStyles.push({
@@ -61547,20 +61726,31 @@ const MKW_Undercurrent = (() => {
             if (st.recentArcStyles.length > 4) st.recentArcStyles = st.recentArcStyles.slice(-4);
           }
           const armed = armBeatAsPending(st, newBeats[0], st.queue, triggerSource);
+          const firstIdx = Number(newBeats[0].beatIndex) || 1;
+          const lastIdx = Number(newBeats[newBeats.length - 1].beatIndex) || firstIdx;
+          const firstOrd = formatBeatOrdinal(firstIdx);
+          const reviseRangeText = firstIdx === lastIdx
+            ? `改写第${firstIdx}幕 / 共${st.queue.totalBeats}幕`
+            : `改写第${firstIdx}–${lastIdx}幕 / 共${st.queue.totalBeats}幕`;
           appendWorkLog(st, {
             kind: triggerSource === 'auto' ? 'auto' : 'manual',
-            title: `${parsed.action === 'revise' ? '巡检改写卷轴' : '生成长线卷轴'}：《${st.queue.title}》（${newBeats.length}幕）`,
-            summary: `首幕《${newBeats[0].title}》${armed?.status === 'armed' ? '已武装待注入下一楼' : '已生成草稿待预览'}。`,
-            detail: (parsed.directorReasoning ? `【导播思考】${String(parsed.directorReasoning).slice(0, 420)}\n\n` : '') + newBeats[0].directorText,
+            title: isRevise
+              ? `巡检改写卷轴：《${st.queue.title}》（${reviseRangeText}）`
+              : `生成长线卷轴：《${st.queue.title}》（共${st.queue.totalBeats}幕）`,
+            summary: `${firstOrd}《${newBeats[0].title}》${armed?.status === 'armed' ? '已武装待注入下一楼' : '已生成草稿待预览'}。`,
+            detail: isRevise ? '' : ((parsed.directorReasoning ? `【导播思考】${String(parsed.directorReasoning).slice(0, 420)}\n\n` : '') + newBeats[0].directorText),
+            diffItems: isRevise ? diffItems : null,
           });
           saveScopeState(st);
           syncInjectionChannel();
           emitChanged({ reason: 'generated_arc' });
           if (triggerSource === 'auto') {
-            showUcPill('success', parsed.action === 'revise' ? `✓ 巡检改写 ${newBeats.length} 幕` : `✓ 新暗流 ${newBeats.length} 幕就绪`, 2200);
+            showUcPill('success', isRevise ? `✓ 巡检改写 ${diffItems.length} 幕` : `✓ 新暗流 ${newBeats.length} 幕就绪`, 2200);
           }
           notifyToast(armed?.status === 'armed'
-            ? `🌊 暗流卷轴《${st.queue.title}》已就绪，首幕已静默注入下一楼`
+            ? (isRevise
+              ? `🌊 暗流卷轴《${st.queue.title}》已校准，${firstOrd}已静默注入下一楼`
+              : `🌊 暗流卷轴《${st.queue.title}》已就绪，首幕已静默注入下一楼`)
             : `🌊 暗流卷轴《${st.queue.title}》已生成草稿，请在策划→暗流预览确认`);
           return st.queue;
         }
@@ -61597,6 +61787,11 @@ const MKW_Undercurrent = (() => {
           arcId: singleArcId,
           isConvergence: Boolean(singleBeat.isConvergence),
           beatIntent: (String(singleBeat.beatIntent || '').toLowerCase().includes('world') || String(singleBeat.beatIntent || '').includes('独立')) ? 'world' : (String(singleBeat.beatIntent || '').toLowerCase().includes('pending') ? 'pending' : ''),
+          deferHistory: [],
+          deferCount: 0,
+          lastDeferFloor: null,
+          lastDeferKind: '',
+          lastDeferReason: '',
           status: 'armed',
           createdAt: safeNow(),
         };
@@ -61761,6 +61956,37 @@ const MKW_Undercurrent = (() => {
     return created;
   }
 
+  function pruneQueueForResolvedArc(st, resolvedArcId, resolvedTitle) {
+    if (!st) return 0;
+    let prunedCount = 0;
+    const normTitle = String(resolvedTitle || '').trim();
+    const matchesQueue = Boolean(
+      st.queue
+      && ((resolvedArcId && st.queue.arcId && st.queue.arcId === resolvedArcId)
+        || (normTitle && st.queue.title && String(st.queue.title).trim() === normTitle))
+    );
+    if (matchesQueue && Array.isArray(st.queue.beats)) {
+      const kept = st.queue.beats.filter((b) => b && b.status === 'consumed');
+      prunedCount = st.queue.beats.length - kept.length;
+      if (prunedCount > 0) {
+        st.queue.beats = kept;
+        st.queue.totalBeats = kept.length;
+        st.queue.updatedAt = safeNow();
+      }
+    }
+    const matchesPending = Boolean(
+      st.pendingDirective
+      && (matchesQueue
+        || (resolvedArcId && st.pendingDirective.arcId && st.pendingDirective.arcId === resolvedArcId)
+        || (normTitle && (String(st.pendingDirective.ledgerTitle || '').trim() === normTitle || String(st.pendingDirective.title || '').trim() === normTitle)))
+    );
+    if (matchesPending) {
+      st.pendingDirective = null;
+      clearInjectionChannel();
+    }
+    return prunedCount;
+  }
+
   function applyLedgerUpdatesFromPlan(st, updates) {
     const resolvedTitles = [];
     if (!st || !updates || typeof updates !== 'object') return resolvedTitles;
@@ -61787,6 +62013,7 @@ const MKW_Undercurrent = (() => {
           beatsLog: settledBeats,
           resolvedAt: safeNow(),
         });
+        pruneQueueForResolvedArc(st, item.arcId, item.title);
       } else {
         const msHit = (st.ledger.milestones || []).find((m) => m && (m.title === tName || m.id === tName));
         if (msHit && Array.isArray(msHit.beatsLog) && getThreadBeatStats(msHit).pending > 0) {
@@ -61850,6 +62077,7 @@ const MKW_Undercurrent = (() => {
       resolvedAt: safeNow(),
       updatedAt: safeNow(),
     });
+    pruneQueueForResolvedArc(st, item.arcId, item.title);
     try {
       if (typeof MKW_BackstageLedger !== 'undefined' && typeof MKW_BackstageLedger.record === 'function') {
         const charName = (typeof getCurrentCharInfo === 'function' ? getCurrentCharInfo()?.name : '') || '';
@@ -62342,6 +62570,11 @@ const MKW_Undercurrent = (() => {
       beatIndex: 1,
       arcId: armArcId,
       isConvergence: Boolean(isConvergence),
+      deferHistory: [],
+      deferCount: 0,
+      lastDeferFloor: null,
+      lastDeferKind: '',
+      lastDeferReason: '',
       status: 'armed',
       createdAt: safeNow(),
     };
@@ -63723,46 +63956,11 @@ const MKW_Undercurrent = (() => {
           }
         }
 
-        // 5) v2.6.12: 可选「底部通用尾锚提醒」（默认关闭）：仅当开关开启、本轮有待发导播、且导播单后面还压着其他预设 system 块时，
-        //    倒序避让末尾所有 assistant(预填) 与 user(触发/发言)，在最后一个 system 块之后独立插入一条 4 行 system 提醒，零侵入原消息内容
+        // 5) 清理旧版残留底部尾锚块（v2.7.8 已移除底部通用尾锚注入，避免重复干扰正文模型判断）
         for (let ti = chatArr.length - 1; ti >= 0; ti--) {
           const it = chatArr[ti];
           if (it && it.role === 'system' && typeof it.content === 'string' && it.content.indexOf(UC_TAIL_START) >= 0 && it.content.indexOf(UC_TAIL_END) >= 0) {
             chatArr.splice(ti, 1);
-          }
-        }
-        if (c.tailAnchorEnabled && pdCur && (pdCur.status === 'armed' || pdCur.status === 'injected')) {
-          const curMainIdx = chatArr.findIndex((it) => isStandaloneUcPromptItem(it) || hasEmbeddedUcPromptBlock(it));
-          let cursor = chatArr.length - 1;
-          while (cursor >= 0 && chatArr[cursor] && chatArr[cursor].role === 'assistant') cursor--;
-          while (cursor >= 0 && chatArr[cursor] && chatArr[cursor].role === 'user') cursor--;
-          let lastSysIdx = -1;
-          for (let si = cursor; si >= 0; si--) {
-            if (chatArr[si] && chatArr[si].role === 'system') {
-              lastSysIdx = si;
-              break;
-            }
-          }
-          if (lastSysIdx >= 0 && (curMainIdx < 0 || lastSysIdx > curMainIdx)) {
-            const titleHint = pdCur.title ? `（${String(pdCur.title).trim()}）` : '';
-            const tailText = pdCur.isConvergence
-              ? [
-                  UC_TAIL_START,
-                  `【本轮暗流交汇门控提醒】上文已下发本轮交汇幕导播单${titleHint}。先独立核对三项门槛（前提未失效、非亲密/高潮连贯戏、不破坏当楼体验），交汇与顺延完全等价：`,
-                  '- 三项全过 → 交汇落盘：自然融入正常主线正文（不用 <undercurrent> 包裹），并在整条回复最末尾附带不可见注释：<!-- MKW_UC_DONE: 电报式硬事实摘要 -->；',
-                  '- 任一项勉强或不符 → 安心顺延：不写交汇戏，仅在整条回复最末尾输出一行不可见注释：<!-- MKW_UC_DEFER: 20字内顺延理由 -->；',
-                  '（顺延与交汇完全等价，绝不扣分；仅禁止两者皆无的静默遗漏。）',
-                  UC_TAIL_END,
-                ].join('\n')
-              : [
-                  UC_TAIL_START,
-                  `【本轮暗流门控提醒】上文已下发本轮暗流导播单${titleHint}。先独立核对三项门槛（前提未失效、非亲密/高潮/高密度连贯对话、不破坏当楼余韵），演出与顺延完全等价：`,
-                  '- 三项全过 → 演出本幕：紧接主线正文末尾（底部附属面板/选项块之前）独立成段输出完整 <undercurrent title="4-8字意象小标题" time="剧情内时间坐标" summary="电报式硬事实摘要">...</undercurrent>；',
-                  '- 任一项勉强或不符 → 安心顺延：不输出标签，仅在整条回复最末尾（所有折叠面板之外）输出一行不可见注释：<!-- MKW_UC_DEFER: 20字内顺延理由 -->；',
-                  '（顺延与演出完全等价，绝不扣分；仅禁止两者皆无的静默遗漏。）',
-                  UC_TAIL_END,
-                ].join('\n');
-            chatArr.splice(lastSysIdx + 1, 0, { role: 'system', content: tailText });
           }
         }
       }
@@ -64411,7 +64609,9 @@ const MKW_Undercurrent = (() => {
     addListener([et.GENERATION_ENDED, 'generation_ended', 'GENERATION_ENDED'], handleGenerationEnded);
     addListener([et.CHARACTER_MESSAGE_RENDERED, 'character_message_rendered', 'CHARACTER_MESSAGE_RENDERED'], (fl) => {
       scheduleBeautifyDom(false, 100);
-      scheduleConsumeCheck(typeof fl === 'number' ? fl : -1, 140);
+      const floorNum = typeof fl === 'number' ? fl : -1;
+      if (floorNum >= 0 && isHostRedrawSuppressed(floorNum)) return;
+      scheduleConsumeCheck(floorNum, 140);
     });
     addListener([et.MESSAGE_SWIPED, 'message_swiped', 'MESSAGE_SWIPED'], (fl) => {
       reconcileDetachedForSwipeOrUpdate(typeof fl === 'number' ? fl : -1);
@@ -64480,7 +64680,7 @@ const MKW_Undercurrent = (() => {
     softblock: '总结软拦截：在暗流标签内附带隐藏注释，提醒第三方总结/填表插件不要把非主角亲历的暗流写入主角个人记忆。',
     factsheet: '账本底表常驻：即使当前无待发导播单，也以阅后即焚系统提示向正文模型附带未结案活线摘要（严禁未卜先知，仅在审问/搜证时按事实揭晓；揭晓完毕后可自动结案移出底表）。',
     whitelistpatch: '标签白名单修补（默认关闭，与底部尾锚独立）：仅当主预设尾部写死了「闭合输出标签白名单」（如 subsequent_payload_tags / allowed_tags 等数组或明文白名单）导致模型不敢输出 <undercurrent> 时开启。开启后仅在非交汇待发轮的内存请求副本中，将 "<undercurrent>" 干净放行进白名单，绝不修改原预设、不触碰交汇幕。',
-    tailanchor: '底部通用尾锚（默认关闭，与白名单修补独立）：仅在长预设尾部（导播单之后还压着大量预设系统提示词）容易导致模型遗忘暗流时开启。开启后，工坊会在最后一个 system 块之后、末尾 user/assistant 破限预填之前独立插入一条 4 行对等二选一提醒，不修改任何原消息内容。',
+    deferintimate: '肉戏顺延（默认关闭）：勾选后，当主线处于亲密/欢好戏份时禁止写入暗流并自动顺延；未勾选时不做硬性限制，由正文模型结合当下剧情节奏与时间节点自行判断是否顺延。',
     cot: '通用暗流思维链（一键复制）：长上下文或严苛预设下模型思考漏看/漏写暗流时使用。点「📋 思维链」复制后，可手动贴入主预设的思考区，或去「统筹」页让统筹按当前预设风格无损缝合（统筹与策划均已掌握这份完整模板）。',
     wb: '暗流外挂世界书（按角色卡独立）：主要用于防止第三方剧情推进/状态栏预设读不到暗流事实底表、导致后续剧情收不回伏笔。开启后同步至「<主书名>_暗流事实底表」（60 固定槽位）并对正文去重；关闭则切回工坊内置底表直注。切卡仅自动扫描，绝不自动新建。',
   };
@@ -64945,14 +65145,48 @@ const MKW_Undercurrent = (() => {
               ? '<div class="tr-muted" style="font-size:11px;padding:2px 0;">暂无独立工作记录。</div>'
               : st.workLogs.slice().reverse().map((log) => {
                 const tm = new Date(log.ts || safeNow()).toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+                const diffs = Array.isArray(log.diffItems) ? log.diffItems : [];
+                const hasDiff = diffs.length > 0;
+                const hasSummary = Boolean(String(log.summary || '').trim());
+                if (!hasDiff && !hasSummary) {
+                  return `<div class="mkw-uc-q-item" style="cursor:default;">
+                    <div class="tr-row" style="gap:4px;flex-wrap:nowrap;">
+                      <span class="mkw-uc-title" style="font-size:11px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(log.title)}</span>
+                      <span class="tr-muted" style="font-size:10px;flex-shrink:0;">${escHtml(tm)}</span>
+                      <button type="button" class="tr-btn xs danger mkw-uc-del-log" data-id="${escHtml(log.id)}" style="flex-shrink:0;">删</button>
+                    </div>
+                  </div>`;
+                }
+                const diffHtml = hasDiff
+                  ? `<div style="margin-top:5px;display:flex;flex-direction:column;gap:6px;">${diffs.map((d) => {
+                    const ord = `第${Number(d.beatIndex) || 1}幕`;
+                    const renderSide = (label, snap, accent, bg) => {
+                      if (!snap) {
+                        return `<div style="padding:5px 7px;border-radius:6px;border-left:2.5px solid ${accent};background:${bg};font-size:10.5px;color:var(--tr-sub);"><b>${label}</b>：（无）</div>`;
+                      }
+                      const convTag = snap.isConvergence ? ' [交汇]' : '';
+                      return `<div style="padding:5px 7px;border-radius:6px;border-left:2.5px solid ${accent};background:${bg};display:flex;flex-direction:column;gap:2px;">
+                        <div style="font-size:10.5px;font-weight:600;color:var(--tr-txt);">${label} · 《${escHtml(snap.title || ord)}》${convTag}</div>
+                        <div style="font-size:10.5px;color:var(--tr-sub);line-height:1.45;white-space:pre-wrap;word-break:break-word;">${escHtml(snap.directorText || '')}</div>
+                      </div>`;
+                    };
+                    return `<div style="display:flex;flex-direction:column;gap:4px;">
+                      <div style="font-size:10.5px;font-weight:600;color:var(--tr-accent,#2f5d50);">${ord}对比</div>
+                      ${renderSide('原幕', d.before, '#9ca3af', 'rgba(156,163,175,0.08)')}
+                      ${renderSide('改后', d.after, '#2f5d50', 'rgba(47,93,80,0.08)')}
+                    </div>`;
+                  }).join('')}</div>`
+                  : '';
                 return `<details class="mkw-uc-q-item">
                   <summary class="tr-row" style="gap:4px;flex-wrap:nowrap;cursor:pointer;list-style:none;">
                     <span class="mkw-uc-title" style="font-size:11px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(log.title)}</span>
+                    ${hasDiff ? '<span class="tr-muted" style="font-size:10px;flex-shrink:0;">对比▾</span>' : ''}
                     <span class="tr-muted" style="font-size:10px;flex-shrink:0;">${escHtml(tm)}</span>
                     <button type="button" class="tr-btn xs danger mkw-uc-del-log" data-id="${escHtml(log.id)}" style="flex-shrink:0;">删</button>
                   </summary>
                   <div style="margin-top:4px;display:flex;flex-direction:column;gap:2px;">
-                    ${log.summary ? `<div style="font-size:10.5px;color:var(--tr-sub);line-height:1.45;">${escHtml(log.summary)}</div>` : ''}
+                    ${hasSummary && !hasDiff ? `<div style="font-size:10.5px;color:var(--tr-sub);line-height:1.45;">${escHtml(log.summary)}</div>` : ''}
+                    ${diffHtml}
                   </div>
                 </details>`;
               }).join('')}
@@ -65046,7 +65280,7 @@ const MKW_Undercurrent = (() => {
             <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_softblock" type="checkbox" ${c.softSummaryBlock ? 'checked' : ''} /><span>总结软拦截</span></label>${helpBtnHtml('softblock')}</div>
             <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_factsheet" type="checkbox" ${c.ledgerFactSheet !== false ? 'checked' : ''} /><span>账本底表常驻</span></label>${helpBtnHtml('factsheet')}</div>
             <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_whitelistpatch" type="checkbox" ${c.tagWhitelistPatchEnabled ? 'checked' : ''} /><span>标签白名单修补</span></label>${helpBtnHtml('whitelistpatch')}</div>
-            <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_tailanchor" type="checkbox" ${c.tailAnchorEnabled ? 'checked' : ''} /><span>底部通用尾锚</span></label>${helpBtnHtml('tailanchor')}</div>
+            <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_defer_intimate" type="checkbox" ${c.deferOnIntimate ? 'checked' : ''} /><span>肉戏顺延</span></label>${helpBtnHtml('deferintimate')}</div>
           </div>
 
           ${(() => {
@@ -65337,7 +65571,7 @@ const MKW_Undercurrent = (() => {
     bindBool('#mkw_uc_softblock', 'softSummaryBlock');
     bindBool('#mkw_uc_factsheet', 'ledgerFactSheet');
     bindBool('#mkw_uc_whitelistpatch', 'tagWhitelistPatchEnabled');
-    bindBool('#mkw_uc_tailanchor', 'tailAnchorEnabled');
+    bindBool('#mkw_uc_defer_intimate', 'deferOnIntimate');
     host.querySelector('#mkw_uc_wb_smart_btn')?.addEventListener('click', async () => {
       const curBook = getExternalWorldbookName();
       if (!curBook) {
@@ -65925,6 +66159,10 @@ const MKW_Undercurrent = (() => {
     _handleGenerationEnded: handleGenerationEnded,
     _handleChatOrCharChanged: handleChatOrCharChanged,
     _findClosedUndercurrentBlocks: findClosedUndercurrentBlocks,
+    markHostRedraw,
+    _isHostRedrawSuppressed: isHostRedrawSuppressed,
+    _formatBeatOrdinal: formatBeatOrdinal,
+    _pruneQueueForResolvedArc: pruneQueueForResolvedArc,
     _reconcileRollback: reconcileRollback,
     _reconcileDetachedForSwipeOrUpdate: reconcileDetachedForSwipeOrUpdate,
     _scheduleBeautifyDom: scheduleBeautifyDom,
