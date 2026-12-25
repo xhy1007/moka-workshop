@@ -213,7 +213,7 @@ async function sendChatCompletion(cfg, messages, overrides = {}) {
     : messages;
   if (cfg.apiMode === 'profile') {
     const txt = await sendViaSTProfile(cfg, safeMessages, overrides);
-    return overrides.returnFull ? { content: txt, toolCalls: [] } : txt;
+    return overrides.returnFull ? { content: txt, toolCalls: [], finishReason: '' } : txt;
   }
   return await sendViaCustomRelay(cfg, safeMessages, overrides);
 }
@@ -656,7 +656,7 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
       rawSnippet: '',
     });
     setLastLlmReasoning(reasoningTail);
-    return overrides.returnFull ? { content: fullText, toolCalls, reasoning: reasoningTail } : fullText;
+    return overrides.returnFull ? { content: fullText, toolCalls, reasoning: reasoningTail, finishReason: finishReason || 'stop' } : fullText;
   }
 
   const rawText = await res.text().catch(() => '');
@@ -713,7 +713,7 @@ async function sendViaCustomRelay(cfg, messages, overrides = {}) {
     rawSnippet: '',
   });
   setLastLlmReasoning(reasoningStr);
-  return overrides.returnFull ? { content, toolCalls, reasoning: reasoningStr } : content;
+  return overrides.returnFull ? { content, toolCalls, reasoning: reasoningStr, finishReason: finishReason || 'stop' } : content;
   } finally {
     if (relayTimeoutId) clearTimeout(relayTimeoutId);
     try { externalSignal?.removeEventListener?.('abort', onExternalRelayAbort); } catch {}

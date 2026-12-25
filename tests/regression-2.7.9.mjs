@@ -10,9 +10,9 @@ const llmSrc = fs.readFileSync(path.join(ROOT, 'src/llmClient.js'), 'utf8');
 
 // ---------- 静态检查 ----------
 const constantsSrc = fs.readFileSync(path.join(ROOT, 'src/constants.js'), 'utf8');
-assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.7\.8'/);
-const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.7.8.js'), 'utf8');
-assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.7.8'), '构建产物头部版本必须为 2.7.8');
+assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.7\.9'/);
+const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.7.9.js'), 'utf8');
+assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.7.9'), '构建产物头部版本必须为 2.7.9');
 assert.ok(!builtJs.includes('tr_act_diagnose'), '策划页隐藏诊断按钮应已移除');
 assert.ok(!builtJs.includes('syncWorkModeUi'), '隐藏诊断按钮的同步逻辑应已移除');
 assert.ok(!llmSrc.includes('tr_act_diagnose'));
@@ -34,6 +34,9 @@ let loadShouldFail = true;
 let savedHistory = null;
 let saveCount = 0;
 const storageMap = new Map();
+const diagSendCalls = [];
+let diagSendImpl = null;
+const diagPillCalls = [];
 
 const instrumented = autoDiagSrc.replace(
   '  return {\n    getSettings,',
@@ -51,6 +54,9 @@ const instrumented = autoDiagSrc.replace(
     assessRuleAuditCoverage,
     canAutoApplyVariableFix,
     getDiagMaxTries,
+    isNonSettlementAuditEntry,
+    isDiagTruncatedFinishReason,
+    runDiagnosisOnce,
     ensureStatusBarForFloor,
   };\n  return {\n    getSettings,`
 );
@@ -77,6 +83,10 @@ const sandbox = {
   getSnapshotCardKey: () => 'card-a',
   MKW_VariableBridge: {
     peekVariables: () => rawVars,
+    readVariables: (floor) => {
+      const fm = floorMsgVars.get(floor);
+      return { messageVars: fm || rawVars.messageVars || {}, helperVars: rawVars.helperVars || {}, chatVars: rawVars.chatVars || {} };
+    },
     readMessageVarsAtFloor: (floor) => floorMsgVars.get(floor) || {},
     patchVariables: (patchArg, opts) => { lastPatchArg = patchArg; lastPatchOpts = opts; return { ok: true, snapshotId: 'snap-' + (++snapshotSeq) }; },
     rollback: () => true,
@@ -90,6 +100,14 @@ const sandbox = {
     return { history: [{ id: 'loaded-1', text: '历史恢复' }], summary: '', archivedHistory: [] };
   },
   saveDiagChatSession: async (key, history, summary) => { saveCount += 1; savedHistory = { key, history, summary }; },
+  sendModuleChatCompletion: async (...args) => {
+    diagSendCalls.push(args);
+    if (typeof diagSendImpl !== 'function') throw new Error('sendModuleChatCompletion mock not set');
+    return await diagSendImpl(...args);
+  },
+  MKW_AutoDiagPill: {
+    show(state, text) { diagPillCalls.push({ state: String(state || ''), text: String(text || '') }); },
+  },
 };
 vm.runInNewContext(instrumented, sandbox, { filename: 'autoDiag.test.js' });
 const ADT = sandbox.__ADT__;
@@ -576,7 +594,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.equal(ADT.canAutoApplyVariableFix({ isAuto: true, settings: { autoApply: true }, parsed: autoParsed }), true, '后台自动+自动应用+覆盖完整时应自动应用');
   assert.equal(ADT.canAutoApplyVariableFix({ isAuto: false, settings: { autoApply: true }, parsed: autoParsed }), false, '手动诊断不得自动应用');
   assert.equal(ADT.canAutoApplyVariableFix({ isAuto: true, settings: { autoApply: false }, parsed: autoParsed }), false, '自动应用开关关闭不得自动应用');
-  assert.equal(ADT.canAutoApplyVariableFix({ isAuto: true, settings: { autoApply: true }, parsed: { ...autoParsed, ruleCoverageMissing: ['漏规则'] } }), false, '规则审计缺项时不得自动应用变量');
+  assert.equal(ADT.canAutoApplyVariableFix({ isAuto: true, settings: { autoApply: true }, parsed: { ...autoParsed, ruleCoverageMissing: ['漏规则'] } }), true, '2.7.9：规则审计缺项仅提示，不得阻断自动应用');
   assert.equal(ADT.getDiagMaxTries(true), 2, '失败重试最多两次');
   assert.equal(ADT.getDiagMaxTries(false), 1, '重试关闭只发一次');
   ADT.getHistory().push({ id: 'rule-1', targetFloor: 0, diagResult: { variableFix: parsedOps.variableFix } });
@@ -707,7 +725,8 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.ok(autoDiagSrc.includes('if (isAuto && settings.autoApply)'), '自动应用必须同时满足后台自动和自动应用开关');
   assert.ok(autoDiagSrc.includes('if (fix.ruleDriven === true) return true;'), '规则驱动更新不受旧阈值降级');
   assert.ok(autoDiagSrc.includes('assessRuleAuditCoverage') && autoDiagSrc.includes('canAutoApplyVariableFix'), '规则审计覆盖与自动应用门控应存在');
-  assert.ok(autoDiagUiSrc.includes('ruleAudit') && autoDiagUiSrc.includes('规则审计未覆盖'), '质检卡片应展示规则审计和缺项警告');
+  assert.ok(autoDiagUiSrc.includes('ruleAudit') && autoDiagUiSrc.includes('规则审计提示'), '质检卡片应展示规则审计和中性提示');
+  assert.ok(!autoDiagUiSrc.includes('自动应用变量已暂停'), '质检卡片不得再显示自动应用变量已暂停');
   assert.ok(!uiHelpersSrc.includes('body.length > 16000 ? body.slice(0, 16000)'), '文件篮抽屉不得再按 16k 截断');
   assert.ok(!uiHelpersSrc.includes('activeFiles.slice(0, 12)'), '文件篮抽屉不得只统计前 12 份');
   assert.ok(lorebookSrc.indexOf('../../../../scripts/world-info.js') >= 0
@@ -853,7 +872,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const entrySrc = read('index.js');
-  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.7.8';"), '扩展入口必须带版本号防缓存参数');
+  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.7.9';"), '扩展入口必须带版本号防缓存参数');
   const buildSrc = read('scripts/build.mjs');
   assert.ok(buildSrc.includes('v=${VERSION}') && buildSrc.includes('index.js'), '构建脚本应自动重写入口版本参数');
   const idxTopDispose = builtJs.indexOf('topWin.__trtpWanengDispose');
@@ -992,7 +1011,7 @@ assert.equal(ins.safeBottom, 48, 'safeBottom 仍应受 48 上限约束');
 // 构建产物确实包含修复标记
 assert.ok(builtJs.includes('backupEndpointUrlKey'), '构建产物应包含 P1 备份 URL 归一化修复');
 assert.ok(builtJs.includes('--tt-inset-top'), '构建产物应包含 P2 TT 安全区读取');
-assert.ok(builtJs.includes("EXT_VERSION = '2.7.8'"), '构建产物应为 2.7.8');
+assert.ok(builtJs.includes("EXT_VERSION = '2.7.9'"), '构建产物应为 2.7.9');
   console.log('PASS 2.7.1 fixes: P1 DESK-15b / P2 TT-03');
 }
 
@@ -1235,4 +1254,113 @@ assert.ok(builtJs.includes("EXT_VERSION = '2.7.8'"), '构建产物应为 2.7.8')
   assert.ok(diagSrc.includes('!isCasualMode && !usedDiagCasualRoute && !selfCasualRoute) {'), '质检自检闲聊不得触发工作记忆压缩');
 }
 
-console.log('PASS 2.7.8 regression: hybrid A+B route verification + work self-check no-tool guard + casual tag');
+// 2.7.9：质检规则审计/自动应用/失败重试与红色失败胶囊
+{
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const diagSrc = read('src/modules/diag_assistant/autoDiag.js');
+  const diagUiSrc = read('src/modules/diag_assistant/autoDiagUi.js');
+  const llmSrcNow = read('src/llmClient.js');
+  assert.ok(!diagSrc.includes("if (Array.isArray(parsed.ruleCoverageMissing) && parsed.ruleCoverageMissing.length > 0) return false;"), '规则审计覆盖率不得再硬熔断自动应用');
+  assert.ok(diagSrc.includes('isNonSettlementAuditEntry') && diagSrc.includes('规则白名单·只读参考（不入必审）'), '非结算条目应保留只读参考但不入必审清单');
+  assert.ok(diagSrc.includes('isDiagTruncatedFinishReason') && diagSrc.includes('parsed._truncated'), '自动诊断应识别 finish_reason/未闭合 JSON 截断');
+  assert.ok(diagSrc.includes('autoApplyFailed') && diagSrc.includes("MKW_AutoDiagPill.show('error', '诊断失败'"), '自动应用失败与二次失败应显示红色诊断失败胶囊');
+  assert.ok(llmSrcNow.includes("finishReason: finishReason || 'stop'"), 'LLM returnFull 应返回 finishReason');
+  assert.ok(diagUiSrc.includes('规则审计提示') && !diagUiSrc.includes('自动应用变量已暂停'), 'UI 应改为中性规则审计提示，不再宣称自动应用暂停');
+  assert.equal(ADT.isNonSettlementAuditEntry('思维链（必开）'), true, '思维链应被识别为非结算条目');
+  assert.equal(ADT.isNonSettlementAuditEntry('输出格式说明'), true, '输出格式说明应被识别为非结算条目');
+  assert.equal(ADT.isNonSettlementAuditEntry('COT 规则'), true, 'COT 标题应被识别为非结算条目');
+  assert.equal(ADT.isNonSettlementAuditEntry('[initvar]'), true, 'initvar 应被识别为非结算条目');
+  assert.equal(ADT.isNonSettlementAuditEntry('变量更新规则'), false, '真实变量规则不得被误排除');
+  assert.equal(ADT.isNonSettlementAuditEntry('变量更新说明'), false, '带变量语义的说明条目不得被误排除');
+  assert.equal(ADT.isNonSettlementAuditEntry('结算规则指南'), false, '带规则语义的指南条目不得被误排除');
+  assert.equal(ADT.isDiagTruncatedFinishReason('length'), true);
+  assert.equal(ADT.isDiagTruncatedFinishReason('max_tokens'), true);
+  assert.equal(ADT.isDiagTruncatedFinishReason('stop'), false);
+
+  const validDiagJson = JSON.stringify({
+    summary: '规则结算',
+    ruleAudit: [{ rule: '好感度规则', status: 'applied', reason: '互动' }],
+    variableOps: [{ op: 'delta', path: '好感度', value: 5, rule: '好感度规则', reason: '+5' }],
+    messageFix: { needed: false, reason: '无异常', patches: [] },
+    variableSuggestions: [],
+    messageSuggestions: [],
+  });
+  const makeSender = (items) => async (cfg, moduleKey, messages, opts) => {
+    const item = items.length > 1 ? items.shift() : items[0];
+    if (item && item.__throw) throw item.__throw;
+    const obj = { content: String(item?.content || ''), toolCalls: [], reasoning: '', finishReason: String(item?.finishReason || 'stop') };
+    return opts && opts.returnFull ? obj : obj.content;
+  };
+  const setupAutoDiag = async ({ retryOnFail = true } = {}) => {
+    loadShouldFail = false;
+    await ADT.ensureSessionLoaded(false);
+    ADT.getHistory().length = 0;
+    ADT.setSettings({ masterEnabled: true, autoTrigger: true, skipAutoOnTextCard: true, enableMsgFix: true, enableVarFix: true, autoApply: true, retryOnFail });
+    ctx.chat.length = 0;
+    ctx.chat.push({ is_user: false, mes: '<p>测试楼层</p>', send_date: '2026-12-25 10:00', swipe_id: 0 });
+    rawVars = { messageVars: { stat_data: { 好感度: 10, 金币: 20 } } };
+    initialStatValue = { 好感度: 10, 金币: 20 };
+    floorMsgVars.clear();
+    lastPatchArg = null;
+    diagSendCalls.length = 0;
+    diagPillCalls.length = 0;
+  };
+
+  // 1) 第一次截断失败 -> 开关开 -> 第二次成功自动应用
+  await setupAutoDiag({ retryOnFail: true });
+  diagSendImpl = makeSender([
+    { content: '{"summary":"被截断","variableOps":[{"op":"delta"', finishReason: 'length' },
+    { content: validDiagJson, finishReason: 'stop' },
+  ]);
+  const resRetryOk = await ADT.runDiagnosisOnce({ isAuto: true, targetFloor: 0 });
+  assert.equal(resRetryOk.ok, true, '第一次截断后第二次成功应返回成功');
+  assert.equal(diagSendCalls.length, 2, '开关开启时第一次失败只允许再请求 1 次');
+  assert.equal(lastPatchArg?.stat_data?.好感度, 15, '第二次成功后应自动应用变量');
+  assert.equal(diagPillCalls.at(-1)?.state, 'success', '成功自动应用后胶囊为成功态');
+  assert.equal(diagPillCalls.at(-1)?.text, '诊断完成 · 已应用');
+
+  // 2) 两次都截断失败 -> 不再第三次、不自动应用、红色诊断失败
+  await setupAutoDiag({ retryOnFail: true });
+  diagSendImpl = makeSender([{ content: '{"summary":"截断失败"', finishReason: 'length' }]);
+  const resTwiceFail = await ADT.runDiagnosisOnce({ isAuto: true, targetFloor: 0 });
+  assert.equal(resTwiceFail.ok, false, '两次截断后应判定失败');
+  assert.equal(diagSendCalls.length, 2, '第二次仍失败绝不尝试第三次');
+  assert.equal(lastPatchArg, null, '失败时不得自动应用变量');
+  assert.equal(diagPillCalls.at(-1)?.state, 'error', '失败胶囊应为红色 error 态');
+  assert.equal(diagPillCalls.at(-1)?.text, '诊断失败', '失败胶囊文案应为诊断失败');
+  const histFail = ADT.getHistory();
+  assert.ok(String(histFail[histFail.length - 1]?.content || '').startsWith('诊断失败'), '失败记录应写入诊断失败消息');
+
+  // 3) 开关关闭 -> 严格只请求 1 次
+  await setupAutoDiag({ retryOnFail: false });
+  diagSendImpl = makeSender([{ content: '{"summary":"截断失败"', finishReason: 'length' }]);
+  const resNoRetry = await ADT.runDiagnosisOnce({ isAuto: true, targetFloor: 0 });
+  assert.equal(resNoRetry.ok, false);
+  assert.equal(diagSendCalls.length, 1, '重试开关关闭时只允许请求 1 次');
+  assert.equal(lastPatchArg, null);
+  assert.equal(diagPillCalls.at(-1)?.state, 'error');
+  assert.equal(diagPillCalls.at(-1)?.text, '诊断失败');
+
+  // 4) 超时与上游波动按开关重跑 1 次
+  await setupAutoDiag({ retryOnFail: true });
+  const timeoutErr = Object.assign(new Error('上游超时'), { name: 'TimeoutError' });
+  diagSendImpl = makeSender([
+    { __throw: timeoutErr },
+    { content: validDiagJson, finishReason: 'stop' },
+  ]);
+  const resTimeoutRetry = await ADT.runDiagnosisOnce({ isAuto: true, targetFloor: 0 });
+  assert.equal(resTimeoutRetry.ok, true, '第一次超时且开关开启应允许第二次成功');
+  assert.equal(diagSendCalls.length, 2, '超时后应只重试一次');
+  assert.equal(lastPatchArg?.stat_data?.好感度, 15, '第二次成功后仍自动应用');
+
+  // 5) JSON 解析失败同样按开关重试，二次失败不应用
+  await setupAutoDiag({ retryOnFail: true });
+  diagSendImpl = makeSender([{ content: '这不是 JSON', finishReason: 'stop' }]);
+  const resJsonFail = await ADT.runDiagnosisOnce({ isAuto: true, targetFloor: 0 });
+  assert.equal(resJsonFail.ok, false);
+  assert.equal(diagSendCalls.length, 2, 'JSON 解析失败开关开启应重试一次');
+  assert.equal(lastPatchArg, null);
+  assert.equal(diagPillCalls.at(-1)?.text, '诊断失败');
+}
+
+console.log('PASS 2.7.9 regression: audit filter + auto apply + truncation retry + failure pill');

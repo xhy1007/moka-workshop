@@ -1176,6 +1176,18 @@ const MKW_AutoDiag = (function () {
       .toLowerCase();
   }
 
+  // 2.7.9：非结算类条目（思维链/输出格式/说明等）保留只读参考，但不纳入强制 ruleAudit 清单。
+  // 泛词「说明/指南」仅在标题不含变量规则关键词时才排除，避免误伤「变量更新说明」等真规则条目。
+  function isNonSettlementAuditEntry(name) {
+    const t = String(name || '').trim();
+    if (!t) return false;
+    if (/\[initvar\]|\[InitialVariables\]|@@initial_variables|变量初始化/i.test(t)) return true;
+    if (/(?:思维链|思考过程|思考链|推演|输出格式|输出规范|提示词|破限|越狱|文风)/i.test(t)) return true;
+    if (/\bcot\b/i.test(t)) return true;
+    if (/(?:说明书?|指南)/i.test(t) && !/(?:变量|规则|数值|结算|更新|状态栏)/i.test(t)) return true;
+    return false;
+  }
+
   function assessRuleAuditCoverage(parsed, expectedRules) {
     const expected = Array.from(new Set((Array.isArray(expectedRules) ? expectedRules : [])
       .map((x) => String(x || '').trim()).filter(Boolean)));
@@ -1374,7 +1386,7 @@ const MKW_AutoDiag = (function () {
   function canAutoApplyVariableFix({ isAuto = false, settings = {}, parsed = null } = {}) {
     if (!isAuto || !settings || !settings.autoApply) return false;
     if (!parsed || !parsed.variableFix) return false;
-    if (Array.isArray(parsed.ruleCoverageMissing) && parsed.ruleCoverageMissing.length > 0) return false;
+    // 2.7.9：规则审计覆盖率仅作提示，不再硬熔断自动应用；保留合法性门控（opErrors/待确认/低置信等）
     return isAutoApplicableDiagFix(parsed.variableFix);
   }
 
@@ -1382,15 +1394,24 @@ const MKW_AutoDiag = (function () {
     return retryOnFail ? 2 : 1;
   }
 
+  function isDiagTruncatedFinishReason(fr) {
+    const s = String(fr || '').trim().toLowerCase();
+    return s === 'length' || s === 'max_tokens' || s === 'max_output_tokens';
+  }
+
   function parseDiagJson(rawText) {
     const txt = String(rawText || '').trim();
     if (!txt) return null;
     const parseLoose = (s) => (typeof safeParseJsonLoose === 'function' ? safeParseJsonLoose(s) : (() => { try { return JSON.parse(s); } catch { return null; } })());
     const objs = [];
+    const truncatedObjs = new WeakSet();
     if (typeof extractBalancedJsonObjects === 'function') {
       const balanced = extractBalancedJsonObjects(txt);
       for (const b of balanced) {
-        if (b && b.obj) objs.push(b.obj);
+        if (b && b.obj) {
+          objs.push(b.obj);
+          if (b._truncated) truncatedObjs.add(b.obj);
+        }
       }
     }
     if (objs.length === 0) {
@@ -1496,6 +1517,7 @@ const MKW_AutoDiag = (function () {
         const variableSuggestions = dedupedSuggestions.filter((s) => s.track === 'variable');
         const messageSuggestions = dedupedSuggestions.filter((s) => s.track === 'message');
         return {
+          ...(truncatedObjs.has(obj) ? { _truncated: true } : {}),
           summary: String(obj.summary || '').trim(),
           ...(obj.verdict || obj.result ? { verdict: String(obj.verdict || obj.result || '').trim() } : {}),
           ruleAudit,
@@ -2216,15 +2238,20 @@ const MKW_AutoDiag = (function () {
       const autoPicked = await autoPickWorldbookEntries(scanTexts.join('\n'));
       const autoFiltered = autoPicked.filter((x) => !manualKeySet.has(`${x.book}::${String(x.entry.uid)}`));
       if (autoFiltered.length > 0) {
-        pushPart('wb', `=== 自动精准筛选的世界书规则与本轮命中设定（共 ${autoFiltered.length} 条） ===\n${autoFiltered.map((x) => `[${x.layer} · ${x.book} · ${x.entry.comment}${x.entry.disable ? ' · 已禁用/未生效' : ''}]\n${x.entry.content}`).join('\n\n')}`);
+        pushPart('wb', `=== 自动精准筛选的世界书规则与本轮命中设定（共 ${autoFiltered.length} 条） ===\n${autoFiltered.map((x) => {
+          const layerLabel = (x.layer === '规则白名单' && x.entry && x.entry.comment && isNonSettlementAuditEntry(x.entry.comment))
+            ? '规则白名单·只读参考（不入必审）'
+            : x.layer;
+          return `[${layerLabel} · ${x.book} · ${x.entry.comment}${x.entry.disable ? ' · 已禁用/未生效' : ''}]\n${x.entry.content}`;
+        }).join('\n\n')}`);
       }
       if (runVar) {
         ruleAuditTargets = Array.from(new Set(autoPicked
           .filter((x) => x && x.layer === '规则白名单' && x.entry && x.entry.comment)
           .map((x) => String(x.entry.comment).trim())
-          .filter((name) => name && !/\[initvar\]|\[InitialVariables\]|@@initial_variables|变量初始化/i.test(name))));
+          .filter((name) => name && !isNonSettlementAuditEntry(name))));
         if (ruleAuditTargets.length > 0) {
-          pushPart('wb', `=== 规则审计必含条目（ruleAudit 的 rule 必须逐个包含以下条目名，可附带字段/子规则名） ===\n${ruleAuditTargets.map((n) => '- ' + n).join('\n')}`);
+          pushPart('wb', `=== 规则审计必含条目（ruleAudit 的 rule 必须逐个包含以下条目名，可附带字段/子规则名） ===\n${ruleAuditTargets.map((n) => '- ' + n).join('\n')}\n（仅以上条目为必审；其他世界书/思维链参考条目可按需引用，不强制写入 ruleAudit）`);
         }
       }
     }
@@ -3198,6 +3225,7 @@ const MKW_AutoDiag = (function () {
 
       for (let attempt = 0; attempt < maxTries; attempt++) {
         if (abortCtrl?.signal?.aborted) break;
+        parsed = null;
         try {
           const useDiagCasualRoute = Boolean(!isAuto && isCasualMode);
           const diagRouteReason = diagRouteDec?.reason ? `(${diagRouteDec.reason})` : '';
@@ -3215,8 +3243,8 @@ const MKW_AutoDiag = (function () {
           };
           if (useDiagToolSink) {
             sendOpts.tools = [getDisplayStreamTool()];
-            sendOpts.returnFull = true;
           }
+          if (useDiagToolSink || isAuto) sendOpts.returnFull = true;
           const resp = await sender(cfg, messages, sendOpts);
           if (isStaleReq()) return { ok: false, aborted: true, stale: true, reason: '诊断请求已过期' };
           if (!isAuto && isCasualMode && diagRouteDec?.gray) {
@@ -3233,6 +3261,13 @@ const MKW_AutoDiag = (function () {
             lastRaw = extracted || String(resp.content || resp.text || '');
           } else {
             lastRaw = typeof resp === 'string' ? resp : String(resp?.text || resp?.content || '');
+          }
+          const respFinishReason = (resp && typeof resp === 'object')
+            ? String(resp.finishReason || resp.finish_reason || '')
+            : '';
+          if (isAuto && isDiagTruncatedFinishReason(respFinishReason)) {
+            lastErr = `诊断回复被截断（finish_reason=${respFinishReason}）`;
+            continue;
           }
           if (!isAuto && !isCasualMode && diagRouteDec?.selfCheck && !selfCasualRoute && typeof extractRouteCasualDirective === 'function') {
             const routeScanText = typeof resp === 'string'
@@ -3263,6 +3298,11 @@ const MKW_AutoDiag = (function () {
             break;
           }
           parsed = parseDiagJson(lastRaw);
+          if (isAuto && parsed && parsed._truncated) {
+            parsed = null;
+            lastErr = '诊断回复被截断（JSON 未闭合）';
+            continue;
+          }
           // 思考链兜底：若正文未产出有效补丁，尝试从本轮 reasoning_content 抢救完整诊断 JSON
           const lastReasoning = (typeof resp === 'object' && resp?.reasoning)
             ? String(resp.reasoning)
@@ -3278,6 +3318,11 @@ const MKW_AutoDiag = (function () {
               parsed = { ...fromReason, _fromReasoning: true };
             }
           }
+          if (isAuto && parsed && parsed._truncated) {
+            parsed = null;
+            lastErr = '诊断回复被截断（JSON 未闭合）';
+            continue;
+          }
           if (parsed) break;
           lastErr = '未能解析出有效诊断 JSON';
         } catch (err) {
@@ -3287,7 +3332,6 @@ const MKW_AutoDiag = (function () {
             break;
           }
           lastErr = err?.message || String(err);
-          if (err?.name === 'TimeoutError' || err?.code === 'ETIMEDOUT') break;
         }
       }
 
@@ -3323,6 +3367,9 @@ const MKW_AutoDiag = (function () {
         };
         if (switchedAway) {
           await appendMsgToOriginDiagSession(originDiagKey, errMsgObj);
+          if (isAuto && typeof MKW_AutoDiagPill !== 'undefined') {
+            MKW_AutoDiagPill.show('error', '诊断失败', { onOpen: openAutoDiagPanel, autoHideMs: 1600 });
+          }
           if (typeof showToast === 'function') {
             const cardLabel = originCardName ? `《${originCardName}》` : '原角色卡';
             showToast(`⚠️ 质检后台任务失败（${cardLabel}），结果已保存至原卡会话`, true, { duration: 4000 });
@@ -3336,7 +3383,7 @@ const MKW_AutoDiag = (function () {
           try { if (typeof MKW_VariableBridge !== 'undefined') MKW_VariableBridge.ensureFloorStatData?.(originFloor); } catch {}
           refreshHostFloorUi(originFloor, { save: false, onlyIfNotOpen: true });
           if (typeof MKW_AutoDiagPill !== 'undefined') {
-            MKW_AutoDiagPill.show('error', '诊断失败 · 已保留原变量', { onOpen: openAutoDiagPanel, autoHideMs: 1600 });
+            MKW_AutoDiagPill.show('error', '诊断失败', { onOpen: openAutoDiagPanel, autoHideMs: 1600 });
           }
         }
         return { ok: false, reason: lastErr, rawReply: lastRaw };
@@ -3496,18 +3543,28 @@ const MKW_AutoDiag = (function () {
       // 严格规则：只有自动诊断(isAuto===true)且开启自动应用时才自动应用；手动触发一律由玩家点按钮应用
       let didRefreshHost = false;
       let didAutoApplyAny = false;
+      let autoApplyFailed = false;
       // v2.4.1 自动应用阈值收紧：只应用明确硬错误（hardError !== false、非待确认、非低置信度）；
       // v2.4.5：规则驱动的 variableOps 在后台自动诊断 + 自动应用开关下可直接应用，不受低置信/待推算降级；手动触发仍不自动应用。
-      // 待确认建议存放在 variableSuggestions/messageSuggestions，永远不进入 patch，也不会被自动应用。
+      // v2.7.9：规则审计覆盖率仅提示，不再阻断自动应用；自动应用本身失败时标记为失败并给出红色胶囊。
       if (isAuto && settings.autoApply) {
-        if (willRunMsg && isAutoApplicableDiagFix(parsed.messageFix)) {
-          const mr = applyMessageFix(aiMsgId, { protectUndercurrent: true });
-          if (mr?.ok) { didRefreshHost = true; didAutoApplyAny = true; }
+        if (willRunMsg) {
+          if (isAutoApplicableDiagFix(parsed.messageFix)) {
+            const mr = applyMessageFix(aiMsgId, { protectUndercurrent: true });
+            if (mr?.ok) { didRefreshHost = true; didAutoApplyAny = true; }
+            else autoApplyFailed = true;
+          } else if (parsed.messageFix?.needed) {
+            autoApplyFailed = true;
+          }
         }
-        // 规则审计未覆盖到全部规则时，不自动写变量，留给玩家核对后手动应用；正文轨仍可正常自动应用。
-        if (willRunVar && canAutoApplyVariableFix({ isAuto, settings, parsed })) {
-          const vr = applyVariableFix(aiMsgId, { isAuto: true });
-          if (vr?.ok) { didRefreshHost = true; didAutoApplyAny = true; }
+        if (willRunVar) {
+          if (canAutoApplyVariableFix({ isAuto, settings, parsed })) {
+            const vr = applyVariableFix(aiMsgId, { isAuto: true });
+            if (vr?.ok) { didRefreshHost = true; didAutoApplyAny = true; }
+            else autoApplyFailed = true;
+          } else if (parsed.variableFix?.needed) {
+            autoApplyFailed = true;
+          }
         }
       }
       if (!didRefreshHost && !isCasualMode && profile.isVariableCard) {
@@ -3558,13 +3615,17 @@ const MKW_AutoDiag = (function () {
         }, 25);
       }
       if (isAuto && typeof MKW_AutoDiagPill !== 'undefined') {
-        const hasAny = Boolean((willRunMsg && parsed.messageFix.needed) || (willRunVar && parsed.variableFix.needed));
-        const pendingSugCount = isAuto ? 0 : (Number(parsed.variableSuggestions?.length || 0) + Number(parsed.messageSuggestions?.length || 0));
-        const auditBlocked = (Array.isArray(parsed.ruleAudit) ? parsed.ruleAudit : []).filter((x) => x && x.status === 'blocked').length;
-        const pillMsg = !hasAny
-          ? (auditBlocked > 0 ? '诊断完成 · 有阻塞规则' : (pendingSugCount > 0 ? '诊断完成 · 有待确认建议' : '诊断完成 · 无异常'))
-          : (didAutoApplyAny ? '诊断完成 · 已应用' : '诊断完成 · 待确认');
-        MKW_AutoDiagPill.show('success', pillMsg, { onOpen: openAutoDiagPanel, autoHideMs: 1200 });
+        if (autoApplyFailed) {
+          MKW_AutoDiagPill.show('error', '诊断失败', { onOpen: openAutoDiagPanel, autoHideMs: 1600 });
+        } else {
+          const hasAny = Boolean((willRunMsg && parsed.messageFix.needed) || (willRunVar && parsed.variableFix.needed));
+          const pendingSugCount = isAuto ? 0 : (Number(parsed.variableSuggestions?.length || 0) + Number(parsed.messageSuggestions?.length || 0));
+          const auditBlocked = (Array.isArray(parsed.ruleAudit) ? parsed.ruleAudit : []).filter((x) => x && x.status === 'blocked').length;
+          const pillMsg = !hasAny
+            ? (auditBlocked > 0 ? '诊断完成 · 有阻塞规则' : (pendingSugCount > 0 ? '诊断完成 · 有待确认建议' : '诊断完成 · 无异常'))
+            : (didAutoApplyAny ? '诊断完成 · 已应用' : '诊断完成 · 待确认');
+          MKW_AutoDiagPill.show('success', pillMsg, { onOpen: openAutoDiagPanel, autoHideMs: 1200 });
+        }
       }
       return { ok: true, id: aiMsgId, diagResult: parsed };
     } finally {
@@ -4119,6 +4180,8 @@ const MKW_AutoDiag = (function () {
     isAutoApplicableDiagFix,
     canAutoApplyVariableFix,
     getDiagMaxTries,
+    isNonSettlementAuditEntry,
+    isDiagTruncatedFinishReason,
     isCasualDiagPrompt,
     safeRefreshFloor: refreshHostFloorUi,
     mergeRemoteDiagSummary,

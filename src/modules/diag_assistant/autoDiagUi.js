@@ -15,7 +15,7 @@ const MKW_AutoDiagUi = (function () {
     autoApply: '仅对「后台自动诊断」生效：规则驱动的变量更新验证通过后直接应用（可在下方卡片点撤回）；手动点「诊本楼」、输入框发消息或点「重跑」永远不会自动应用，需手动确认。',
     writeBackToMsg: '应用变量更新时同步写回本楼正文；规则操作用 <UpdateVariable><JSONPatch> 表达删除/覆盖/重置，撤回变量时会一并还原正文。',
     contextFloors: '发给诊断 AI 参考的最近聊天轮次（1 轮 = 玩家 + AI 共 2 楼）。默认 2 轮（4 楼），且已锁定不重复结算前情变量。',
-    retryOnFail: '默认关闭（严格只发 1 次请求）。开启后仅在空回复、超时或 JSON 解析失败时自动重跑 1 次。',
+    retryOnFail: '默认关闭（严格只发 1 次请求）。开启后仅在空回复、超时、截断或 JSON 解析失败等上游异常时自动重跑 1 次；第二次仍失败不再重试，也不自动应用。',
     pinNote: '按当前角色卡独立保存在本地（0 API 请求），每次诊断都会自动附带，适合写「不要改某某角色」「好感上限100」等长期规则。'
   };
 
@@ -1268,7 +1268,7 @@ const MKW_AutoDiagUi = (function () {
                         </div>
                       </div>`}`}
                       ${ruleAudit.length > 0 ? `<div class="tr-muted" style="font-size:11px;padding:2px 4px;">🧾 规则审计：共 ${esc(String(ruleAudit.length))} 条 · 执行 ${esc(String(auditApplied))} · 未触发 ${esc(String(auditSkipped))} · 阻塞 ${esc(String(auditBlocked))}</div>` : ''}
-                      ${ruleCoverageMissing.length > 0 ? `<div class="mkw-ad-track" style="border-color:rgba(217,119,6,0.45);background:rgba(217,119,6,0.10);"><div class="mkw-ad-track-row"><span class="mkw-ad-track-txt" style="color:var(--tr-gold,#b45309);"><strong>⚠️ 规则审计未覆盖：</strong>${esc(ruleCoverageMissing.join('、'))}。自动应用变量已暂停，请核对后手动应用。</span></div></div>` : ''}
+                      ${ruleCoverageMissing.length > 0 ? `<div class="mkw-ad-track" style="border-color:rgba(141,106,56,0.32);background:rgba(141,106,56,0.07);"><div class="mkw-ad-track-row"><span class="mkw-ad-track-txt" style="color:var(--tr-gold,#8D6A38);"><strong>ℹ️ 规则审计提示：</strong>未在审计表中匹配到 ${esc(ruleCoverageMissing.join('、'))}（仅作提示，不影响自动应用）。</span></div></div>` : ''}
                       ${renderPendingSuggestionsHtml(pendingSugs, esc)}
                       ${hasDetailBlocks ? `
                       <details class="mkw-ad-details" data-mid="${esc(m.id)}">
@@ -1315,7 +1315,7 @@ const MKW_AutoDiagUi = (function () {
                 }).join('\n'));
               }
               if (Array.isArray(drItem.ruleCoverageMissing) && drItem.ruleCoverageMissing.length > 0) {
-                blocks.push(`【规则审计未覆盖 (${drItem.ruleCoverageMissing.length} 条)】\n${drItem.ruleCoverageMissing.join('\n')}\n自动应用变量已暂停，请核对后手动应用。`);
+                blocks.push(`【规则审计提示 (${drItem.ruleCoverageMissing.length} 条)】\n${drItem.ruleCoverageMissing.join('\n')}\n仅作提示，不影响自动应用；可按需核对。`);
               }
               if (opsItem.length > 0) {
                 blocks.push(`【变量操作 (${opsItem.length} 项)】\n` + opsItem.map((o, i) => {

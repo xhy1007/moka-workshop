@@ -1,9 +1,10 @@
 {
-  "version": "2.7.8",
-  "releasedAt": "2026-12-25T05:01:57.713Z",
-  "size": 3528878,
-  "sha256": "198384a81d2269154bac197f0f326231ee8b52bf211449b6b767dc8ce69439b9",
+  "version": "2.7.9",
+  "releasedAt": "2026-12-25T05:59:53.499Z",
+  "size": 3531898,
+  "sha256": "d15fb3677f60264d3d1bd8215686891e429a81b1629c227b09c74ec1691e22b9",
   "changelog": [
+    "2.7.9：质检规则审计与自动应用优化：非结算条目（思维链/输出格式等）保留只读参考但不入必审清单；移除规则审计覆盖率对自动应用的硬熔断，自动诊断成功且自动应用开关开启即自动应用；规则审计缺项仅中性提示；自动诊断区分上游波动/截断/空回复/JSON解析失败，按「失败后自动重跑1次」开关最多请求2次，第二次仍失败不自动应用且红色胶囊提示「诊断失败」；LLM returnFull 补充 finish_reason 供截断判定。",
     "2.7.8：暗流导播时机自主判断（Soft Defer：模型结合玩家本轮走向/氛围/时间节点自主决定切镜或顺延，玩家转向或前提失效可自然顺延）；新增「肉戏顺延」开关 deferOnIntimate（默认关闭，开启后亲密戏份硬性顺延）；导播单补充幕序显示（首幕/第N幕）；质检自动诊断写回后标记暗流宿主重绘，避免吞掉暗流卡片；统筹模板同步暗流时机判断口径。",
     "2.7.7：分流双向兜底（A+B，仅玩家开启混合分流 hybrid 时生效，纯脚本 local 不触发模型判定）：本地仅靠工作名词命中的弱工作先降级灰区交由闲聊模型单次判定+直接回复；真正进入工作模型的手动轮次增加工作模型同轮自检隐藏标记，判定闲聊时直接闲聊回复且气泡改为闲聊、跳过工作补丁/记忆/诊断副作用；判定闲聊时禁止调用工具，检测到标记立即停止工具循环，不产生额外请求。",
     "2.7.3：套皮规范三部门统一升级：区分通用资料库与独立资料库的「单书去重、两书独立不互斥」规则；新增「七维视觉锚点定死」外貌要求；NAI 权重升级为正负权重组合拳（局部特征正权重纠偏 + 冲突特征负权重剥离）；同步选角/统筹/策划提示词与默认标准。",
@@ -26,12 +27,12 @@
     "2.4.0：修复质检变量修复 stat_data 补丁双层嵌套（stat_data.* / {stat_data:{...}} 解包后写入并统一写回）；修复双轨联合撤回时 rollbackVariableFix 用整段旧正文覆盖已撤回正文（改为按精确正文增量撤销变量写回副作用）；清理策划页永久隐藏的 #tr_act_diagnose 与死代码；收紧工具轮后的工作承接路由（弱应答不再强制进入工作流）；质检会话读取失败不再缓存空结果；脚本头部注释版本随构建自动同步。",
     "2.3.15：恢复并验证 2.3.15 基线。"
   ],
-  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.7.8",
-  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.7.8/moka-workshop.json",
+  "releaseUrl": "https://github.com/xhy1007/moka-workshop/releases/tag/v2.7.9",
+  "jsonUrl": "https://github.com/xhy1007/moka-workshop/releases/download/v2.7.9/moka-workshop.json",
   "jsUrls": [
-    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.7.8/dist/moka-workshop.js",
-    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.7.8/dist/moka-workshop.js",
-    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.7.8/dist/moka-workshop.js",
-    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.7.8/dist/moka-workshop.js"
+    "https://fastly.jsdelivr.net/gh/xhy1007/moka-workshop@v2.7.9/dist/moka-workshop.js",
+    "https://testingcf.jsdelivr.net/gh/xhy1007/moka-workshop@v2.7.9/dist/moka-workshop.js",
+    "https://cdn.jsdelivr.net/gh/xhy1007/moka-workshop@v2.7.9/dist/moka-workshop.js",
+    "https://raw.githubusercontent.com/xhy1007/moka-workshop/v2.7.9/dist/moka-workshop.js"
   ]
 }
