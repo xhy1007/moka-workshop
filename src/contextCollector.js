@@ -224,7 +224,7 @@ function isPluginDataLoreEntry(entry) {
   return false;
 }
 
-async function collectFullContext(cfg) {
+async function collectFullContext(cfg, opts = {}) {
   const ctxCfg = cfg.context || {};
   const charInfo = getCurrentCharInfo();
   const targetBook = getDefaultTargetBookName(cfg.ui?.targetBookOverride);
@@ -334,6 +334,20 @@ async function collectFullContext(cfg) {
       } else {
         const uidSet = new Set(item.uids.map((u) => Number(u)));
         pickedEntries = allEntries.filter((e) => uidSet.has(Number(e.uid)));
+      }
+      if (opts && (opts.excludeUcSpecEntries || (Array.isArray(opts.excludeEntryTitles) && opts.excludeEntryTitles.length) || (Array.isArray(opts.excludeEntryUids) && opts.excludeEntryUids.length))) {
+        const excludedTitles = new Set((opts.excludeEntryTitles || []).map((s) => String(s || '').trim()).filter(Boolean));
+        const excludedUids = new Set((opts.excludeEntryUids || []).map((n) => Number(n)).filter(Number.isFinite));
+        pickedEntries = pickedEntries.filter((e) => {
+          if (opts.excludeUcSpecEntries) {
+            const title = String(e.comment || e.name || '').trim();
+            const head = String(e.content || '').split(/\r?\n/).slice(0, 3).join('\n');
+            if (title.includes('[MKW_UC_SPEC]') || /^\s*@@mkw_uc_spec\b/m.test(head)) return false;
+          }
+          if (excludedTitles.has(String(e.comment || e.name || '').trim())) return false;
+          if (excludedUids.has(Number(e.uid))) return false;
+          return true;
+        });
       }
       totalEnabledEntries += pickedEntries.length;
       if (filterPluginData) {

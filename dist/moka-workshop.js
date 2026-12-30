@@ -1,5 +1,5 @@
 /**
- * 幕后工坊 2.7.9（完全兼容旧版数据与备份）
+ * 幕后工坊 2.7.10（完全兼容旧版数据与备份）
  * 兼容：TT酒馆（安卓/iOS/桌面）与 SillyTavern 1.19+
  */
 (() => {
@@ -87,7 +87,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.7.9';
+const EXT_VERSION = '2.7.10';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -22628,7 +22628,7 @@ function isPluginDataLoreEntry(entry) {
   return false;
 }
 
-async function collectFullContext(cfg) {
+async function collectFullContext(cfg, opts = {}) {
   const ctxCfg = cfg.context || {};
   const charInfo = getCurrentCharInfo();
   const targetBook = getDefaultTargetBookName(cfg.ui?.targetBookOverride);
@@ -22738,6 +22738,20 @@ async function collectFullContext(cfg) {
       } else {
         const uidSet = new Set(item.uids.map((u) => Number(u)));
         pickedEntries = allEntries.filter((e) => uidSet.has(Number(e.uid)));
+      }
+      if (opts && (opts.excludeUcSpecEntries || (Array.isArray(opts.excludeEntryTitles) && opts.excludeEntryTitles.length) || (Array.isArray(opts.excludeEntryUids) && opts.excludeEntryUids.length))) {
+        const excludedTitles = new Set((opts.excludeEntryTitles || []).map((s) => String(s || '').trim()).filter(Boolean));
+        const excludedUids = new Set((opts.excludeEntryUids || []).map((n) => Number(n)).filter(Number.isFinite));
+        pickedEntries = pickedEntries.filter((e) => {
+          if (opts.excludeUcSpecEntries) {
+            const title = String(e.comment || e.name || '').trim();
+            const head = String(e.content || '').split(/\r?\n/).slice(0, 3).join('\n');
+            if (title.includes('[MKW_UC_SPEC]') || /^\s*@@mkw_uc_spec\b/m.test(head)) return false;
+          }
+          if (excludedTitles.has(String(e.comment || e.name || '').trim())) return false;
+          if (excludedUids.has(Number(e.uid))) return false;
+          return true;
+        });
       }
       totalEnabledEntries += pickedEntries.length;
       if (filterPluginData) {
@@ -59312,6 +59326,8 @@ const MKW_Undercurrent = (() => {
     ledgerFactSheet: true,
     externalWorldbookSync: false,
     extWbCardPrefs: {},
+    cardTakeoverPrefs: {},
+    handoffArchive: true,
     deferOnIntimate: false,
     tagWhitelistPatchEnabled: false,
     smartDefer: true,
@@ -59431,6 +59447,476 @@ const MKW_Undercurrent = (() => {
     return `${cardKey}::${chatId}`;
   }
 
+  // ==================== 专属角色卡暗流接口（工坊 2.7.10） ====================
+  const CARD_BRIDGE_PROTOCOL = 'mkw-card-bridge/v1';
+  const CARD_UC_SPEC_MARK = '[MKW_UC_SPEC]';
+  const CARD_UC_FALLBACK_MARK = '[MKW_UC_FALLBACK]';
+  let cardBridgeIfaceCache = { key: '', ts: 0, info: null };
+  let cardBridgeSpecCache = { key: '', ts: 0, data: null };
+  const cardBridgeAdapters = new Map();
+  const cardBridgeChangeHandlers = new Set();
+  let cardBridgeApiRef = null;
+  const cardBridgeLastEffectiveByScope = new Map();
+
+  function getCardBridgePrefKey() {
+    try {
+      const info = typeof getCurrentCharInfo === 'function' ? getCurrentCharInfo() : null;
+      const ch = info?.char;
+      return String(ch?.avatar || info?.name || '').trim() || 'global';
+    } catch {
+      return 'global';
+    }
+  }
+
+  function readCardBridgeMeta() {
+    try {
+      if (typeof MKW_VariableBridge === 'undefined' || typeof MKW_VariableBridge.peekVariables !== 'function') return null;
+      const snap = MKW_VariableBridge.peekVariables(-1);
+      const candidates = [snap?.messageVars?.stat_data, snap?.helperVars?.stat_data, snap?.chatVars?.stat_data];
+      for (const sd of candidates) {
+        const meta = sd?._mkw_card_meta;
+        if (meta && typeof meta === 'object' && meta.protocol === CARD_BRIDGE_PROTOCOL) {
+          return { ...meta, source: 'stat_data' };
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  function readCardBridgeManifest() {
+    try {
+      const topWin = getTopWin();
+      const m = topWin?.__MKW_CARD_MANIFEST__;
+      if (m && typeof m === 'object' && m.protocol === CARD_BRIDGE_PROTOCOL) {
+        return { ...m, source: 'manifest' };
+      }
+    } catch {}
+    return null;
+  }
+
+  function scanCardScriptsForBridge() {
+    try {
+      if (typeof inspectCurrentCharacterCard !== 'function') return null;
+      const info = inspectCurrentCharacterCard();
+      const scripts = Array.isArray(info?.helperScripts) ? info.helperScripts : [];
+      for (const s of scripts) {
+        const content = String(s?.content || '');
+        if (!content) continue;
+        if (content.includes(CARD_BRIDGE_PROTOCOL) || content.includes('__MKW_CARD_MANIFEST__')) {
+          const m = content.match(/card_id\s*:\s*['"]([^'"]+)['"]/);
+          return {
+            protocol: CARD_BRIDGE_PROTOCOL,
+            card_id: m ? m[1] : '',
+            undercurrent_takeover: /undercurrent_takeover\s*:\s*true/.test(content),
+            source: 'script',
+          };
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  function detectCardBridgeInterface() {
+    const key = getScopeKey();
+    const now = Date.now();
+    if (cardBridgeIfaceCache.info && cardBridgeIfaceCache.key === key && now - cardBridgeIfaceCache.ts < 1500) {
+      return cardBridgeIfaceCache.info;
+    }
+    const meta = readCardBridgeMeta();
+    const manifest = readCardBridgeManifest();
+    let iface = null;
+    // 当前角色卡自己的桥接脚本最可信：__MKW_CARD_MANIFEST__ 和 stat_data._mkw_card_meta 都可能是上一张卡/旧脚本的残留。
+    const script = scanCardScriptsForBridge();
+    if (script) {
+      const sameCardMeta = Boolean(meta && (!script.card_id || !meta.card_id || String(meta.card_id) === String(script.card_id)));
+      iface = {
+        detected: true,
+        allowsTakeover: sameCardMeta ? (meta.undercurrent_takeover !== false) : (script.undercurrent_takeover !== false),
+        cardId: String(script.card_id || (manifest && manifest.card_id) || (meta && meta.card_id) || ''),
+        protocol: script.protocol,
+        source: script.source,
+      };
+    }
+    if (!iface && cardBridgeSpecCache.data && cardBridgeSpecCache.key === key && String(cardBridgeSpecCache.data.specText || '').trim()) {
+      iface = {
+        detected: true,
+        allowsTakeover: true,
+        cardId: String(cardBridgeSpecCache.data.cardId || ''),
+        protocol: CARD_BRIDGE_PROTOCOL,
+        source: 'spec',
+      };
+    }
+    // 只有宿主读不到角色卡脚本时，才退回 meta/manifest；正常环境不走这里，避免切卡残留误识别。
+    if (!iface && typeof inspectCurrentCharacterCard !== 'function') {
+      const fallback = meta || manifest;
+      if (fallback) {
+        iface = {
+          detected: true,
+          allowsTakeover: fallback.undercurrent_takeover !== false,
+          cardId: String(fallback.card_id || ''),
+          protocol: fallback.protocol,
+          source: fallback.source,
+        };
+      }
+    }
+    if (!iface) {
+      iface = { detected: false, allowsTakeover: false, cardId: '', protocol: '', source: '' };
+    }
+    cardBridgeIfaceCache = { key, ts: now, info: iface };
+    return iface;
+  }
+
+  function getCardTakeoverState() {
+    const c = getConfig();
+    const iface = detectCardBridgeInterface();
+    const cardId = String(iface.cardId || '');
+    const fallbackKey = getCardBridgePrefKey();
+    const prefs = c.cardTakeoverPrefs || {};
+    const hasCardKey = Boolean(cardId && Object.prototype.hasOwnProperty.call(prefs, cardId));
+    const hasFallbackKey = Object.prototype.hasOwnProperty.call(prefs, fallbackKey);
+    const prefKey = hasCardKey ? cardId : (hasFallbackKey ? fallbackKey : (cardId || fallbackKey));
+    const playerTakeover = iface.detected ? Boolean(prefs[prefKey]) : false;
+    const enabled = Boolean(c.enabled);
+    const allowsTakeover = Boolean(iface.detected && iface.allowsTakeover);
+    const effective = Boolean(allowsTakeover && playerTakeover && enabled);
+    let reason = 'effective';
+    if (!iface.detected) reason = 'no_interface';
+    else if (!iface.allowsTakeover) reason = 'card_disallows';
+    else if (!playerTakeover) reason = 'player_unchecked';
+    else if (!enabled) reason = 'workshop_disabled';
+    return {
+      enabled,
+      detected: Boolean(iface.detected),
+      cardId: String(iface.cardId || ''),
+      prefKey,
+      protocol: iface.protocol || '',
+      allowsTakeover,
+      playerTakeover,
+      effective,
+      reason,
+      source: iface.source || '',
+    };
+  }
+
+  function cardEntriesToList(entries) {
+    if (!entries) return [];
+    if (Array.isArray(entries)) return entries.filter(Boolean);
+    if (typeof entries === 'object') return Object.values(entries).filter(Boolean);
+    return [];
+  }
+
+  function isUcSpecEntry(e) {
+    if (!e) return false;
+    const title = String(e.comment || e.name || '').trim();
+    if (title.includes(CARD_UC_SPEC_MARK)) return true;
+    const head = String(e.content || '').split(/\r?\n/).slice(0, 3).join('\n');
+    return /^\s*@@mkw_uc_spec\b/m.test(head);
+  }
+
+  function isUcFallbackEntry(e) {
+    if (!e) return false;
+    const title = String(e.comment || e.name || '').trim();
+    if (title.includes(CARD_UC_FALLBACK_MARK)) return true;
+    const content = String(e.content || '');
+    const head = content.split(/\r?\n/).slice(0, 3).join('\n');
+    if (/^\s*@@mkw_uc_fallback\b/m.test(head)) return true;
+    return title.includes('群像') && title.includes('暗流') && content.includes('mkw_undercurrent_active');
+  }
+
+  async function ensureCardSpecScan() {
+    const key = getScopeKey();
+    const now = Date.now();
+    if (cardBridgeSpecCache.data && cardBridgeSpecCache.key === key && now - cardBridgeSpecCache.ts < 10000) {
+      return cardBridgeSpecCache.data;
+    }
+    const defs = [];
+    try {
+      const info = getCurrentCharInfo();
+      if (info?.boundBook && typeof loadWorldbookData === 'function') {
+        try {
+          const bd = await loadWorldbookData(info.boundBook);
+          cardEntriesToList(bd?.entries).forEach((e) => defs.push({ ...e, _src: 'bound' }));
+        } catch {}
+      }
+      const ch = info?.char;
+      const embedded = ch?.data?.character_book?.entries ?? ch?.character_book?.entries;
+      cardEntriesToList(embedded).forEach((e) => defs.push({ ...e, _src: 'embedded' }));
+    } catch {}
+    const seen = new Set();
+    const specParts = [];
+    const fallbackTitles = new Set();
+    const fallbackUids = new Set();
+    let specSource = '';
+    for (const e of defs) {
+      const title = String(e.comment || e.name || '').trim();
+      const content = String(e.content || '');
+      const sig = `${title}::${content.slice(0, 200)}`;
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      if (isUcSpecEntry(e)) {
+        if (content.trim()) specParts.push(content.trim());
+        if (!specSource) specSource = e._src === 'bound' ? 'bound_worldbook' : 'card_character_book';
+      }
+      if (isUcFallbackEntry(e)) {
+        if (title) fallbackTitles.add(title);
+        if (e.uid !== undefined && e.uid !== null && Number.isFinite(Number(e.uid))) fallbackUids.add(Number(e.uid));
+      }
+    }
+    const data = {
+      specText: specParts.join('\n\n---\n\n'),
+      specSource,
+      fallbackTitles: Array.from(fallbackTitles),
+      fallbackUids: Array.from(fallbackUids),
+      cardId: String(readCardBridgeMeta()?.card_id || readCardBridgeManifest()?.card_id || ''),
+    };
+    cardBridgeSpecCache = { key, ts: Date.now(), data };
+    return data;
+  }
+
+  function readCardStatData() {
+    try {
+      if (typeof MKW_VariableBridge === 'undefined' || typeof MKW_VariableBridge.peekVariables !== 'function') return null;
+      const snap = MKW_VariableBridge.peekVariables(-1);
+      return snap?.messageVars?.stat_data || snap?.helperVars?.stat_data || snap?.chatVars?.stat_data || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function collectCardLiveVarsText() {
+    const iface = detectCardBridgeInterface();
+    const adapter = cardBridgeAdapters.get(String(iface.cardId || ''));
+    if (adapter && typeof adapter.getDirectorSnapshot === 'function') {
+      try {
+        const snap = await adapter.getDirectorSnapshot();
+        if (snap && typeof snap === 'object') return JSON.stringify(snap);
+        if (typeof snap === 'string' && snap.trim()) return snap.trim();
+      } catch {}
+    }
+    const stat = readCardStatData();
+    if (!stat || typeof stat !== 'object') return '';
+    try {
+      const clone = JSON.parse(JSON.stringify(stat));
+      if (clone && typeof clone === 'object') {
+        delete clone._mkw_card_meta;
+        delete clone._mkw_runtime;
+      }
+      return JSON.stringify(clone);
+    } catch {
+      return '';
+    }
+  }
+
+  function buildHandoffArchive(st) {
+    if (!st || typeof st !== 'object') return '';
+    const active = Array.isArray(st.ledger?.activeThreads) ? st.ledger.activeThreads : [];
+    const milestones = Array.isArray(st.ledger?.milestones) ? st.ledger.milestones : [];
+    const arcHist = Array.isArray(st.arcHistory) ? st.arcHistory : [];
+    const lines = [];
+    lines.push('【幕后工坊暗流交接档案 · 只读 · 工坊已关闭】');
+    lines.push('以下为工坊接管期间已经在世界暗处发生/已埋伏笔的场外事实；工坊暗流已关闭，由本卡自带群像接手。请以此为基础继续，不得与之矛盾。');
+    if (active.length || milestones.length || arcHist.length) {
+      if (active.length) {
+        lines.push('【进行中/待揭晓】');
+        active.slice(0, 12).forEach((t) => {
+          lines.push(`- [${t.status || '进行中'}] ${t.title || '未命名'}：${String(t.summary || '').slice(0, 200)}${t.anchor ? `（锚点：${t.anchor}）` : ''}`);
+        });
+      }
+      if (milestones.length) {
+        lines.push('【已定型】');
+        milestones.slice(-6).forEach((m) => {
+          lines.push(`- ${m.title || '未命名'}：${String(m.summary || '').slice(0, 200)}`);
+        });
+      }
+      if (arcHist.length) {
+        lines.push('【本卷已实写】');
+        arcHist.slice(-5).forEach((h) => {
+          lines.push(`- 第${h.beatIndex || '?'}幕《${h.title || '暗流'}》：${String(h.summary || '').slice(0, 200)}`);
+        });
+      }
+    } else {
+      const chat = getStChatArray();
+      const recent = [];
+      for (let i = chat.length - 1; i >= 0 && recent.length < 6; i--) {
+        const det = getDetachedUndercurrent(chat[i]);
+        if (det && (det.summary || det.body)) recent.push(det);
+      }
+      if (recent.length === 0) return '';
+      lines.push('【最近已落盘暗流】');
+      recent.reverse().forEach((d) => {
+        lines.push(`- 《${d.title || '幕间'}》：${String(d.summary || d.body || '').slice(0, 160)}`);
+      });
+    }
+    lines.push('【边界】');
+    lines.push('- 主角本人仍不得凭空知晓未揭晓内容；只有正文出现合理渠道时才可揭示。');
+    lines.push('- 本档案是关闭时的快照；若之后正文或本卡变量已揭示/改变其中事件，以后者为准。');
+    lines.push('- 请按本卡规则，将其中影响正史的事件补记到 world.diverged_nodes / world.npc_states；未揭晓的保持幕后。');
+    return lines.join('\n');
+  }
+
+  async function deliverHandoffArchive(st) {
+    const archive = buildHandoffArchive(st);
+    if (!archive) return { ok: false, reason: 'empty' };
+    const iface = detectCardBridgeInterface();
+    const adapter = cardBridgeAdapters.get(String(iface.cardId || ''));
+    if (adapter && typeof adapter.applyHandoffArchive === 'function') {
+      try {
+        await adapter.applyHandoffArchive(archive);
+        return { ok: true, via: 'adapter' };
+      } catch (err) {
+        console.warn('[幕后工坊·暗流] 卡侧交接档案写入失败，尝试变量桥回退:', err);
+      }
+    }
+    try {
+      const snap = typeof MKW_VariableBridge !== 'undefined' && typeof MKW_VariableBridge.peekVariables === 'function'
+        ? MKW_VariableBridge.peekVariables(-1)
+        : null;
+      const stat = snap?.messageVars?.stat_data || snap?.helperVars?.stat_data || snap?.chatVars?.stat_data;
+      if (!stat || typeof stat !== 'object') return { ok: false, reason: 'no_stat_data' };
+      const next = JSON.parse(JSON.stringify(stat));
+      if (!next.world || typeof next.world !== 'object') next.world = {};
+      next.world.uc_archive = archive;
+      if (typeof MKW_VariableBridge.patchVariables === 'function') {
+        MKW_VariableBridge.patchVariables({ stat_data: next }, { replaceStatData: true, createSnapshot: false });
+        return { ok: true, via: 'variable_bridge' };
+      }
+    } catch (err) {
+      console.warn('[幕后工坊·暗流] 变量桥交接档案写入失败:', err);
+    }
+    return { ok: false, reason: 'no_adapter' };
+  }
+
+  function registerCardAdapter(adapter) {
+    if (!adapter || typeof adapter !== 'object') return false;
+    const id = String(adapter.card_id || adapter.cardId || '').trim();
+    if (!id) return false;
+    cardBridgeAdapters.set(id, adapter);
+    try {
+      if (typeof adapter.onUndercurrentStateChange === 'function') adapter.onUndercurrentStateChange(getCardTakeoverState());
+    } catch {}
+    return true;
+  }
+
+  function unregisterCardAdapter(cardId) {
+    cardBridgeAdapters.delete(String(cardId || ''));
+  }
+
+  function invalidateCardBridgeCache() {
+    cardBridgeIfaceCache = { key: '', ts: 0, info: null };
+    cardBridgeSpecCache = { key: '', ts: 0, data: null };
+  }
+
+  function installCardBridge() {
+    let topWin;
+    try { topWin = getTopWin(); } catch { topWin = window; }
+    if (!topWin) return;
+    const api = {
+      version: '1.0',
+      protocol: CARD_BRIDGE_PROTOCOL,
+      isUndercurrentActive: () => getCardTakeoverState().effective,
+      getTakeoverState: () => getCardTakeoverState(),
+      registerCardAdapter,
+      unregisterCardAdapter,
+      onChange: (handler) => {
+        if (typeof handler !== 'function') return () => {};
+        cardBridgeChangeHandlers.add(handler);
+        return () => cardBridgeChangeHandlers.delete(handler);
+      },
+      notifyCardEvent: () => {},
+    };
+    try { topWin.MKW_WorkshopBridge = api; } catch {}
+    cardBridgeApiRef = api;
+    try {
+      const CE = topWin.CustomEvent || (typeof CustomEvent !== 'undefined' ? CustomEvent : null);
+      if (CE && typeof topWin.dispatchEvent === 'function') {
+        topWin.dispatchEvent(new CE('mkw-workshop:bridge-ready', { detail: { protocol: CARD_BRIDGE_PROTOCOL } }));
+      }
+    } catch {}
+  }
+
+  function notifyCardBridgeDetached() {
+    let state = null;
+    try { state = { ...getCardTakeoverState(), effective: false, reason: 'dispose' }; } catch { state = { effective: false, reason: 'dispose' }; }
+    try {
+      for (const h of Array.from(cardBridgeChangeHandlers)) {
+        try { h(state); } catch {}
+      }
+    } catch {}
+    try {
+      for (const a of cardBridgeAdapters.values()) {
+        try { if (typeof a.onUndercurrentStateChange === 'function') a.onUndercurrentStateChange(state); } catch {}
+      }
+    } catch {}
+    try {
+      const topWin = getTopWin();
+      const CE = topWin?.CustomEvent || (typeof CustomEvent !== 'undefined' ? CustomEvent : null);
+      if (topWin && CE && typeof topWin.dispatchEvent === 'function') {
+        topWin.dispatchEvent(new CE('mkw-workshop:undercurrent-state', { detail: state }));
+      }
+    } catch {}
+  }
+
+  function disposeCardBridge() {
+    const api = cardBridgeApiRef;
+    cardBridgeApiRef = null;
+    try {
+      const topWin = getTopWin();
+      if (topWin && topWin.MKW_WorkshopBridge === api) delete topWin.MKW_WorkshopBridge;
+    } catch {}
+    cardBridgeAdapters.clear();
+    cardBridgeChangeHandlers.clear();
+    cardBridgeLastEffectiveByScope.clear();
+  }
+
+  function emitCardBridgeState(reason = '') {
+    const state = getCardTakeoverState();
+    const scopeKey = getScopeKey();
+    const prev = cardBridgeLastEffectiveByScope.has(scopeKey) ? cardBridgeLastEffectiveByScope.get(scopeKey) : null;
+    cardBridgeLastEffectiveByScope.set(scopeKey, state.effective);
+    try {
+      for (const h of Array.from(cardBridgeChangeHandlers)) {
+        try { h(state); } catch {}
+      }
+    } catch {}
+    try {
+      const adapter = cardBridgeAdapters.get(String(state.cardId || ''));
+      if (adapter && typeof adapter.onUndercurrentStateChange === 'function') adapter.onUndercurrentStateChange(state);
+    } catch {}
+    try {
+      const topWin = getTopWin();
+      const CE = topWin?.CustomEvent || (typeof CustomEvent !== 'undefined' ? CustomEvent : null);
+      if (topWin && CE && typeof topWin.dispatchEvent === 'function') {
+        topWin.dispatchEvent(new CE('mkw-workshop:undercurrent-state', { detail: state }));
+      }
+    } catch {}
+    const isUserAction = reason === 'config' || reason === 'takeover_pref';
+    if (isUserAction && prev === true && state.effective === false) {
+      const st = getScopeState(scopeKey);
+      if (st) {
+        if (st.pendingDirective && (st.pendingDirective.status === 'armed' || st.pendingDirective.status === 'injected')) {
+          st.pendingDirective.status = 'draft';
+          saveScopeState(st);
+        }
+        if (getConfig().handoffArchive !== false) {
+          deliverHandoffArchive(st).then((r) => {
+            if (r.ok) notifyToast('📗 已将工坊暗流交接档案交给角色卡');
+            else if (r.reason && r.reason !== 'empty') notifyToast('⚠️ 暗流交接档案写入失败：' + r.reason);
+          }).catch(() => {});
+        }
+        syncInjectionChannel();
+      }
+    }
+    if (isUserAction && (prev === false || prev === null) && state.effective === true) {
+      const st = getScopeState(scopeKey);
+      if (st) {
+        st.reconcileNeeded = true;
+        saveScopeState(st);
+      }
+      notifyToast('🌊 已启用对本卡的暗流接管');
+    }
+    return state;
+  }
+
   function normalizeUcCfg(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const out = { ...DEFAULT_UC_CFG, ...src };
@@ -59454,6 +59940,16 @@ const MKW_Undercurrent = (() => {
       if (nk) cleanedCardPrefs[nk] = Boolean(rawCardPrefs[k]);
     });
     out.extWbCardPrefs = cleanedCardPrefs;
+    const rawTakeoverPrefs = src.cardTakeoverPrefs && typeof src.cardTakeoverPrefs === 'object' && !Array.isArray(src.cardTakeoverPrefs)
+      ? src.cardTakeoverPrefs
+      : {};
+    const cleanedTakeoverPrefs = {};
+    Object.keys(rawTakeoverPrefs).forEach((k) => {
+      const nk = String(k || '').trim();
+      if (nk) cleanedTakeoverPrefs[nk] = Boolean(rawTakeoverPrefs[nk]);
+    });
+    out.cardTakeoverPrefs = cleanedTakeoverPrefs;
+    out.handoffArchive = out.handoffArchive !== false;
     out.deferOnIntimate = Boolean(out.deferOnIntimate);
     out.tagWhitelistPatchEnabled = Boolean(out.tagWhitelistPatchEnabled);
     out.smartDefer = out.smartDefer !== false;
@@ -59499,6 +59995,8 @@ const MKW_Undercurrent = (() => {
       },
       // 外挂世界书固定槽位映射（volumeKey -> uid 1..60，删卷只清空不挪位，防止第三方插件勾选错位）
       extWbSlotMap: {},
+      // 工坊接管从关→开时，下一次导播需要与角色卡自带群像期间的变化对账
+      reconcileNeeded: false,
     };
   }
 
@@ -59519,6 +60017,7 @@ const MKW_Undercurrent = (() => {
     out.extWbSlotMap = (raw.extWbSlotMap && typeof raw.extWbSlotMap === 'object' && !Array.isArray(raw.extWbSlotMap))
       ? { ...raw.extWbSlotMap }
       : {};
+    out.reconcileNeeded = Boolean(raw.reconcileNeeded);
     return out;
   }
 
@@ -59590,6 +60089,8 @@ const MKW_Undercurrent = (() => {
     }
     syncInjectionChannel();
     scheduleExternalWorldbookSync(80, { force: true });
+    invalidateCardBridgeCache();
+    emitCardBridgeState('config');
     emitChanged({ reason: 'config' });
     return ucCfg;
   }
@@ -59635,6 +60136,8 @@ const MKW_Undercurrent = (() => {
       else restoreDetachedUndercurrentsInChat();
       syncInjectionChannel();
       scheduleExternalWorldbookSync(160);
+      invalidateCardBridgeCache();
+      emitCardBridgeState('hydrate');
       emitChanged({ reason: 'hydrate' });
     } catch {}
   }
@@ -61256,6 +61759,18 @@ const MKW_Undercurrent = (() => {
   // ==================== 静默 LLM 导播生成（沿用策划页完整世界书与附带楼层，严禁写入 chatHistory，绝不自动重试） ====================
   async function collectWorldAndChatContextForDirector(st) {
     const c = getConfig();
+    const cardTakeover = getCardTakeoverState();
+    let cardUcSpecText = '';
+    let cardFallbackTitles = [];
+    let cardFallbackUids = [];
+    let cardLiveVarsText = '';
+    if (cardTakeover.effective) {
+      const specScan = await ensureCardSpecScan();
+      cardUcSpecText = String(specScan?.specText || '');
+      cardFallbackTitles = Array.isArray(specScan?.fallbackTitles) ? specScan.fallbackTitles : [];
+      cardFallbackUids = Array.isArray(specScan?.fallbackUids) ? specScan.fallbackUids : [];
+      cardLiveVarsText = await collectCardLiveVarsText();
+    }
     // 优先沿用策划页完整上下文（世界书勾选书目/条目 + 角色卡 + 附带楼层与清洗配置，绝不做粗暴截断）
     let plannerFullText = '';
     let plannerCharName = '';
@@ -61268,7 +61783,11 @@ const MKW_Undercurrent = (() => {
           baseCtx.recentFloors = Math.max(6, Number(baseCtx.recentFloors) || 6);
         }
         const effCfg = { ...cfg, context: baseCtx };
-        const fullCtx = await collectFullContext(effCfg);
+        const fullCtx = await collectFullContext(effCfg, {
+          excludeUcSpecEntries: cardTakeover.effective,
+          excludeEntryTitles: cardTakeover.effective ? cardFallbackTitles : [],
+          excludeEntryUids: cardTakeover.effective ? cardFallbackUids : [],
+        });
         plannerFullText = stripClosedUndercurrentTags(String(fullCtx?.text || '').trim());
         plannerCharName = String(fullCtx?.charName || '未命名角色卡');
       }
@@ -61356,6 +61875,9 @@ const MKW_Undercurrent = (() => {
         charName: plannerCharName,
         fullContextText: plannerFullText,
         ledgerText,
+        cardInterface: cardTakeover,
+        cardUcSpecText,
+        liveVarsText: cardLiveVarsText,
       };
     }
 
@@ -61382,6 +61904,9 @@ const MKW_Undercurrent = (() => {
       charScenario,
       recentChatText: recentMsgs.join('\n\n---\n\n') || '（暂无正文记录）',
       ledgerText,
+      cardInterface: cardTakeover,
+      cardUcSpecText,
+      liveVarsText: cardLiveVarsText,
     };
   }
 
@@ -61479,6 +62004,19 @@ const MKW_Undercurrent = (() => {
 
     try {
       const ctxData = await collectWorldAndChatContextForDirector(st);
+      const cardTakeover = ctxData.cardInterface || {};
+      const cardSpecText = String(ctxData.cardUcSpecText || '').trim();
+      const cardLiveVarsText = String(ctxData.liveVarsText || '').trim();
+      const cardTakeoverProtocol = cardTakeover.effective ? [
+        '【专属卡片暗流接管协议 · 主辅分工】',
+        `检测到当前角色卡提供专属暗流接口（${cardTakeover.protocol || 'mkw-card-bridge/v1'}），工坊已按玩家设置接管本卡暗流群像；卡内自带群像/切镜/ripple 处于静默。`,
+        '1. 角色卡规范为主（世界法则、时间边界、事实优先级、人物红线、尺度/防NTR豁免）；工坊总编剧为辅（12种叙事技法、呼吸节奏、分镜、冷板凳轮换、五要素 JSON 输出）。',
+        '2. 若 [MKW_UC_SPEC] 与工坊默认通用规则冲突，一律以 [MKW_UC_SPEC] 为准。',
+        '3. 当前实时动态变量（stat_data）与最新正文是最高事实，压过静态世界书、旧结局和已作废节点。',
+        '4. 若卡规附带专属核检思维链，先写入 directorReasoning 前半段，再衔接工坊六步技法规划。',
+        '5. 后台可通读全卡后续设定做超前规划；但写进 directorText 的内容，除倒叙/前史幕外，落笔时间严守 ≤ 当楼主线时间。',
+        '6. 玩家在工坊面板的轮次、模式、是否外挂世界书等设置保持不变，本卡规范不得改写这些设置。',
+      ].join('\n') : '';
       const checkedLensDefs = getCheckedLensDefs(c);
       const activeLensNames = checkedLensDefs.map((l) => `${l.name}（${l.desc}）`).join('；');
       const ratioMap = {
@@ -61515,6 +62053,7 @@ const MKW_Undercurrent = (() => {
           : `【单轮即时模式 · 共 1 幕】请先在 directorReasoning 中完成总编剧六步思考，再策划 1 幕自带戏剧翻转、质感鲜明的高质量暗流大纲。同时在 ledgerUpdates 中审视已有活线。返回 JSON：{"directorReasoning":"总编剧六步思考（1.通读全部附带正文列出实时坐标/关键人物位置与禁瞬移名单/关系信息差 2.债务与冷热角色盘点 3.叙事技法与时间结构选型 4.戏剧翻转校验 5.空间防瞬移与反全知复核 6.分镜化要点）","action":"create_single",${ledgerUpdateHint},"ledgerThread":{"title":"活线名","stage":"单轮","summary":"100字内概括","anchor":"实体锚点","relatedActors":["牵涉人物或圈层"]},"beat":{"lens":"镜头类型名","technique":"所用叙事技法","timeTag":"倒叙/前史写过去跨度(如数日前/数年前)；其余推进或呼吸幕写自然事件阶段或相对时段(严禁写具体钟点，亦不必套固定起承转合序号)","title":"4-8字意象小标题","anchor":"具体实体锚点","isConvergence":false,"beatIntent":"pending(暗雷待揭晓)|world(独立世态/他者成长)","directorText":"${outlineSpec}"}}`);
 
       const sysPrompt = [
+        cardTakeoverProtocol,
         '你是《幕后工坊》的「暗流·总编剧（Showrunner）」大纲策划引擎。你精通美剧、电影与长篇群像小说的叙事技法，擅长写出让正文模型“拿来就能演爆”的分镜级可演大纲。',
         `【镜头池硬红线】本卷所有幕次的 lens 字段与构思方向必须且只能严格限定在以下玩家已勾选镜头中选择，严禁选用或自造未勾选的镜头类型：${activeLensNames}`,
         `主角联动比例：${ratioMap[c.protagRatio] || ratioMap.balanced}`,
@@ -61527,13 +62066,13 @@ const MKW_Undercurrent = (() => {
         '【多元调性、尺度松绑与默认防 NTR 底线（视当前卡片与氛围自由切换，严禁一味端着写正经剧情）】',
         '- 打破“暗流 = 权谋/阴谋/严肃伏笔/正经谈恋爱”的单一套路：视角色卡题材与近期正文氛围，自由混搭正经推进、市井烟火、轻松沙雕/乌龙插曲、角色私下醋意/主动倒贴、以及亲密情欲张力——不是每一卷都非要搞大事或埋沉重伏笔！',
         '- 成人向/恋爱/后宫卡尺度松绑：若当前角色卡与近期正文明显带有恋爱、后宫或成人亲密基调，大纲可大胆自然地承接这份氛围——如角色离开主角后的私密余韵、暗自准备服饰或小心思、借由头主动倒贴/撩拨、同伴围绕主角的吃醋较劲，或在交汇幕把气氛推至临界点，把具体亲密/肉戏尺度放权给正文模型按主预设自由发挥（严肃无暧昧卡则保持克制，不硬塞擦边）。',
-        '- 【默认防 NTR 底线】除非角色卡设定或玩家当场明确要求，严禁在幕后给主角的核心伴侣/攻略对象安排任何 NTR、出轨或被他人亲密染指的桥段。',
+        '- 【默认防 NTR 底线（仅在本卡规范未覆盖时生效）】除非本卡专属规范明确豁免、角色卡设定或玩家当场明确要求，严禁在幕后给主角的核心伴侣/攻略对象安排任何 NTR、出轨或被他人亲密染指的桥段。',
         '【全卡自适应与离场熟人克制侧写】',
         '- 大世界/多势力卡：调度世界书已有角色与派系围绕事件交错接力，优先轮换久未登场的冷板凳角色；',
         '- 单人/恋爱/校园/小圈子卡：严禁硬造脱离画风的庞大势力，围绕核心角色独处、身边熟人、局外人旁观或心境变化轮换；',
         '- 离场熟人侧写（不强调、不能太多、但得有）：若玩家当前外出或单独行动、有已出场的重要同伴/女主留守不在身边，可视上下文自然穿插 1 处她的离场切面（可单纯丰满人物侧写，也可顺手埋回流伏笔）。严禁把离场角色写成“只剩想主角/聊主角”的工具人，她们必须有自己的生活、事务、私心或与其他同伴的真实互动。',
-        '【世界书为静态档案 · 动态正文优先 & 禁无因瞬移铁律（全卡通用）】世界书只是开局与长期静态参考档案（背景设定、力量体系、初始人设与常驻地点）；玩家附带的全部聊天正文（按楼层从旧到新，后楼覆盖前楼）与当前实时状态才是此刻世界的唯一真实状态！① 严禁拿世界书的默认工作地/常驻地或初始态度覆盖最近正文里已经发生的去向与关系变动；② 禁无因瞬移：凡是附带正文明确交代“留在 A 地 / 未同行 / 已支开 / 闭关 / 受困 / 离队”的角色，严禁在无合理过渡的情况下突然空降到主角所在的 B 地；若剧情确需她前往 B 地，必须先明确交代离开 A 地的动因、获知去向的合理渠道与移动耗时，否则只能在 A 地写她的独立/留守戏，绝不硬拉进 B 地现场。',
-        '【总编剧六步思考法（写入 directorReasoning，仅留后台不注入正文模型）】1) 【强制实时状态核对表（通读全部附带正文，从旧到新）】白纸黑字列出：① 主角实时坐标（时间、地点、独行或同行者）；② 关键人物实时位置与「禁瞬移名单」（标清在场/留守/离队）；③ 当前关系与信息差边界，并判定卡体量与文风；2) 盘点「未揭晓暗流档案」与「近期高频出镜人物」，主动给高频人物降权、轮换冷板凳角色，决定旧线留白/回响/翻牌；3) 结合近2卷已用技法，从开放骨架池（线性递进 / 先果后因倒推 / 蛛网群像无中心 / 慢热日常→单点骤变 / 物件或传闻接力）择一并跨阵营选配技法与单幕性质（beatIntent：pending|world）；4) 双轨呼吸节奏校验：冲突推进幕须有真实局势或心态变化，5幕卷轴建议穿插1-2幕零强冲突的“呼吸/侧写幕”制造松紧起伏，拒绝每幕剑拔弩张与机械“镜头定格”收尾；5) 二次核对「禁瞬移名单」与反全知隔离，避免连写同一张脸与同一房间；6) 转译为五要素可演大纲。',
+        '【世界书为静态档案 · 动态正文优先 & 禁无因瞬移铁律（全卡通用）】世界书只是开局与长期静态参考档案（背景设定、力量体系、初始人设与常驻地点）；玩家附带的全部聊天正文（按楼层从旧到新，后楼覆盖前楼）与当前实时动态变量（stat_data）才是此刻世界的唯一真实状态，优先级：实时变量 > 最新正文 > 静态世界书！① 严禁拿世界书的默认工作地/常驻地或初始态度覆盖最近正文里已经发生的去向与关系变动；② 禁无因瞬移：凡是附带正文明确交代“留在 A 地 / 未同行 / 已支开 / 闭关 / 受困 / 离队”的角色，严禁在无合理过渡的情况下突然空降到主角所在的 B 地；若剧情确需她前往 B 地，必须先明确交代离开 A 地的动因、获知去向的合理渠道与移动耗时，否则只能在 A 地写她的独立/留守戏，绝不硬拉进 B 地现场。',
+        '【总编剧六步思考法（写入 directorReasoning，仅留后台不注入正文模型）】若附带了本卡专属核检思维链，请先逐条完成本卡核检，再衔接以下六步。1) 【强制实时状态核对表（通读全部附带正文，从旧到新）】白纸黑字列出：① 主角实时坐标（时间、地点、独行或同行者）；② 关键人物实时位置与「禁瞬移名单」（标清在场/留守/离队）；③ 当前关系与信息差边界，并判定卡体量与文风；2) 盘点「未揭晓暗流档案」与「近期高频出镜人物」，主动给高频人物降权、轮换冷板凳角色，决定旧线留白/回响/翻牌；3) 结合近2卷已用技法，从开放骨架池（线性递进 / 先果后因倒推 / 蛛网群像无中心 / 慢热日常→单点骤变 / 物件或传闻接力）择一并跨阵营选配技法与单幕性质（beatIntent：pending|world）；4) 双轨呼吸节奏校验：冲突推进幕须有真实局势或心态变化，5幕卷轴建议穿插1-2幕零强冲突的“呼吸/侧写幕”制造松紧起伏，拒绝每幕剑拔弩张与机械“镜头定格”收尾；5) 二次核对「禁瞬移名单」与反全知隔离，避免连写同一张脸与同一房间；6) 转译为五要素可演大纲。',
         '【旧线轮换、留白与结案红线】刚收官不久（静默 <15 楼）的「待揭晓」卷优先留白，严禁连续两卷死磕同一条线；【严禁误结案】上一卷刚演完/换新线严禁结案！仅当主线已查明彻底解决，或静默≥20楼且悬念永久失效时才填入 resolveTitles；若仅部分幕已揭晓则用 revealBeats 精准翻牌；静默≥20楼且悬念仍在时可择机做“远线回响”。',
         '【事件阶段驱动（时间弹性）+ 悬疑非线性编排 · 总编剧鬼脑原则】这是全题材通用的高自由度开放式 RP：玩家下一楼可能只过几分钟，也可能跨日跳时、休整或转场直接跳过数天乃至更久！① 彻底废除微观钟表思维：除明确的倒叙/前史幕外，所有推进幕与交汇幕【严禁出现任何具体钟表时刻或短时死刻度】（严禁写“今晨06:50”、“07:15”、“半小时后”、“两刻钟后”），必须按幕后势力的“弹性阶段”超前规划整条事件链（如：阶段一·暗中起手 → 阶段二·发酵生变 → 阶段三·暗雷逼近 → 终局·主线交汇），确保无论主线跳过片刻还是数日，后续大纲都能无缝接着演而不作废；幕与幕之间必须靠“所以（因果触发）/但是（阻挠反转）”咬合，严禁写成按时间罗列的“然后”流水账！② 禁止单调同质化：3 幕及以上卷轴，鼓励自由混编“倒叙/人物前史”与“弹性阶段推进”（不限死倒叙幕数，只要每次倒叙都承担交代起因、立住新人动机、制造信息差或反转认知的剧作任务），严禁全卷平铺重放主线刚过去的几十分钟。③ 开卷先在 directorReasoning 中选定剪辑结构再填幕（如：双线交错 ABAB、先果后因倒叙拼图、人物前史切入、或多点平行+突发回响）；倒叙/前史幕在 timeTag 标清过去跨度并在 directorText 第1要素指示干脆切入，其余幕次 timeTag 只写弹性推进阶段（落笔时自动吸附当楼主线时间且严守 ≤ 主线时间，由正文模型负责）。',
         '【末幕收官自主权（不必每卷强行交汇）】并非所有暗流/群像都要在末幕硬撞主角！请结合剧情性质与玩家设置的「主角联动比例」自主决定末幕 isConvergence：① 直接交汇（isConvergence:true）：冲着主角来的局或主角已在风暴眼内，末幕直接融入正史正文；② 幕后独立收官（isConvergence:false）：远方势力洗牌、配角独立命运转折或离场同伴支线，在 <undercurrent> 内打出独立结果并沉淀进账本，让世界真正在暗处运转；③ 埋雷悬停（isConvergence:false）：完成铺垫停在悬念高点，留待数十楼后唤醒。比例参考：偏主角联动多数交汇、均衡档可略偏关联但绝不强行撞脸、纯世界群像默认幕后独立收官。',
@@ -61544,22 +62083,34 @@ const MKW_Undercurrent = (() => {
 
       // v2.5.30: 与策划聊天/选角套皮完全对齐——将世界书、角色卡、聊天正文与账本上下文全部放入 role:'system'（<task> 内部），
       // 避免海量 RP 原文裸露在 role:'user' 触发模型输入风控秒拒；并补一对 user->assistant 确认缓冲，末条 user 只放简短指令
-      const contextArchiveBlock = ctxData.usedPlannerFullContext
-        ? [
-          '=== 已勾选的世界书与可选聊天上下文 ===',
-          ctxData.fullContextText,
-          ctxData.ledgerText,
-        ].filter(Boolean).join('\n\n')
-        : [
-          `【当前角色卡】${ctxData.charName}`,
-          ctxData.charDesc ? `【角色/世界观设定】\n${ctxData.charDesc}` : '',
-          ctxData.charScenario ? `【场景设定】\n${ctxData.charScenario}` : '',
-          ctxData.ledgerText,
-          `【最近正文】\n${ctxData.recentChatText}`,
-        ].filter(Boolean).join('\n\n');
+      const cardTopBlocks = [];
+      if (cardTakeover.effective) {
+        if (cardSpecText) cardTopBlocks.push('=== 本卡暗流专属规范 · 最高优先级 ===\n' + cardSpecText);
+        if (cardLiveVarsText) cardTopBlocks.push('=== 本卡当前实时动态变量 · 最高事实 ===\n' + cardLiveVarsText);
+      }
+      const contextArchiveBlock = [
+        ...cardTopBlocks,
+        ...(ctxData.usedPlannerFullContext
+          ? [
+            '=== 已勾选的世界书与可选聊天上下文 ===',
+            ctxData.fullContextText,
+            ctxData.ledgerText,
+          ]
+          : [
+            `【当前角色卡】${ctxData.charName}`,
+            ctxData.charDesc ? `【角色/世界观设定】\n${ctxData.charDesc}` : '',
+            ctxData.charScenario ? `【场景设定】\n${ctxData.charScenario}` : '',
+            ctxData.ledgerText,
+            `【最近正文】\n${ctxData.recentChatText}`,
+          ]),
+      ].filter(Boolean).join('\n\n');
 
       const fullSysPrompt = `${sysPrompt}\n\n${contextArchiveBlock}`;
+      const reconcileHint = st.reconcileNeeded
+        ? '【接管对账】工坊此前未接管/关闭期间，角色卡自带群像已在正文中写出若干切镜/ripple；请先读取最近正文、world.diverged_nodes / npc_states 与 world.uc_archive，更新账本，勿重复安排已发生的暗流；旧导播单按巡检规则 keep/revise。'
+        : '';
       const shortUserPrompt = [
+        reconcileHint,
         userHint ? `【玩家补充方向】\n${userHint}` : '',
         modeInstruction,
       ].filter(Boolean).join('\n\n');
@@ -61567,7 +62118,7 @@ const MKW_Undercurrent = (() => {
       const ucMsgs = [
         { role: 'system', content: fullSysPrompt },
         { role: 'user', content: '以上暗流总编剧规则、完整上下文资料与 JSON 格式要求你确认了吗？' },
-        { role: 'assistant', content: '已确认：完整读取以上角色卡、世界书与正文上下文，严格遵循暗流总编剧规范，直接通过指定通道输出标准暗流 JSON。' },
+        { role: 'assistant', content: cardTakeover.effective ? '已确认：完整读取以上角色卡、专属规范、实时动态变量、世界书与正文上下文，严格遵循暗流总编剧规范，直接通过指定通道输出标准暗流 JSON。' : '已确认：完整读取以上角色卡、世界书与正文上下文，严格遵循暗流总编剧规范，直接通过指定通道输出标准暗流 JSON。' },
         { role: 'user', content: shortUserPrompt },
       ];
       const ucOpts = {
@@ -61622,6 +62173,7 @@ const MKW_Undercurrent = (() => {
             : `巡检未改动：《${curArcTitleBeforeKeep}》${resolvedTag}`,
           summary: '',
         });
+        st.reconcileNeeded = false;
         saveScopeState(st);
         if (resolvedInKeep.length > 0 || currentArcClosed) syncInjectionChannel();
         emitChanged({ reason: 'inspect_keep' });
@@ -61646,6 +62198,7 @@ const MKW_Undercurrent = (() => {
             title: `巡检提前结案：《${curArcTitleBeforeClose}》（已清理后续幕次）`,
             summary: '',
           });
+          st.reconcileNeeded = false;
           saveScopeState(st);
           syncInjectionChannel();
           emitChanged({ reason: 'inspect_early_close' });
@@ -61717,6 +62270,7 @@ const MKW_Undercurrent = (() => {
                 title: `巡检未改动：《${st.queue?.title || '当前卷轴'}》${resolvedTag}`,
                 summary: '',
               });
+              st.reconcileNeeded = false;
               saveScopeState(st);
               if (resolvedNoDiff.length > 0) syncInjectionChannel();
               emitChanged({ reason: 'inspect_keep' });
@@ -61755,6 +62309,7 @@ const MKW_Undercurrent = (() => {
               title: `巡检提前结案：《${st.queue.title}》（已清理后续幕次）`,
               summary: '',
             });
+            st.reconcileNeeded = false;
             saveScopeState(st);
             syncInjectionChannel();
             emitChanged({ reason: 'inspect_early_close' });
@@ -61804,6 +62359,7 @@ const MKW_Undercurrent = (() => {
             detail: isRevise ? '' : ((parsed.directorReasoning ? `【导播思考】${String(parsed.directorReasoning).slice(0, 420)}\n\n` : '') + newBeats[0].directorText),
             diffItems: isRevise ? diffItems : null,
           });
+          st.reconcileNeeded = false;
           saveScopeState(st);
           syncInjectionChannel();
           emitChanged({ reason: 'generated_arc' });
@@ -61889,6 +62445,7 @@ const MKW_Undercurrent = (() => {
           summary: st.pendingDirective.status === 'armed' ? '已静默武装注入下一楼（未写入对话气泡）' : '已生成导播草稿待预览',
           detail: (parsed?.directorReasoning ? `【导播思考】${String(parsed.directorReasoning).slice(0, 420)}\n\n` : '') + singleBeat.directorText,
         });
+        st.reconcileNeeded = false;
         saveScopeState(st);
         syncInjectionChannel();
         emitChanged({ reason: 'generated_single' });
@@ -64599,6 +65156,7 @@ const MKW_Undercurrent = (() => {
         currentScopeKey = nextKey;
         revealedSpoilerId = '';
         clearInjectionChannel();
+        invalidateCardBridgeCache();
         hydrateFromIdb(nextKey).catch(() => {});
       }
       if (getConfig().physicalStrip) migrateLegacyUndercurrentsInChat();
@@ -64610,6 +65168,7 @@ const MKW_Undercurrent = (() => {
       scanCurrentCardExternalWorldbook({ triggerRender: true }).catch(() => {});
       scheduleExternalWorldbookSync(180, { force: true });
       scheduleBeautifyDom(true, 160);
+      emitCardBridgeState('context_switch');
       emitChanged({ reason: 'context_switch' });
     } catch {}
   }
@@ -64932,6 +65491,15 @@ const MKW_Undercurrent = (() => {
       }
     } catch {}
     const caps = detectInjectionCapabilities();
+    const cardTakeover = getCardTakeoverState();
+
+    if (!cardTakeover.detected) {
+      ensureCardSpecScan().then((spec) => {
+        if (spec && String(spec.specText || '').trim()) {
+          if (getCardTakeoverState().detected) emitChanged({ reason: 'card_scan' });
+        }
+      }).catch(() => {});
+    }
     const conflicts = scanMainPresetConflicts();
     const totalConflictCount = conflicts.classA.length + conflicts.classB.length;
     const hasConflict = totalConflictCount > 0;
@@ -65258,6 +65826,37 @@ const MKW_Undercurrent = (() => {
       </div>
     `;
 
+    const cardTakeoverHtml = cardTakeover.detected ? `
+      <div class="mkw-uc-sec mkw-uc-card-takeover">
+        <div class="tr-row" style="gap:4px;flex-wrap:nowrap;">
+          <span class="mkw-uc-title">🪪 检测到专属角色卡</span>
+          <span class="tr-pill ${cardTakeover.effective ? 'ok' : ''} mkw-uc-status-pill">${cardTakeover.effective ? '工坊接管中' : '未接管'}</span>
+        </div>
+        <label class="tr-chk" style="font-size:11px;line-height:1.4;display:flex;align-items:flex-start;gap:5px;">
+          <input id="mkw_uc_card_takeover" type="checkbox" ${cardTakeover.playerTakeover ? 'checked' : ''} style="margin-top:2px;" />
+          <span>让工坊接管本卡暗流群像<br/><span class="tr-muted" style="font-size:10px;">不勾选则由角色卡自己输出暗流群像</span></span>
+        </label>
+        ${cardTakeover.playerTakeover && !cardTakeover.enabled ? `
+          <div class="mkw-uc-warn" style="font-size:10.5px;line-height:1.45;">已勾选接管，但工坊暗流总开关未开启；勾选不会生效。请开启上方「启用暗流导播」。</div>` : ''}
+        ${!cardTakeover.playerTakeover && cardTakeover.enabled ? `
+          <div class="mkw-uc-warn" style="font-size:10.5px;line-height:1.45;">
+            ${c.triggerMode === 'auto'
+              ? `<div>未接管：工坊暗流当前会自动生成，会与本卡自带群像双轨。请关闭工坊暗流功能，或把触发节奏改为手动生成。</div>
+                 <div class="mkw-uc-btn-row" style="margin-top:3px;">
+                   <button type="button" class="tr-btn xs danger" id="mkw_uc_card_takeover_off">关闭工坊暗流</button>
+                   <button type="button" class="tr-btn xs sec" id="mkw_uc_card_takeover_manual">改为手动生成</button>
+                 </div>`
+              : `<div>未接管：工坊当前为手动生成，不会自动出暗流；手动点击「⚡生成」时仍会与本卡自带群像同时出现。建议关闭工坊暗流，或让本卡自己输出。</div>
+                 <div class="mkw-uc-btn-row" style="margin-top:3px;">
+                   <button type="button" class="tr-btn xs danger" id="mkw_uc_card_takeover_off">关闭工坊暗流</button>
+                 </div>`}
+          </div>` : ''}
+        ${!cardTakeover.playerTakeover && !cardTakeover.enabled ? `
+          <div class="tr-muted" style="font-size:10px;line-height:1.4;">工坊暗流已关闭，本卡自带群像运行中。</div>` : ''}
+        ${cardTakeover.playerTakeover && cardTakeover.enabled && !cardTakeover.allowsTakeover ? `
+          <div class="mkw-uc-warn" style="font-size:10.5px;line-height:1.45;">本卡声明不交由工坊接管，请取消勾选。</div>` : ''}
+      </div>` : '';
+
     host.innerHTML = `
       <div class="mkw-uc-wrap">
         <div class="mkw-uc-top-row">
@@ -65271,6 +65870,7 @@ const MKW_Undercurrent = (() => {
           ${statusBadge}
         </div>
         ${conflictHtml}
+        ${cardTakeoverHtml}
 
         <div class="mkw-uc-sec">
           <div class="mkw-uc-form-grid">
@@ -65487,6 +66087,29 @@ const MKW_Undercurrent = (() => {
     host.querySelector('#mkw_uc_enabled')?.addEventListener('change', (e) => {
       updateConfig((d) => { d.enabled = Boolean(e.target.checked); return d; });
       notifyToast(e.target.checked ? '🌊 已启用暗流双视角导播' : '⏸ 已暂停暗流导播并清空注入槽');
+    });
+    host.querySelector('#mkw_uc_card_takeover')?.addEventListener('change', (e) => {
+      const checked = Boolean(e.target.checked);
+      const tk = getCardTakeoverState();
+      const key = String(tk.prefKey || '');
+      if (!key) return;
+      updateConfig((d) => {
+        d.cardTakeoverPrefs = { ...(d.cardTakeoverPrefs || {}), [key]: checked };
+        if (checked) d.enabled = true;
+        return d;
+      });
+      renderPanel(modal);
+      notifyToast(checked ? '🌊 已让工坊接管本卡暗流群像' : '📜 已取消接管；本卡自带群像将接管');
+    });
+    host.querySelector('#mkw_uc_card_takeover_off')?.addEventListener('click', () => {
+      updateConfig((d) => { d.enabled = false; return d; });
+      renderPanel(modal);
+      notifyToast('⏸ 已关闭工坊暗流；本卡自带群像接管');
+    });
+    host.querySelector('#mkw_uc_card_takeover_manual')?.addEventListener('click', () => {
+      updateConfig((d) => { d.triggerMode = 'manual'; return d; });
+      renderPanel(modal);
+      notifyToast('🖐 已改为手动生成；工坊不会自动出暗流');
     });
     host.querySelector('#mkw_uc_copy_cot')?.addEventListener('click', async (e) => {
       const btn = e.currentTarget;
@@ -65954,6 +66577,8 @@ const MKW_Undercurrent = (() => {
     bindHostListeners();
     hydrateFromIdb(currentScopeKey).catch(() => {});
     syncInjectionChannel();
+    installCardBridge();
+    emitCardBridgeState('init');
     setTimeout(beautifyUndercurrentInDom, 300);
   }
 
@@ -65961,6 +66586,8 @@ const MKW_Undercurrent = (() => {
     ucCfg = null;
     scopeStateCache.clear();
     clearInjectionChannel();
+    invalidateCardBridgeCache();
+    emitCardBridgeState('config');
     emitChanged({ reason: 'wipe_reset' });
   }
 
@@ -66139,6 +66766,8 @@ const MKW_Undercurrent = (() => {
     initialized = false;
     unbindHostListeners();
     clearInjectionChannel();
+    notifyCardBridgeDetached();
+    disposeCardBridge();
     if (typeof busUnsub === 'function') {
       try { busUnsub(); } catch {}
       busUnsub = null;
@@ -66158,6 +66787,12 @@ const MKW_Undercurrent = (() => {
     updateConfig,
     getScopeKey,
     getScopeState,
+    getCardTakeoverState,
+    invalidateCardBridgeCache,
+    emitCardBridgeState,
+    buildHandoffArchive,
+    _installCardBridge: installCardBridge,
+    _detectCardBridgeInterface: detectCardBridgeInterface,
     getStatusSummary,
     buildDirectorInjectionPrompt,
     UNIVERSAL_COT_SNIPPET,

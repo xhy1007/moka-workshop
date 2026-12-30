@@ -9,10 +9,11 @@ import { assembleBundle, JS_MODULE_ORDER } from '../src/assembler.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
-const VERSION = '2.7.9';
+const VERSION = '2.7.10';
 const REPO_OWNER = 'xhy1007';
 const REPO_NAME = 'moka-workshop';
 const CHANGELOG = [
+  '2.7.10：暗流专属角色卡接口（工坊侧）：新增 MKW_WorkshopBridge 与专属卡检测；暗流面板显示「检测到专属角色卡」并让玩家勾选是否接管；不勾选时提醒关闭工坊暗流或改为手动生成；接管时读取 [MKW_UC_SPEC] 与 stat_data、主辅分工提示词、角色卡自带群像静默；关闭/取消接管时写入 world.uc_archive 交接档案并暂停未消费导播单；切档/切卡按聊天隔离并重新同步。',
   '2.7.9：质检规则审计与自动应用优化：非结算条目（思维链/输出格式等）保留只读参考但不入必审清单；移除规则审计覆盖率对自动应用的硬熔断，自动诊断成功且自动应用开关开启即自动应用；规则审计缺项仅中性提示；自动诊断区分上游波动/截断/空回复/JSON解析失败，按「失败后自动重跑1次」开关最多请求2次，第二次仍失败不自动应用且红色胶囊提示「诊断失败」；LLM returnFull 补充 finish_reason 供截断判定。',
   '2.7.8：暗流导播时机自主判断（Soft Defer：模型结合玩家本轮走向/氛围/时间节点自主决定切镜或顺延，玩家转向或前提失效可自然顺延）；新增「肉戏顺延」开关 deferOnIntimate（默认关闭，开启后亲密戏份硬性顺延）；导播单补充幕序显示（首幕/第N幕）；质检自动诊断写回后标记暗流宿主重绘，避免吞掉暗流卡片；统筹模板同步暗流时机判断口径。',
   '2.7.7：分流双向兜底（A+B，仅玩家开启混合分流 hybrid 时生效，纯脚本 local 不触发模型判定）：本地仅靠工作名词命中的弱工作先降级灰区交由闲聊模型单次判定+直接回复；真正进入工作模型的手动轮次增加工作模型同轮自检隐藏标记，判定闲聊时直接闲聊回复且气泡改为闲聊、跳过工作补丁/记忆/诊断副作用；判定闲聊时禁止调用工具，检测到标记立即停止工具循环，不产生额外请求。',
