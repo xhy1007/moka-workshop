@@ -162,4 +162,4 @@ assert.match(archive, /world\.diverged_nodes/);
 // 空账本且无已拆暗流 → 不生成空档案
 assert.equal(UC.buildHandoffArchive({ ledger: { activeThreads: [], milestones: [] }, arcHistory: [] }), '');
 
-console.log('PASS 2.7.10 undercurrent takeover state + bridge + handoff archive');
+console.log('PASS 2.8.0 undercurrent takeover state + bridge + handoff archive');

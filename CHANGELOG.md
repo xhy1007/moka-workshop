@@ -1,5 +1,14 @@
 # 更新日志
 
+## v2.8.0（由 2.7.11 打包升级）
+
+- **强预设兼容模式**：暗流新增「强预设兼容」开关 `presetCompatMode`（默认关闭），替代原「标签白名单修补」；面向上下文搬运/工具箱封装（如《我即浪潮》）、重写消息数组、强锁预填/破甲尾部或写死闭合输出标签白名单的预设。
+- **搬运边界逃逸**：识别 `[[XXX_BEGIN]]` / `<<<XXX_BEGIN>>>` 传输边界，在边界后安全注入暗流提示并清理边界前的暗流块，避免被搬运脚本搬走或吞掉。
+- **发包末位防吞**：自动避开末尾的助手预填、思考区规则、`wave_context_reference`、工具调用等受保护块；仅头部 system 消息时合并写入，不额外插入 system。
+- **白名单放行**：仅在非交汇待发轮把 `<undercurrent>` 放行进预设白名单，不修改原预设。
+- **SettingsReady 兜底**：监听 `CHAT_COMPLETION_SETTINGS_READY`，若 messages 中无暗流则原地补注入；同时清理被搬运脚本误吞进 tools 描述的暗流副本，防止重复占用 Token。
+- **配置清理**：旧 `tagWhitelistPatchEnabled` 字段自动删除；新开关 `presetCompatMode` 默认关闭，需玩家手动开启。
+
 ## v2.7.10
 
 - **专属角色卡暗流接口**：工坊暴露 `MKW_WorkshopBridge`，可识别角色卡 `mkw-card-bridge/v1` 清单、`_mkw_card_meta`、内置桥接脚本或 `[MKW_UC_SPEC]` 规范。

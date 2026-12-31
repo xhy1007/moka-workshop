@@ -9,10 +9,11 @@ import { assembleBundle, JS_MODULE_ORDER } from '../src/assembler.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
-const VERSION = '2.7.10';
+const VERSION = '2.8.0';
 const REPO_OWNER = 'xhy1007';
 const REPO_NAME = 'moka-workshop';
 const CHANGELOG = [
+  '2.8.0：由 2.7.11 打包升级。暗流新增「强预设兼容」开关（presetCompatMode，默认关闭），替代原「标签白名单修补」：识别上下文搬运/工具箱边界并安全注入、发包末位智能避让预填与思考区等受保护块、非交汇待发轮放行 <undercurrent> 白名单、新增 CHAT_COMPLETION_SETTINGS_READY 兜底注入并清理被误吞进 tools 描述的暗流副本；旧 tagWhitelistPatchEnabled 字段自动删除，新开关默认关闭需手动开启。',
   '2.7.10：暗流专属角色卡接口（工坊侧）：新增 MKW_WorkshopBridge 与专属卡检测；暗流面板显示「检测到专属角色卡」并让玩家勾选是否接管；不勾选时提醒关闭工坊暗流或改为手动生成；接管时读取 [MKW_UC_SPEC] 与 stat_data、主辅分工提示词、角色卡自带群像静默；关闭/取消接管时写入 world.uc_archive 交接档案并暂停未消费导播单；切档/切卡按聊天隔离并重新同步。',
   '2.7.9：质检规则审计与自动应用优化：非结算条目（思维链/输出格式等）保留只读参考但不入必审清单；移除规则审计覆盖率对自动应用的硬熔断，自动诊断成功且自动应用开关开启即自动应用；规则审计缺项仅中性提示；自动诊断区分上游波动/截断/空回复/JSON解析失败，按「失败后自动重跑1次」开关最多请求2次，第二次仍失败不自动应用且红色胶囊提示「诊断失败」；LLM returnFull 补充 finish_reason 供截断判定。',
   '2.7.8：暗流导播时机自主判断（Soft Defer：模型结合玩家本轮走向/氛围/时间节点自主决定切镜或顺延，玩家转向或前提失效可自然顺延）；新增「肉戏顺延」开关 deferOnIntimate（默认关闭，开启后亲密戏份硬性顺延）；导播单补充幕序显示（首幕/第N幕）；质检自动诊断写回后标记暗流宿主重绘，避免吞掉暗流卡片；统筹模板同步暗流时机判断口径。',

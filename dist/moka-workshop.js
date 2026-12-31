@@ -1,5 +1,5 @@
 /**
- * 幕后工坊 2.7.10（完全兼容旧版数据与备份）
+ * 幕后工坊 2.8.0（完全兼容旧版数据与备份）
  * 兼容：TT酒馆（安卓/iOS/桌面）与 SillyTavern 1.19+
  */
 (() => {
@@ -87,7 +87,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.7.10';
+const EXT_VERSION = '2.8.0';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -59329,7 +59329,7 @@ const MKW_Undercurrent = (() => {
     cardTakeoverPrefs: {},
     handoffArchive: true,
     deferOnIntimate: false,
-    tagWhitelistPatchEnabled: false,
+    presetCompatMode: false,
     smartDefer: true,
     montageOnTimeSkip: true,
     unboxMode: 'blind', // 'blind' | 'preview'
@@ -59447,7 +59447,7 @@ const MKW_Undercurrent = (() => {
     return `${cardKey}::${chatId}`;
   }
 
-  // ==================== 专属角色卡暗流接口（工坊 2.7.10） ====================
+  // ==================== 专属角色卡暗流接口（工坊 2.7.11） ====================
   const CARD_BRIDGE_PROTOCOL = 'mkw-card-bridge/v1';
   const CARD_UC_SPEC_MARK = '[MKW_UC_SPEC]';
   const CARD_UC_FALLBACK_MARK = '[MKW_UC_FALLBACK]';
@@ -59951,7 +59951,8 @@ const MKW_Undercurrent = (() => {
     out.cardTakeoverPrefs = cleanedTakeoverPrefs;
     out.handoffArchive = out.handoffArchive !== false;
     out.deferOnIntimate = Boolean(out.deferOnIntimate);
-    out.tagWhitelistPatchEnabled = Boolean(out.tagWhitelistPatchEnabled);
+    out.presetCompatMode = Boolean(out.presetCompatMode);
+    if (Object.prototype.hasOwnProperty.call(out, 'tagWhitelistPatchEnabled')) delete out.tagWhitelistPatchEnabled;
     out.smartDefer = out.smartDefer !== false;
     out.montageOnTimeSkip = out.montageOnTimeSkip !== false;
     out.unboxMode = out.unboxMode === 'preview' ? 'preview' : 'blind';
@@ -61477,6 +61478,7 @@ const MKW_Undercurrent = (() => {
         '- 【主次时间铁律与时间弹性吸附】唯一红线：推进幕的落笔时间严禁超越本楼主线当前时间（绝不提前剧透未来）。在此底线内，鼓励正文自然写出清晰的时间坐标、时段光影或相对先后（如“三日前的雨夜”“同日下午三点”“就在主线交锋的同时”），尤其是倒叙/前史幕须让读者一眼看清时间先后；同时在标签 time="..." 属性中标明本幕对应的剧情内时间坐标（便于数十楼后收回伏笔时对照，绝不把旧事误当当下）。若本幕需等主线推进到前置条件才合时机，按软顺延规则输出 <!-- MKW_UC_DEFER: 理由 --> 等待。',
         '- 【独立字数与反全知红线】此段暗流属于额外独立附加内容，完全不计入主预设规定的主线正文字数——你必须先写足完整的主线正文，再额外写出本段暗流，严禁为了写暗流而压缩主线正文；严禁切镜角色凭空知晓主角未公开的心理或行动；严禁结尾旁白升华或喊口号，留白即止。',
         '- 【文末附属板块软引导原则】若主预设在正文后附带行动选项、事件包、剧情推荐或剧情小结，严禁直接把 <undercurrent> 里的未公开内幕写成主角凭空全知或提前剧透整套幕后底牌；如需借选项/事件包为玩家提供切入暗线的入口，请只通过符合当下世界观的合理外部契机（异常消息、来电、旁人异样、偶遇、现场端倪或直觉疑心等）自然引出“去撞线/去查证”的钩子，保留发现真相的戏剧过程。',
+        c.presetCompatMode ? '- 【强预设容器兼容】若主预设要求使用 <content> 等容器标签包裹正文，请将 <undercurrent ...>...</undercurrent> 独立成段置于正文容器内部末尾（或紧接正文容器闭合之后、底部状态栏/附页/选项块之前）；严禁将 <undercurrent> 或任何尖括号标签写入思维链/规划块（如 <wave_plan>、<thinking> 等）内。' : '',
       ].filter(Boolean).join('\n'));
     }
 
@@ -64297,6 +64299,176 @@ const MKW_Undercurrent = (() => {
     lastEventGuard.set(evKey, now);
     return false;
   }
+  const UC_INJ_BLOCK_RE_GLOBAL = /<!--\s*MKW_UC_BLOCK_START\s*-->[\s\S]*?<!--\s*MKW_UC_BLOCK_END\s*-->/g;
+
+  function getUcMsgText(item) {
+    if (!item) return '';
+    if (typeof item.content === 'string') return item.content;
+    if (Array.isArray(item.content)) {
+      return item.content.map((p) => (p && p.type === 'text' && typeof p.text === 'string' ? p.text : '')).join('');
+    }
+    return '';
+  }
+
+  function isStandaloneUcBlockItem(item, anyRole = false) {
+    if (!item || typeof item.content !== 'string') return false;
+    if (!anyRole && item.role !== 'system') return false;
+    const trimmed = item.content.trim();
+    if (trimmed.startsWith(UC_INJ_START) && trimmed.endsWith(UC_INJ_END)) {
+      const rest = trimmed.replace(UC_INJ_BLOCK_RE_GLOBAL, '').trim();
+      return rest.length === 0;
+    }
+    if (item.role !== 'system') return false;
+    return trimmed.startsWith('【暗流双视角导播')
+      || trimmed.startsWith('【幕后已发生暗流事实底表')
+      || trimmed.startsWith('【暗流正史回执索引')
+      || trimmed.startsWith('【🌍 幕后世界履历');
+  }
+
+  function hasEmbeddedUcBlockItem(item, anyRole = false) {
+    if (!item) return false;
+    if (!anyRole && item.role !== 'system') return false;
+    const txt = getUcMsgText(item);
+    return txt.indexOf(UC_INJ_START) >= 0 && txt.indexOf(UC_INJ_END) >= 0;
+  }
+
+  function removeUcBlocksInRange(arr, startIdx, endIdx, anyRole = true) {
+    if (!Array.isArray(arr) || arr.length === 0) return false;
+    let removed = false;
+    const lo = Math.max(0, startIdx);
+    const hi = Math.min(arr.length - 1, endIdx);
+    for (let i = hi; i >= lo; i--) {
+      const it = arr[i];
+      if (!it) continue;
+      if (isStandaloneUcBlockItem(it, anyRole)) {
+        arr.splice(i, 1);
+        removed = true;
+      } else if (hasEmbeddedUcBlockItem(it, anyRole)) {
+        if (typeof it.content === 'string') {
+          it.content = it.content.replace(UC_INJ_BLOCK_RE_GLOBAL, '').replace(/\n{3,}/g, '\n\n').trim();
+          if (!it.content) arr.splice(i, 1);
+          removed = true;
+        } else if (Array.isArray(it.content)) {
+          it.content.forEach((p) => {
+            if (p && p.type === 'text' && typeof p.text === 'string' && p.text.indexOf(UC_INJ_START) >= 0) {
+              p.text = p.text.replace(UC_INJ_BLOCK_RE_GLOBAL, '').replace(/\n{3,}/g, '\n\n').trim();
+              removed = true;
+            }
+          });
+        }
+      }
+    }
+    return removed;
+  }
+
+  function findTransportBoundary(messages) {
+    if (!Array.isArray(messages) || messages.length === 0) return null;
+    const beginPatterns = [
+      /\[\[([A-Z0-9_]+?)_BEGIN([^\]]*)\]\]/,
+      /<<<([A-Z0-9_]+?)_BEGIN([^>]*)>>>/,
+    ];
+    for (let i = 0; i < messages.length; i++) {
+      const txt = getUcMsgText(messages[i]);
+      if (!txt) continue;
+      for (const re of beginPatterns) {
+        const m = re.exec(txt);
+        if (!m) continue;
+        const openDelim = m[0].startsWith('[[') ? '[[' : '<<<';
+        const closeDelim = openDelim === '[[' ? ']]' : '>>>';
+        const endToken = `${openDelim}${m[1]}_END${m[2]}${closeDelim}`;
+        for (let j = i; j < messages.length; j++) {
+          if (getUcMsgText(messages[j]).indexOf(endToken) >= 0) {
+            return { beginIdx: i, endIdx: j, beginToken: m[0], endToken };
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function isTrailingProtectedBlock(item) {
+    if (!item) return false;
+    if (item.role === 'assistant') return true;
+    const txt = getUcMsgText(item).trim();
+    if (!txt) return false;
+    if (item.role === 'system') {
+      if (txt.length <= 1200 && (
+        /"role"\s*:\s*"assistant"/i.test(txt)
+        || /<think_rules\b/i.test(txt)
+        || /begin_of_Subtext_think/i.test(txt)
+        || /^\{\s*"role"\s*:\s*"assistant"/i.test(txt)
+        || (txt.length <= 260 && /^<(?:wave_plan|thinking|thought)\b/i.test(txt))
+      )) {
+        return true;
+      }
+      return false;
+    }
+    if (item.role === 'user') {
+      if (txt.indexOf('wave_context_reference') >= 0) return true;
+      if (txt.length <= 180 && /(?:请读取|工具说明|按.*交付约定|继续|按上述格式)/.test(txt)) return true;
+    }
+    return false;
+  }
+
+  function findSafeInsertIndex(messages, minIndex = 0) {
+    if (!Array.isArray(messages)) return 0;
+    const floor = Math.max(0, Math.min(minIndex, messages.length));
+    let idx = messages.length;
+    while (idx > floor && isTrailingProtectedBlock(messages[idx - 1])) {
+      idx--;
+    }
+    return Math.max(floor, idx);
+  }
+
+  function insertUcMessageSafely(messages, promptText, minIndex = 0) {
+    if (!Array.isArray(messages) || !promptText) return false;
+    const hasOnlyHeadSystem = minIndex === 0
+      && messages.length >= 2
+      && messages[0]?.role === 'system'
+      && typeof messages[0]?.content === 'string'
+      && !messages.slice(1).some((m) => m && m.role === 'system');
+    if (hasOnlyHeadSystem) {
+      messages[0].content = `${messages[0].content.trimEnd()}\n\n${promptText}`;
+      return true;
+    }
+    const insertAt = findSafeInsertIndex(messages, minIndex);
+    messages.splice(insertAt, 0, { role: 'system', content: promptText });
+    return true;
+  }
+
+  function stripUcBlockFromTools(tools) {
+    if (!Array.isArray(tools) || tools.length === 0) return false;
+    let changed = false;
+    for (const tool of tools) {
+      const fn = tool && tool.function;
+      if (!fn || typeof fn.description !== 'string') continue;
+      const desc = fn.description;
+      if (desc.indexOf(UC_INJ_START) < 0 || desc.indexOf(UC_INJ_END) < 0) continue;
+      let handled = false;
+      const arrStart = desc.indexOf('[');
+      if (arrStart >= 0) {
+        try {
+          const parsed = JSON.parse(desc.slice(arrStart));
+          if (Array.isArray(parsed)) {
+            if (removeUcBlocksInRange(parsed, 0, parsed.length - 1, true)) {
+              fn.description = desc.slice(0, arrStart) + JSON.stringify(parsed);
+              changed = true;
+              handled = true;
+            }
+          }
+        } catch {}
+      }
+      if (!handled) {
+        const cleaned = desc.replace(UC_INJ_BLOCK_RE_GLOBAL, '').replace(/\n{3,}/g, '\n\n').trim();
+        if (cleaned !== desc) {
+          fn.description = cleaned;
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
   function handlePromptReady(payload) {
     try {
       const c = getConfig();
@@ -64305,23 +64477,9 @@ const MKW_Undercurrent = (() => {
         : (Array.isArray(payload?.messages) ? payload.messages : (Array.isArray(payload) ? payload : null));
       if (!chatArr) return;
 
-      const UC_INJ_BLOCK_RE = /<!--\s*MKW_UC_BLOCK_START\s*-->[\s\S]*?<!--\s*MKW_UC_BLOCK_END\s*-->/g;
-      const isStandaloneUcPromptItem = (item) => {
-        if (!item || item.role !== 'system' || typeof item.content !== 'string') return false;
-        const trimmed = item.content.trim();
-        if (trimmed.startsWith(UC_INJ_START) && trimmed.endsWith(UC_INJ_END)) {
-          const rest = trimmed.replace(UC_INJ_BLOCK_RE, '').trim();
-          return rest.length === 0;
-        }
-        return trimmed.startsWith('【暗流双视角导播')
-          || trimmed.startsWith('【幕后已发生暗流事实底表')
-          || trimmed.startsWith('【暗流正史回执索引')
-          || trimmed.startsWith('【🌍 幕后世界履历');
-      };
-      const hasEmbeddedUcPromptBlock = (item) => {
-        if (!item || item.role !== 'system' || typeof item.content !== 'string') return false;
-        return item.content.indexOf(UC_INJ_START) >= 0 && item.content.indexOf(UC_INJ_END) >= 0;
-      };
+      const UC_INJ_BLOCK_RE = UC_INJ_BLOCK_RE_GLOBAL;
+      const isStandaloneUcPromptItem = (item) => isStandaloneUcBlockItem(item, Boolean(c.presetCompatMode));
+      const hasEmbeddedUcPromptBlock = (item) => hasEmbeddedUcBlockItem(item, Boolean(c.presetCompatMode));
       const hasLegacyMergedUcHeader = (item) => {
         if (!item || item.role !== 'system' || typeof item.content !== 'string') return false;
         return item.content.indexOf('【暗流双视角导播') >= 0
@@ -64333,15 +64491,17 @@ const MKW_Undercurrent = (() => {
       const UC_TAIL_START = '<!-- MKW_UC_TAIL_ANCHOR_START -->';
       const UC_TAIL_END = '<!-- MKW_UC_TAIL_ANCHOR_END -->';
 
-      // 0) 总开关关闭时：彻底清理任何残留的工坊导播块与尾锚块，并立即退出（零剥离、零注入、零白名单改写、零尾锚）
+      // 0) 总开关关闭时：彻底清理任何残留的工坊导播块与尾锚块，并立即退出（零剥离、零注入、零兼容改写、零尾锚）
       if (!c.enabled) {
         for (let ci = chatArr.length - 1; ci >= 0; ci--) {
           const it = chatArr[ci];
-          if (!it || it.role !== 'system' || typeof it.content !== 'string') continue;
-          if ((it.content.indexOf(UC_TAIL_START) >= 0 && it.content.indexOf(UC_TAIL_END) >= 0) || isStandaloneUcPromptItem(it)) {
+          if (!it) continue;
+          const txt = getUcMsgText(it);
+          if ((it.role === 'system' && txt.indexOf(UC_TAIL_START) >= 0 && txt.indexOf(UC_TAIL_END) >= 0) || isStandaloneUcBlockItem(it, true)) {
             chatArr.splice(ci, 1);
-          } else if (hasEmbeddedUcPromptBlock(it)) {
+          } else if (hasEmbeddedUcBlockItem(it, true) && typeof it.content === 'string') {
             it.content = it.content.replace(UC_INJ_BLOCK_RE, '').replace(/\n{3,}/g, '\n\n').trim();
+            if (!it.content) chatArr.splice(ci, 1);
           }
         }
         return;
@@ -64383,28 +64543,81 @@ const MKW_Undercurrent = (() => {
           .map((m) => m.content)
           .join('\n');
         const promptText = buildDirectorInjectionPrompt(st, c, recentForScan);
-        const standaloneIdx = chatArr.findIndex(isStandaloneUcPromptItem);
-        const embeddedIdx = standaloneIdx >= 0 ? -1 : chatArr.findIndex(hasEmbeddedUcPromptBlock);
-        if (promptText) {
-          if (standaloneIdx >= 0) {
-            chatArr[standaloneIdx].content = promptText;
-          } else if (embeddedIdx >= 0) {
-            let replacedOnce = false;
-            chatArr[embeddedIdx].content = chatArr[embeddedIdx].content.replace(UC_INJ_BLOCK_RE, () => {
-              if (replacedOnce) return '';
-              replacedOnce = true;
-              return promptText;
-            });
-          } else if (!chatArr.some(hasLegacyMergedUcHeader)) {
-            chatArr.push({ role: 'system', content: promptText });
+        if (c.presetCompatMode) {
+          const boundaryBefore = findTransportBoundary(chatArr);
+          if (boundaryBefore) {
+            removeUcBlocksInRange(chatArr, 0, boundaryBefore.endIdx, true);
+            const boundaryAfter = findTransportBoundary(chatArr);
+            const minAfterEnd = boundaryAfter ? (boundaryAfter.endIdx + 1) : 0;
+            if (promptText) {
+              let existingAfterIdx = -1;
+              for (let ai = minAfterEnd; ai < chatArr.length; ai++) {
+                if (isStandaloneUcBlockItem(chatArr[ai], true) || hasEmbeddedUcBlockItem(chatArr[ai], true)) {
+                  existingAfterIdx = ai;
+                  break;
+                }
+              }
+              if (existingAfterIdx >= 0) {
+                if (isStandaloneUcBlockItem(chatArr[existingAfterIdx], true)) {
+                  chatArr[existingAfterIdx].content = promptText;
+                } else if (typeof chatArr[existingAfterIdx].content === 'string') {
+                  let replacedOnce = false;
+                  chatArr[existingAfterIdx].content = chatArr[existingAfterIdx].content.replace(UC_INJ_BLOCK_RE, () => {
+                    if (replacedOnce) return '';
+                    replacedOnce = true;
+                    return promptText;
+                  });
+                }
+              } else {
+                insertUcMessageSafely(chatArr, promptText, minAfterEnd);
+              }
+            } else {
+              removeUcBlocksInRange(chatArr, minAfterEnd, chatArr.length - 1, true);
+            }
+          } else {
+            const standaloneIdx = chatArr.findIndex(isStandaloneUcPromptItem);
+            const embeddedIdx = standaloneIdx >= 0 ? -1 : chatArr.findIndex(hasEmbeddedUcPromptBlock);
+            if (promptText) {
+              if (standaloneIdx >= 0) {
+                chatArr[standaloneIdx].content = promptText;
+              } else if (embeddedIdx >= 0 && typeof chatArr[embeddedIdx].content === 'string') {
+                let replacedOnce = false;
+                chatArr[embeddedIdx].content = chatArr[embeddedIdx].content.replace(UC_INJ_BLOCK_RE, () => {
+                  if (replacedOnce) return '';
+                  replacedOnce = true;
+                  return promptText;
+                });
+              } else if (!chatArr.some(hasLegacyMergedUcHeader)) {
+                insertUcMessageSafely(chatArr, promptText, 0);
+              }
+            } else {
+              removeUcBlocksInRange(chatArr, 0, chatArr.length - 1, true);
+            }
           }
-        } else if (standaloneIdx >= 0) {
-          chatArr.splice(standaloneIdx, 1);
-        } else if (embeddedIdx >= 0) {
-          chatArr[embeddedIdx].content = chatArr[embeddedIdx].content
-            .replace(UC_INJ_BLOCK_RE, '')
-            .replace(/\n{3,}/g, '\n\n')
-            .trim();
+        } else {
+          const standaloneIdx = chatArr.findIndex(isStandaloneUcPromptItem);
+          const embeddedIdx = standaloneIdx >= 0 ? -1 : chatArr.findIndex(hasEmbeddedUcPromptBlock);
+          if (promptText) {
+            if (standaloneIdx >= 0) {
+              chatArr[standaloneIdx].content = promptText;
+            } else if (embeddedIdx >= 0) {
+              let replacedOnce = false;
+              chatArr[embeddedIdx].content = chatArr[embeddedIdx].content.replace(UC_INJ_BLOCK_RE, () => {
+                if (replacedOnce) return '';
+                replacedOnce = true;
+                return promptText;
+              });
+            } else if (!chatArr.some(hasLegacyMergedUcHeader)) {
+              chatArr.push({ role: 'system', content: promptText });
+            }
+          } else if (standaloneIdx >= 0) {
+            chatArr.splice(standaloneIdx, 1);
+          } else if (embeddedIdx >= 0) {
+            chatArr[embeddedIdx].content = chatArr[embeddedIdx].content
+              .replace(UC_INJ_BLOCK_RE, '')
+              .replace(/\n{3,}/g, '\n\n')
+              .trim();
+          }
         }
 
         // 3) v2.6.11: 仅当本轮存在待发非交汇导播时，在发往 API 的内存副本中为最近 1-2 个曾剥离暗流的历史楼层
@@ -64471,7 +64684,7 @@ const MKW_Undercurrent = (() => {
         // 4) v2.6.13: 可选「输出标签白名单修补」（默认关闭，与底部尾锚完全独立）：
         //    仅在开启开关、存在待发非交汇导播时，于发往 API 的内存副本中扫描预设自身的 role:system 消息，
         //    先于尾锚执行且跳过工坊自有 MKW_UC_ 块，将 "<undercurrent>" 干净放行进闭合标签白名单（不改预设原文、不破坏 TOML/JSON 语法）
-        if (c.tagWhitelistPatchEnabled && pdCur && (pdCur.status === 'armed' || pdCur.status === 'injected') && !pdCur.isConvergence) {
+        if (c.presetCompatMode && pdCur && (pdCur.status === 'armed' || pdCur.status === 'injected') && !pdCur.isConvergence) {
           const WL_KEYS_RE = /((?:"|')?(?:subsequent_payload_tags|payload_tags|allowed_tags|allowed_closing_tags|closing_tags|output_tags|output_tag_whitelist|tag_whitelist|whitelist_tags|allow_tags|closing_tag_whitelist)(?:"|')?\s*[:=]\s*)\[/gi;
           const WL_TAG_TOKEN_RE = /<[a-zA-Z][\w:-]*\s*\/?>|<!--[\s\S]{1,40}?-->/g;
           const WL_NL_PHRASE_RE = /(?:标签白名单|输出标签|闭合标签|允许输出的标签|允许标签|allowed\s+tags|output\s+tags|tag\s+whitelist|closing\s+tags)/i;
@@ -64586,6 +64799,42 @@ const MKW_Undercurrent = (() => {
       }
     } catch (err) {
       console.warn('[幕后工坊·暗流] PromptReady 处理异常:', err);
+    }
+  }
+
+  function handleSettingsReady(data) {
+    try {
+      const c = getConfig();
+      if (!c.enabled || !c.presetCompatMode) return;
+      if (!data || data.dryRun === true) return;
+      const genType = String(data.type || '').toLowerCase();
+      if (genType === 'quiet' || genType === 'impersonate' || genType === 'continue') return;
+      if (!Array.isArray(data.messages)) return;
+
+      const st = getScopeState();
+      const recentFromMsgs = data.messages
+        .filter((m) => m && m.role !== 'system')
+        .slice(-3)
+        .map((m) => getUcMsgText(m))
+        .filter(Boolean)
+        .join('\n');
+      const stChat = getStChatArray();
+      const recentFromChat = Array.isArray(stChat)
+        ? stChat.slice(-4).map((m) => String(m?.mes || '')).filter(Boolean).join('\n')
+        : '';
+      const promptText = buildDirectorInjectionPrompt(st, c, recentFromMsgs || recentFromChat);
+      if (!promptText) return;
+
+      // 无论是否已命中 messages，先清理可能被搬运脚本误吞进 tools 的暗流副本，防重复占 Token
+      stripUcBlockFromTools(data.tools);
+
+      const alreadyInMessages = data.messages.some((m) => isStandaloneUcBlockItem(m, true) || hasEmbeddedUcBlockItem(m, true));
+      if (alreadyInMessages) return;
+
+      // 原地修改 data.messages（保留 data 引用，不破坏浪潮护盾等 fetch 层的 JSON.stringify(data) 校验）
+      insertUcMessageSafely(data.messages, promptText, 0);
+    } catch (err) {
+      console.warn('[幕后工坊·暗流] SettingsReady 兼容兜底异常:', err);
     }
   }
 
@@ -65221,6 +65470,39 @@ const MKW_Undercurrent = (() => {
 
     addListener([et.CHAT_COMPLETION_PROMPT_READY, 'chat_completion_prompt_ready', 'CHAT_COMPLETION_PROMPT_READY'], handlePromptReady);
     addListener([et.GENERATE_BEFORE_COMBINE_PROMPTS, 'generate_before_combine_prompts', 'GENERATE_BEFORE_COMBINE_PROMPTS'], handlePromptReady);
+    const eMakeLast = (typeof eventMakeLast === 'function' ? eventMakeLast : null) || tw?.eventMakeLast || null;
+    const settingsReadyEvents = Array.from(new Set([
+      et.CHAT_COMPLETION_SETTINGS_READY,
+      tw?.tavern_events?.CHAT_COMPLETION_SETTINGS_READY,
+      'chat_completion_settings_ready',
+      'CHAT_COMPLETION_SETTINGS_READY',
+    ].filter(Boolean)));
+    if (typeof eMakeLast === 'function') {
+      for (const ev of settingsReadyEvents) {
+        try {
+          const ret = eMakeLast(ev, handleSettingsReady);
+          if (typeof ret === 'function') listenerCleanups.push(ret);
+          else if (ret && typeof ret.stop === 'function') listenerCleanups.push(() => ret.stop());
+          else if (typeof tw?.eventRemoveListener === 'function') {
+            listenerCleanups.push(() => { try { tw.eventRemoveListener(ev, handleSettingsReady); } catch {} });
+          }
+        } catch {}
+      }
+    } else if (es && typeof es.makeLast === 'function') {
+      for (const ev of settingsReadyEvents) {
+        try {
+          es.makeLast(ev, handleSettingsReady);
+          listenerCleanups.push(() => {
+            try {
+              if (typeof es.removeListener === 'function') es.removeListener(ev, handleSettingsReady);
+              else if (typeof es.off === 'function') es.off(ev, handleSettingsReady);
+            } catch {}
+          });
+        } catch {}
+      }
+    } else {
+      addListener(settingsReadyEvents, handleSettingsReady);
+    }
     addListener([et.GENERATION_STARTED, 'generation_started', 'GENERATION_STARTED'], handleGenerationStarted);
     addListener([et.MESSAGE_RECEIVED, 'message_received', 'MESSAGE_RECEIVED'], (fl) => {
       const floorNum = typeof fl === 'number' ? fl : -1;
@@ -65301,7 +65583,7 @@ const MKW_Undercurrent = (() => {
     strip: '历史物理剥离（默认关闭）：勾选后把历史 <undercurrent> 从正文搬入隐藏区，正文模型与第三方插件均不可读（防全知、省Token）；取消勾选后自动原位还原回正文，模型与插件均可直接读取，且有助于保持暗流输出格式。',
     softblock: '总结软拦截：在暗流标签内附带隐藏注释，提醒第三方总结/填表插件不要把非主角亲历的暗流写入主角个人记忆。',
     factsheet: '账本底表常驻：即使当前无待发导播单，也以阅后即焚系统提示向正文模型附带未结案活线摘要（严禁未卜先知，仅在审问/搜证时按事实揭晓；揭晓完毕后可自动结案移出底表）。',
-    whitelistpatch: '标签白名单修补（默认关闭，与底部尾锚独立）：仅当主预设尾部写死了「闭合输出标签白名单」（如 subsequent_payload_tags / allowed_tags 等数组或明文白名单）导致模型不敢输出 <undercurrent> 时开启。开启后仅在非交汇待发轮的内存请求副本中，将 "<undercurrent>" 干净放行进白名单，绝不修改原预设、不触碰交汇幕。',
+    presetcompat: '强预设兼容（默认关闭）：普通预设无需开启。仅当主预设使用上下文搬运/工具箱封装（如《我即浪潮》）、重写消息数组、强锁预填/破甲尾部，或写死闭合输出标签白名单导致暗流无效时勾选。开启后自动执行搬运边界逃逸、发包末位防吞兜底、智能避让预填插槽及非交汇轮标签白名单放行，绝不修改原预设。',
     deferintimate: '肉戏顺延（默认关闭）：勾选后，当主线处于亲密/欢好戏份时禁止写入暗流并自动顺延；未勾选时不做硬性限制，由正文模型结合当下剧情节奏与时间节点自行判断是否顺延。',
     cot: '通用暗流思维链（一键复制）：长上下文或严苛预设下模型思考漏看/漏写暗流时使用。点「📋 思维链」复制后，可手动贴入主预设的思考区，或去「统筹」页让统筹按当前预设风格无损缝合（统筹与策划均已掌握这份完整模板）。',
     wb: '暗流外挂世界书（按角色卡独立）：主要用于防止第三方剧情推进/状态栏预设读不到暗流事实底表、导致后续剧情收不回伏笔。开启后同步至「<主书名>_暗流事实底表」（60 固定槽位）并对正文去重；关闭则切回工坊内置底表直注。切卡仅自动扫描，绝不自动新建。',
@@ -65942,7 +66224,7 @@ const MKW_Undercurrent = (() => {
             <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_strip" type="checkbox" ${c.physicalStrip ? 'checked' : ''} /><span>历史物理剥离</span></label>${helpBtnHtml('strip')}</div>
             <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_softblock" type="checkbox" ${c.softSummaryBlock ? 'checked' : ''} /><span>总结软拦截</span></label>${helpBtnHtml('softblock')}</div>
             <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_factsheet" type="checkbox" ${c.ledgerFactSheet !== false ? 'checked' : ''} /><span>账本底表常驻</span></label>${helpBtnHtml('factsheet')}</div>
-            <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_whitelistpatch" type="checkbox" ${c.tagWhitelistPatchEnabled ? 'checked' : ''} /><span>标签白名单修补</span></label>${helpBtnHtml('whitelistpatch')}</div>
+            <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_presetcompat" type="checkbox" ${c.presetCompatMode ? 'checked' : ''} /><span>强预设兼容</span></label>${helpBtnHtml('presetcompat')}</div>
             <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_defer_intimate" type="checkbox" ${c.deferOnIntimate ? 'checked' : ''} /><span>肉戏顺延</span></label>${helpBtnHtml('deferintimate')}</div>
           </div>
 
@@ -66256,7 +66538,7 @@ const MKW_Undercurrent = (() => {
     });
     bindBool('#mkw_uc_softblock', 'softSummaryBlock');
     bindBool('#mkw_uc_factsheet', 'ledgerFactSheet');
-    bindBool('#mkw_uc_whitelistpatch', 'tagWhitelistPatchEnabled');
+    bindBool('#mkw_uc_presetcompat', 'presetCompatMode');
     bindBool('#mkw_uc_defer_intimate', 'deferOnIntimate');
     host.querySelector('#mkw_uc_wb_smart_btn')?.addEventListener('click', async () => {
       const curBook = getExternalWorldbookName();
