@@ -1,5 +1,5 @@
 /**
- * 幕后工坊 2.8.1（完全兼容旧版数据与备份）
+ * 幕后工坊 2.8.2（完全兼容旧版数据与备份）
  * 兼容：TT酒馆（安卓/iOS/桌面）与 SillyTavern 1.19+
  */
 (() => {
@@ -87,7 +87,7 @@ if (typeof globalThis.structuredClone !== 'function') {
   };
 }
 const EXT_ID = 'st-waneng-assistant';
-const EXT_VERSION = '2.8.1';
+const EXT_VERSION = '2.8.2';
 const EXT_NAME = `幕后工坊${EXT_VERSION}`;
 let disposed = false;
 const storageWarningTimes = new Map();
@@ -10838,27 +10838,135 @@ function listSTChatProfiles() {
     }));
 }
 
-async function fetchRelayModels(baseUrl, apiKey) {
-  const base = normalizeBaseUrl(baseUrl);
-  if (!base) throw new Error('请先填写 Base URL');
-  const headers = { 'Content-Type': 'application/json' };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey.trim()}`;
-
-  const res = await fetch(`${base}/models`, {
-    method: 'GET',
-    headers,
-  });
-  if (!res.ok) {
-    const txt = redactApiDiagSnippet(await res.text().catch(() => ''), 120);
-    throw new Error(`拉取模型失败 (HTTP ${res.status})${txt ? `：${txt.slice(0, 120)}` : ''}`);
+function extractModelIdsFromPayload(data) {
+  let arr = [];
+  if (Array.isArray(data)) {
+    arr = data;
+  } else if (data && typeof data === 'object') {
+    if (Array.isArray(data.data)) arr = data.data;
+    else if (Array.isArray(data.models)) arr = data.models;
+    else if (Array.isArray(data.items)) arr = data.items;
+    else if (Array.isArray(data.result)) arr = data.result;
+    else if (data.result && Array.isArray(data.result.data)) arr = data.result.data;
+    else if (data.result && Array.isArray(data.result.models)) arr = data.result.models;
   }
-  const data = await res.json();
-  const arr = Array.isArray(data?.data) ? data.data : (Array.isArray(data?.models) ? data.models : []);
   const ids = arr
-    .map((m) => (typeof m === 'string' ? m : (m?.id || m?.name || '')))
+    .map((m) => {
+      if (typeof m === 'string') return m.trim();
+      if (!m || typeof m !== 'object') return '';
+      const rawId = String(m.id || '').trim();
+      if (rawId) return rawId;
+      const rawName = String(m.name || m.model || '').trim();
+      if (!rawName) return '';
+      return rawName.startsWith('models/') ? rawName.slice(7) : rawName;
+    })
     .filter(Boolean)
     .sort((a, b) => a.localeCompare(b));
   return Array.from(new Set(ids));
+}
+
+function buildModelFetchCandidates(rawBaseUrl) {
+  const raw = String(rawBaseUrl || '').trim();
+  const normalized = normalizeBaseUrl(raw);
+  if (!normalized) return [];
+  const out = [normalized];
+  if (!raw.endsWith('#')) {
+    const stripped = raw
+      .replace(/\/+$/, '')
+      .replace(/\/chat\/completions$/i, '')
+      .replace(/\/models$/i, '');
+    if (stripped && stripped !== normalized && /^https?:\/\//i.test(stripped)) {
+      out.push(stripped);
+    }
+  }
+  return out;
+}
+
+async function fetchModelsViaSTBackend(candidateBase, apiKey) {
+  let stHeaders = null;
+  try {
+    if (typeof getRequestHeaders === 'function') stHeaders = getRequestHeaders();
+  } catch {}
+  if (!stHeaders) {
+    try {
+      const ctx = typeof getSTContext === 'function' ? getSTContext() : null;
+      if (ctx && typeof ctx.getRequestHeaders === 'function') stHeaders = ctx.getRequestHeaders();
+    } catch {}
+  }
+  if (!stHeaders || typeof stHeaders !== 'object') return null;
+
+  const key = String(apiKey || '').trim();
+  const res = await fetch('/api/backends/chat-completions/status', {
+    method: 'POST',
+    headers: { ...stHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chat_completion_source: 'custom',
+      custom_url: candidateBase,
+      reverse_proxy: '',
+      proxy_password: '',
+      custom_include_headers: key ? `Authorization: Bearer ${key}` : '',
+    }),
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  const ids = extractModelIdsFromPayload(data);
+  return ids.length > 0 ? ids : null;
+}
+
+async function fetchRelayModels(baseUrl, apiKey) {
+  const candidates = buildModelFetchCandidates(baseUrl);
+  if (candidates.length === 0) throw new Error('请先填写 Base URL');
+  const key = String(apiKey || '').trim();
+  // v2.8.03: GET 请求绝不附带 Content-Type: application/json，避免强制触发 CORS 预检或被严格反代网关拒收
+  const baseHeaders = { Accept: 'application/json' };
+  if (key) baseHeaders.Authorization = `Bearer ${key}`;
+
+  let lastHttpErr = '';
+  let sawNetworkOrCorsErr = false;
+  let sawEmptyOk = false;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const base = candidates[i];
+    const url = `${base}/models`;
+    try {
+      let res = await fetch(url, { method: 'GET', headers: baseHeaders });
+      // 兼容部分 Gemini 原生/反代地址（仅认 x-goog-api-key）
+      if (!res.ok && key && (res.status === 400 || res.status === 401 || res.status === 403) && /\/v\d+(?:beta|alpha)?$/i.test(base) && !/\/openai$/i.test(base)) {
+        res = await fetch(url, {
+          method: 'GET',
+          headers: { Accept: 'application/json', 'x-goog-api-key': key },
+        }).catch(() => res);
+      }
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const ids = extractModelIdsFromPayload(data);
+        if (ids.length > 0) return ids;
+        sawEmptyOk = true;
+        continue;
+      }
+      const txt = redactApiDiagSnippet(await res.text().catch(() => ''), 120);
+      lastHttpErr = `HTTP ${res.status}${txt ? `：${txt.slice(0, 120)}` : ''}`;
+      // 仅在 404/405 时继续尝试无 /v1 原始路径，其它状态码留待酒馆后端兜底
+      if (res.status !== 404 && res.status !== 405) break;
+    } catch {
+      sawNetworkOrCorsErr = true;
+      break;
+    }
+  }
+
+  // 前端直连遇 CORS/网络拦截、非 200 或空列表时，自动回退走酒馆后端代理拉取（与酒馆本体通道一致）
+  for (let i = 0; i < candidates.length; i++) {
+    try {
+      const stIds = await fetchModelsViaSTBackend(candidates[i], key);
+      if (stIds && stIds.length > 0) return stIds;
+    } catch {}
+  }
+
+  if (sawEmptyOk && !lastHttpErr) return [];
+  if (sawNetworkOrCorsErr && !lastHttpErr) {
+    throw new Error('拉取模型失败：浏览器直连被跨域(CORS)或网络拦截，且酒馆后端代理未返回列表（请检查 Base URL、反代跨域设置，或改用「酒馆预设配置」模式）');
+  }
+  throw new Error(`拉取模型失败 (${lastHttpErr || '未知错误'})`);
 }
 
 async function testApiConnection(cfg) {
@@ -56192,8 +56300,13 @@ function bindSettingsEvents(modal) {
       if (flt) flt.value = '';
       renderModelPicker(modal, updatedEp, '');
       refreshChatHeaderBadges(modal);
-      msgEl.textContent = `已拉取 ${ids.length} 个模型，请在下方下拉框直接选择`;
-      showToast(`✅ 拉取成功（${ids.length} 个模型），可在下拉框切换`);
+      if (ids.length > 0) {
+        msgEl.textContent = `已拉取 ${ids.length} 个模型，请在下方下拉框直接选择`;
+        showToast(`✅ 拉取成功（${ids.length} 个模型），可在下拉框切换`);
+      } else {
+        msgEl.textContent = '接口连通但返回模型列表为空（0 个模型），可直接手动输入模型名';
+        showToast('⚠️ 接口返回 0 个模型，可直接手动填写模型名');
+      }
     } catch (err) {
       msgEl.textContent = err.message || String(err);
       showToast(err.message || '拉取失败', true);

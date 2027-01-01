@@ -23,12 +23,13 @@ jobs:
       - name: Build and run tests
         run: |
           node scripts/build.mjs
-          node tests/regression-2.8.1.mjs
-          node tests/boot-smoke-2.8.1.mjs
-          node tests/studio-context-2.8.1.mjs
-          node tests/undercurrent-takeover-2.8.1.mjs
-          node tests/preset-compat-2.8.1.mjs
-          node tests/diag-context-2.8.1.mjs
+          node tests/regression-2.8.2.mjs
+          node tests/boot-smoke-2.8.2.mjs
+          node tests/studio-context-2.8.2.mjs
+          node tests/undercurrent-takeover-2.8.2.mjs
+          node tests/preset-compat-2.8.2.mjs
+          node tests/diag-context-2.8.2.mjs
+          node tests/model-fetch-2.8.2.mjs
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

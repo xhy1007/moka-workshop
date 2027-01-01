@@ -1,4 +1,4 @@
-// 2.8.1 质检上下文增强回归测试
+// 2.8.2 质检上下文增强回归测试
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -92,4 +92,4 @@ assert.equal(AD.isPathLockedByVarEditor('角色.好感度', locked), true);
 assert.equal(AD.isPathLockedByVarEditor('角色.好感度.等级', locked), true);
 assert.equal(AD.isPathLockedByVarEditor('角色.金币', locked), false);
 
-console.log('PASS 2.8.1 diag context: ejs filter + keyword logic + var probe + history clean + lock paths');
+console.log('PASS 2.8.2 diag context: ejs filter + keyword logic + var probe + history clean + lock paths');

@@ -1,5 +1,14 @@
 # 更新日志
 
+## v2.8.2（由 2.8.03 重新打包）
+
+- **模型列表拉取不再强制 CORS 预检**：GET `/models` 只带 `Accept` 与 `Authorization`，不再附带 `Content-Type: application/json`，避免被严格反代网关拒收或强制触发预检。
+- **兼容多种模型列表结构**：支持数组、`data`、`models`、`items`、`result`、`result.data`、`result.models` 等返回结构；模型条目支持 `id` / `name` / `model`，自动去掉 `models/` 前缀。
+- **Base URL 回退**：规范化后的地址失败时，自动尝试去掉 `/chat/completions`、`/models` 与末尾斜杠的原始地址；以 `#` 结尾时保持强制原样。
+- **Gemini 原生地址兼容**：`/v1`、`/v1beta` 等地址在 400/401/403 时改用 `x-goog-api-key` 重试。
+- **酒馆后端代理兜底**：前端直连遇 CORS/网络拦截、非 200 或空列表时，自动通过 `/api/backends/chat-completions/status` 走酒馆后端拉取模型列表。
+- **0 模型提示**：接口连通但返回 0 个模型时，不再报错，改为提示可直接手动填写模型名。
+
 ## v2.8.1（由 2.8.02 打包升级）
 
 - **质检世界书读取模式**：新增 `wbMode`（智能筛选+手选追加 / 仅手选条目），仅手选模式只读取下方勾选条目，仍无视酒馆禁用开关。

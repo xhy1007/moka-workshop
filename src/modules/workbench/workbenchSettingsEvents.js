@@ -339,8 +339,13 @@ function bindSettingsEvents(modal) {
       if (flt) flt.value = '';
       renderModelPicker(modal, updatedEp, '');
       refreshChatHeaderBadges(modal);
-      msgEl.textContent = `已拉取 ${ids.length} 个模型，请在下方下拉框直接选择`;
-      showToast(`✅ 拉取成功（${ids.length} 个模型），可在下拉框切换`);
+      if (ids.length > 0) {
+        msgEl.textContent = `已拉取 ${ids.length} 个模型，请在下方下拉框直接选择`;
+        showToast(`✅ 拉取成功（${ids.length} 个模型），可在下拉框切换`);
+      } else {
+        msgEl.textContent = '接口连通但返回模型列表为空（0 个模型），可直接手动输入模型名';
+        showToast('⚠️ 接口返回 0 个模型，可直接手动填写模型名');
+      }
     } catch (err) {
       msgEl.textContent = err.message || String(err);
       showToast(err.message || '拉取失败', true);

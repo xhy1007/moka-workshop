@@ -10,9 +10,9 @@ const llmSrc = fs.readFileSync(path.join(ROOT, 'src/llmClient.js'), 'utf8');
 
 // ---------- 静态检查 ----------
 const constantsSrc = fs.readFileSync(path.join(ROOT, 'src/constants.js'), 'utf8');
-assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.8\.1'/);
-const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.8.1.js'), 'utf8');
-assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.8.1'), '构建产物头部版本必须为 2.8.1');
+assert.match(constantsSrc, /EXT_VERSION\s*=\s*'2\.8\.2'/);
+const builtJs = fs.readFileSync(path.join(ROOT, 'dist/backstage-workshop-2.8.2.js'), 'utf8');
+assert.ok(builtJs.split('\n')[1].includes('幕后工坊 2.8.2'), '构建产物头部版本必须为 2.8.2');
 assert.ok(!builtJs.includes('tr_act_diagnose'), '策划页隐藏诊断按钮应已移除');
 assert.ok(!builtJs.includes('syncWorkModeUi'), '隐藏诊断按钮的同步逻辑应已移除');
 assert.ok(!llmSrc.includes('tr_act_diagnose'));
@@ -594,7 +594,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
   assert.equal(ADT.canAutoApplyVariableFix({ isAuto: true, settings: { autoApply: true }, parsed: autoParsed }), true, '后台自动+自动应用+覆盖完整时应自动应用');
   assert.equal(ADT.canAutoApplyVariableFix({ isAuto: false, settings: { autoApply: true }, parsed: autoParsed }), false, '手动诊断不得自动应用');
   assert.equal(ADT.canAutoApplyVariableFix({ isAuto: true, settings: { autoApply: false }, parsed: autoParsed }), false, '自动应用开关关闭不得自动应用');
-  assert.equal(ADT.canAutoApplyVariableFix({ isAuto: true, settings: { autoApply: true }, parsed: { ...autoParsed, ruleCoverageMissing: ['漏规则'] } }), true, '2.8.1：规则审计缺项仅提示，不得阻断自动应用');
+  assert.equal(ADT.canAutoApplyVariableFix({ isAuto: true, settings: { autoApply: true }, parsed: { ...autoParsed, ruleCoverageMissing: ['漏规则'] } }), true, '2.8.2：规则审计缺项仅提示，不得阻断自动应用');
   assert.equal(ADT.getDiagMaxTries(true), 2, '失败重试最多两次');
   assert.equal(ADT.getDiagMaxTries(false), 1, '重试关闭只发一次');
   ADT.getHistory().push({ id: 'rule-1', targetFloor: 0, diagResult: { variableFix: parsedOps.variableFix } });
@@ -872,7 +872,7 @@ assert.equal(dec.mode, 'work', '存在待确认补丁时「好」仍应视为确
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const entrySrc = read('index.js');
-  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.8.1';"), '扩展入口必须带版本号防缓存参数');
+  assert.ok(entrySrc.includes("import './dist/moka-workshop.js?v=2.8.2';"), '扩展入口必须带版本号防缓存参数');
   const buildSrc = read('scripts/build.mjs');
   assert.ok(buildSrc.includes('v=${VERSION}') && buildSrc.includes('index.js'), '构建脚本应自动重写入口版本参数');
   const idxTopDispose = builtJs.indexOf('topWin.__trtpWanengDispose');
@@ -1011,7 +1011,7 @@ assert.equal(ins.safeBottom, 48, 'safeBottom 仍应受 48 上限约束');
 // 构建产物确实包含修复标记
 assert.ok(builtJs.includes('backupEndpointUrlKey'), '构建产物应包含 P1 备份 URL 归一化修复');
 assert.ok(builtJs.includes('--tt-inset-top'), '构建产物应包含 P2 TT 安全区读取');
-assert.ok(builtJs.includes("EXT_VERSION = '2.8.1'"), '构建产物应为 2.8.1');
+assert.ok(builtJs.includes("EXT_VERSION = '2.8.2'"), '构建产物应为 2.8.2');
   console.log('PASS 2.7.1 fixes: P1 DESK-15b / P2 TT-03');
 }
 
@@ -1254,7 +1254,7 @@ assert.ok(builtJs.includes("EXT_VERSION = '2.8.1'"), '构建产物应为 2.8.1')
   assert.ok(diagSrc.includes('!isCasualMode && !usedDiagCasualRoute && !selfCasualRoute) {'), '质检自检闲聊不得触发工作记忆压缩');
 }
 
-// 2.8.1：质检规则审计/自动应用/失败重试与红色失败胶囊
+// 2.8.2：质检规则审计/自动应用/失败重试与红色失败胶囊
 {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const diagSrc = read('src/modules/diag_assistant/autoDiag.js');
@@ -1363,4 +1363,4 @@ assert.ok(builtJs.includes("EXT_VERSION = '2.8.1'"), '构建产物应为 2.8.1')
   assert.equal(diagPillCalls.at(-1)?.text, '诊断失败');
 }
 
-console.log('PASS 2.8.1 regression: audit filter + auto apply + truncation retry + failure pill');
+console.log('PASS 2.8.2 regression: audit filter + auto apply + truncation retry + failure pill');
