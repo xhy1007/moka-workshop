@@ -46,6 +46,7 @@ const MKW_Undercurrent = (() => {
     wordCountRange: '500-800', // '300-500' | '500-800' | '800-1200' | 'unlimited'
     protagRatio: 'balanced', // 'protag' | 'balanced' | 'world'
     lenses: LENS_DEFS.map((x) => x.id),
+    contextSource: 'auto', // 'auto' | 'planner'
     physicalStrip: false,
     softSummaryBlock: true,
     ignoredConflictHash: '',
@@ -122,6 +123,10 @@ const MKW_Undercurrent = (() => {
   let beautifyDomTimer = null;
   let revealedSpoilerId = '';
   let wbPanelExpanded = false;
+  let advPanelOpen = false;
+  let tokenBreakdownOpen = false;
+  let ucCtxEstimateCache = null;
+  let ucCtxEstimateInFlight = false;
   const WB_PANEL_H_KEY = 'mkw_wb_panel_h_v1';
 
   function safeNow() { return Date.now(); }
@@ -671,6 +676,7 @@ const MKW_Undercurrent = (() => {
     const validLensIds = new Set(LENS_DEFS.map((x) => x.id));
     const cleanedLenses = Array.isArray(out.lenses) ? out.lenses.filter((id) => validLensIds.has(id)) : [];
     out.lenses = cleanedLenses.length > 0 ? Array.from(new Set(cleanedLenses)) : LENS_DEFS.map((x) => x.id);
+    out.contextSource = out.contextSource === 'planner' ? 'planner' : 'auto';
     out.physicalStrip = Boolean(out.physicalStrip);
     out.softSummaryBlock = out.softSummaryBlock !== false;
     out.ignoredConflictHash = String(out.ignoredConflictHash || '');
@@ -2468,7 +2474,157 @@ const MKW_Undercurrent = (() => {
     return st.pendingDirective;
   }
 
-  // ==================== 静默 LLM 导播生成（沿用策划页完整世界书与附带楼层，严禁写入 chatHistory，绝不自动重试） ====================
+  // ==================== 暗流上下文来源组装与轻量化 Token 估算 ====================
+  function buildUcContextRequestArgs(c, cardTakeover, cardFallbackTitles, cardFallbackUids) {
+    const useAuto = (c?.contextSource || 'auto') !== 'planner';
+    const rawCfg = (typeof cfg !== 'undefined' && cfg && typeof cfg === 'object') ? cfg : {};
+    const baseCtx = rawCfg.context && typeof rawCfg.context === 'object' ? { ...rawCfg.context } : {};
+    // 若策划页设为“不附带楼层”，暗流自动兜底补带最近 6 楼正文，不篡改玩家策划页设置
+    if (!baseCtx.floorMode || baseCtx.floorMode === 'none') {
+      baseCtx.floorMode = 'recent';
+      baseCtx.recentFloors = Math.max(6, Number(baseCtx.recentFloors) || 6);
+    }
+    const effCfg = useAuto
+      ? {
+          ...rawCfg,
+          workMode: 'chat',
+          context: {
+            ...baseCtx,
+            includeSourceBooks: true,
+            worldbookSelections: null,
+            filterPluginDataEntries: false,
+          },
+        }
+      : { ...rawCfg, context: baseCtx };
+    const collectOpts = {
+      undercurrentAutoMode: useAuto,
+      skipTargetLibrary: true,
+      excludeUcSpecEntries: Boolean(cardTakeover?.effective),
+      excludeEntryTitles: cardTakeover?.effective ? (cardFallbackTitles || []) : [],
+      excludeEntryUids: cardTakeover?.effective ? (cardFallbackUids || []) : [],
+    };
+    return { useAuto, effCfg, collectOpts };
+  }
+
+  function getUcEstimateSignature(c = getConfig()) {
+    const scope = getScopeKey();
+    const rawCfg = (typeof cfg !== 'undefined' && cfg && typeof cfg === 'object') ? cfg : {};
+    const ctxCfg = rawCfg.context || {};
+    let selKey = 'null';
+    if (c.contextSource === 'planner') {
+      try {
+        selKey = ctxCfg.includeSourceBooks === false ? 'off' : JSON.stringify(ctxCfg.worldbookSelections || null);
+      } catch {
+        selKey = 'err';
+      }
+    }
+    const chatLen = getStChatArray().length;
+    return `${scope}|${c.contextSource}|${ctxCfg.floorMode || 'recent'}|${ctxCfg.recentFloors || 6}|${chatLen}|${selKey}`;
+  }
+
+  function calcEstTokensSafe(text) {
+    const s = String(text || '');
+    if (!s) return 0;
+    if (typeof estimateTextTokens === 'function') return estimateTextTokens(s);
+    return Math.round(s.length * 0.62);
+  }
+
+  function formatUcTokens(n) {
+    const num = Math.max(0, Math.round(Number(n) || 0));
+    if (num >= 10000) {
+      return `${(num / 10000).toFixed(1).replace(/\.0$/, '')}万`;
+    }
+    if (typeof formatTokenCount === 'function') return formatTokenCount(num);
+    if (num >= 1000) return `${(num / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+    return String(num);
+  }
+
+  async function estimateUndercurrentContext({ force = false } = {}) {
+    const c = getConfig();
+    const sig = getUcEstimateSignature(c);
+    const now = safeNow();
+    if (!force && ucCtxEstimateCache && ucCtxEstimateCache.sig === sig && (now - ucCtxEstimateCache.at) < 5000) {
+      return ucCtxEstimateCache.data;
+    }
+    const cardTakeover = getCardTakeoverState();
+    let cardFallbackTitles = [];
+    let cardFallbackUids = [];
+    if (cardTakeover.effective) {
+      try {
+        const specScan = await ensureCardSpecScan();
+        cardFallbackTitles = Array.isArray(specScan?.fallbackTitles) ? specScan.fallbackTitles : [];
+        cardFallbackUids = Array.isArray(specScan?.fallbackUids) ? specScan.fallbackUids : [];
+      } catch {}
+    }
+    let fullCtx = null;
+    let liveVarsText = '';
+    try {
+      liveVarsText = await collectCardLiveVarsText();
+    } catch {}
+    try {
+      if (typeof collectFullContext === 'function') {
+        const { effCfg, collectOpts } = buildUcContextRequestArgs(c, cardTakeover, cardFallbackTitles, cardFallbackUids);
+        fullCtx = await collectFullContext(effCfg, collectOpts);
+      }
+    } catch {}
+
+    const fullText = stripClosedUndercurrentTags(String(fullCtx?.text || '').trim());
+    const fullTokens = calcEstTokensSafe(fullText);
+    const varsTokens = calcEstTokensSafe(liveVarsText);
+    const totalTokens = fullTokens + varsTokens;
+    const bd = fullCtx?.ucBreakdown || {
+      mode: c.contextSource === 'planner' ? 'planner' : 'auto',
+      bookCount: 0,
+      keptEntries: 0,
+      storyEntries: 0,
+      storyChars: 0,
+      dbSummaryCount: 0,
+      dbSummaryChars: 0,
+      cardChars: 0,
+      chatChars: 0,
+      chatFloorsCount: 0,
+      skippedVarRulesCount: 0,
+      skippedEjsBaseCount: 0,
+      skippedUiNoiseCount: 0,
+      skippedBooksCount: 0,
+      skippedTitles: [],
+    };
+    const ratio = fullText.length > 0 ? Math.max(0.28, Math.min(0.95, fullTokens / fullText.length)) : 0.62;
+    const storyTokens = Math.round((bd.storyChars || 0) * ratio);
+    const dbTokens = Math.round((bd.dbSummaryChars || 0) * ratio);
+    const cardAndVarsTokens = Math.round((bd.cardChars || 0) * ratio) + varsTokens;
+    const chatTokens = Math.round((bd.chatChars || 0) * ratio);
+    const skippedTotal = (bd.skippedVarRulesCount || 0) + (bd.skippedEjsBaseCount || 0) + (bd.skippedUiNoiseCount || 0);
+    const mode = c.contextSource === 'planner' ? 'planner' : 'auto';
+    let warnKind = '';
+    if (mode === 'auto' && totalTokens >= 800000) warnKind = 'near_1m';
+    else if (mode === 'planner' && (bd.keptEntries || 0) === 0) warnKind = 'planner_empty';
+
+    const data = {
+      mode,
+      totalTokens,
+      storyTokens,
+      storyEntries: bd.storyEntries || 0,
+      dbTokens,
+      dbSummaryCount: bd.dbSummaryCount || 0,
+      cardAndVarsTokens,
+      hasLiveVars: Boolean(liveVarsText),
+      chatTokens,
+      chatFloorsCount: bd.chatFloorsCount || 0,
+      bookCount: bd.bookCount || 0,
+      keptEntries: bd.keptEntries || 0,
+      skippedTotal,
+      skippedVarRulesCount: bd.skippedVarRulesCount || 0,
+      skippedEjsBaseCount: bd.skippedEjsBaseCount || 0,
+      skippedUiNoiseCount: bd.skippedUiNoiseCount || 0,
+      skippedBooksCount: bd.skippedBooksCount || 0,
+      warnKind,
+    };
+    ucCtxEstimateCache = { sig, at: safeNow(), data };
+    return data;
+  }
+
+  // ==================== 静默 LLM 导播生成（默认自动全盘挑选并保留数据库总结，支持切换跟随策划勾选；绝不自动重试） ====================
   async function collectWorldAndChatContextForDirector(st) {
     const c = getConfig();
     const cardTakeover = getCardTakeoverState();
@@ -2481,30 +2637,22 @@ const MKW_Undercurrent = (() => {
       cardUcSpecText = String(specScan?.specText || '');
       cardFallbackTitles = Array.isArray(specScan?.fallbackTitles) ? specScan.fallbackTitles : [];
       cardFallbackUids = Array.isArray(specScan?.fallbackUids) ? specScan.fallbackUids : [];
-      cardLiveVarsText = await collectCardLiveVarsText();
     }
-    // 优先沿用策划页完整上下文（世界书勾选书目/条目 + 角色卡 + 附带楼层与清洗配置，绝不做粗暴截断）
+    // v2.8.02: 无论是否接管，只要当前角色卡存在 MVU/ERA 实时变量，均采集实时变量快照供暗流感知最新状态
+    try {
+      cardLiveVarsText = await collectCardLiveVarsText();
+    } catch {}
     let plannerFullText = '';
     let plannerCharName = '';
     try {
-      if (typeof collectFullContext === 'function' && typeof cfg !== 'undefined' && cfg && typeof cfg === 'object') {
-        const baseCtx = cfg.context && typeof cfg.context === 'object' ? { ...cfg.context } : {};
-        // 若策划页设为“不附带楼层”，暗流自动兜底补带最近 6 楼正文，不篡改玩家策划页设置
-        if (!baseCtx.floorMode || baseCtx.floorMode === 'none') {
-          baseCtx.floorMode = 'recent';
-          baseCtx.recentFloors = Math.max(6, Number(baseCtx.recentFloors) || 6);
-        }
-        const effCfg = { ...cfg, context: baseCtx };
-        const fullCtx = await collectFullContext(effCfg, {
-          excludeUcSpecEntries: cardTakeover.effective,
-          excludeEntryTitles: cardTakeover.effective ? cardFallbackTitles : [],
-          excludeEntryUids: cardTakeover.effective ? cardFallbackUids : [],
-        });
+      if (typeof collectFullContext === 'function') {
+        const { effCfg, collectOpts } = buildUcContextRequestArgs(c, cardTakeover, cardFallbackTitles, cardFallbackUids);
+        const fullCtx = await collectFullContext(effCfg, collectOpts);
         plannerFullText = stripClosedUndercurrentTags(String(fullCtx?.text || '').trim());
         plannerCharName = String(fullCtx?.charName || '未命名角色卡');
       }
     } catch (err) {
-      console.warn('[幕后工坊·暗流] 沿用策划完整上下文失败，回退基础采集:', err);
+      console.warn('[幕后工坊·暗流] 采集暗流上下文失败，回退基础采集:', err);
     }
 
     // 长期账本与内置世界书摘要（v2.7.5：与外部镜像世界书严格互斥——开了镜像世界书且已在上下文中带入时，不重复罗列内置底表，仅留调度元数据）
@@ -2796,9 +2944,11 @@ const MKW_Undercurrent = (() => {
       // v2.5.30: 与策划聊天/选角套皮完全对齐——将世界书、角色卡、聊天正文与账本上下文全部放入 role:'system'（<task> 内部），
       // 避免海量 RP 原文裸露在 role:'user' 触发模型输入风控秒拒；并补一对 user->assistant 确认缓冲，末条 user 只放简短指令
       const cardTopBlocks = [];
-      if (cardTakeover.effective) {
-        if (cardSpecText) cardTopBlocks.push('=== 本卡暗流专属规范 · 最高优先级 ===\n' + cardSpecText);
-        if (cardLiveVarsText) cardTopBlocks.push('=== 本卡当前实时动态变量 · 最高事实 ===\n' + cardLiveVarsText);
+      if (cardTakeover.effective && cardSpecText) {
+        cardTopBlocks.push('=== 本卡暗流专属规范 · 最高优先级 ===\n' + cardSpecText);
+      }
+      if (cardLiveVarsText) {
+        cardTopBlocks.push('=== 本卡当前实时动态变量 · 最高事实 ===\n' + cardLiveVarsText);
       }
       const contextArchiveBlock = [
         ...cardTopBlocks,
@@ -6109,6 +6259,7 @@ const MKW_Undercurrent = (() => {
   }
 
   function handleChatOrCharChanged() {
+    ucCtxEstimateCache = null;
     try {
       const nextKey = getScopeKey();
       if (nextKey !== currentScopeKey) {
@@ -6296,6 +6447,8 @@ const MKW_Undercurrent = (() => {
     presetcompat: '强预设兼容（默认关闭）：普通预设无需开启。仅当主预设使用上下文搬运/工具箱封装（如《我即浪潮》）、重写消息数组、强锁预填/破甲尾部，或写死闭合输出标签白名单导致暗流无效时勾选。开启后自动执行搬运边界逃逸、发包末位防吞兜底、智能避让预填插槽及非交汇轮标签白名单放行，绝不修改原预设。',
     deferintimate: '肉戏顺延（默认关闭）：勾选后，当主线处于亲密/欢好戏份时禁止写入暗流并自动顺延；未勾选时不做硬性限制，由正文模型结合当下剧情节奏与时间节点自行判断是否顺延。',
     cot: '通用暗流思维链（一键复制）：长上下文或严苛预设下模型思考漏看/漏写暗流时使用。点「📋 思维链」复制后，可手动贴入主预设的思考区，或去「统筹」页让统筹按当前预设风格无损缝合（统筹与策划均已掌握这份完整模板）。',
+    contextsource: '暗流资料来源：「自动全盘挑选」（默认）独立读取全卡世界书、数据库/剧情总结与实时变量快照，自动跳过 MVU 变量更新规则、零输出 EJS 底座与画图/套皮噪音书，即使策划页忘了勾选世界书也能正常工作；若遇到接近 1M 的超大世界书，可一键切到「跟随策划勾选」自行控量。',
+    cooldown: '卷间留白：本卷演完后留白几轮（1轮=玩家+AI各1条）再规划新卷，推荐2轮，0为立刻续写。',
     wb: '暗流外挂世界书（按角色卡独立）：主要用于防止第三方剧情推进/状态栏预设读不到暗流事实底表、导致后续剧情收不回伏笔。开启后同步至「<主书名>_暗流事实底表」（60 固定槽位）并对正文去重；关闭则切回工坊内置底表直注。切卡仅自动扫描，绝不自动新建。',
   };
 
@@ -6925,18 +7078,156 @@ const MKW_Undercurrent = (() => {
             </div>
           </div>
 
-          <div class="mkw-uc-chk-grid">
-            <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_silent" type="checkbox" ${c.silentAutoRun ? 'checked' : ''} /><span>静默直跑</span></label>${helpBtnHtml('silent')}</div>
-            <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_defer" type="checkbox" ${c.smartDefer ? 'checked' : ''} /><span>智能顺延</span></label>${helpBtnHtml('defer')}</div>
-            <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_montage" type="checkbox" ${c.montageOnTimeSkip ? 'checked' : ''} /><span>大跳时蒙太奇</span></label>${helpBtnHtml('montage')}</div>
-            <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_powersave" type="checkbox" ${c.powerSaveCadence ? 'checked' : ''} /><span>1.5N省流巡检</span></label>${helpBtnHtml('powersave')}</div>
-            <div class="mkw-uc-chk-item" style="gap:4px;"><span style="font-size:10.5px;color:var(--tr-sub);white-space:nowrap;">卷间留白</span><input id="mkw_uc_cooldown" class="tr-input" type="number" min="0" max="10" step="1" value="${Number.isFinite(Number(c.arcCooldownRounds)) ? c.arcCooldownRounds : 2}" title="本卷演完后留白几轮（1轮=玩家+AI各1条）再规划新卷，推荐2轮，0为立刻续写" style="width:42px;height:22px;min-height:22px;padding:0 4px;font-size:10.5px;text-align:center;" /><span style="font-size:10px;color:var(--tr-sub);">轮</span></div>
-            <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_strip" type="checkbox" ${c.physicalStrip ? 'checked' : ''} /><span>历史物理剥离</span></label>${helpBtnHtml('strip')}</div>
-            <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_softblock" type="checkbox" ${c.softSummaryBlock ? 'checked' : ''} /><span>总结软拦截</span></label>${helpBtnHtml('softblock')}</div>
-            <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_factsheet" type="checkbox" ${c.ledgerFactSheet !== false ? 'checked' : ''} /><span>账本底表常驻</span></label>${helpBtnHtml('factsheet')}</div>
-            <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_presetcompat" type="checkbox" ${c.presetCompatMode ? 'checked' : ''} /><span>强预设兼容</span></label>${helpBtnHtml('presetcompat')}</div>
-            <div class="mkw-uc-chk-item"><label class="tr-chk"><input id="mkw_uc_defer_intimate" type="checkbox" ${c.deferOnIntimate ? 'checked' : ''} /><span>肉戏顺延</span></label>${helpBtnHtml('deferintimate')}</div>
+          ${(() => {
+            const curSig = getUcEstimateSignature(c);
+            const hasFreshEst = Boolean(ucCtxEstimateCache && ucCtxEstimateCache.sig === curSig);
+            if (!hasFreshEst && !ucCtxEstimateInFlight) {
+              ucCtxEstimateInFlight = true;
+              setTimeout(() => {
+                estimateUndercurrentContext({ force: false })
+                  .catch(() => null)
+                  .finally(() => {
+                    ucCtxEstimateInFlight = false;
+                    if (boundModalRef) {
+                      const ucCard = boundModalRef.querySelector('#tr_uc_card');
+                      if (!ucCard || ucCard.open) renderPanel(boundModalRef);
+                    }
+                  });
+              }, 0);
+            }
+            const est = hasFreshEst ? ucCtxEstimateCache.data : (ucCtxEstimateCache?.data || null);
+            const isAuto = (c.contextSource || 'auto') !== 'planner';
+            const isWarn = Boolean(est && est.warnKind);
+            let tokMainHtml = '⏱ 估算中…';
+            let tokQuickHtml = '';
+            if (est) {
+              const tokLabel = formatUcTokens(est.totalTokens);
+              if (est.warnKind === 'near_1m') {
+                tokMainHtml = `⚠️ 约 ${tokLabel} tok（近1M）`;
+                tokQuickHtml = '<button type="button" class="mkw-uc-tok-qbtn" id="mkw_uc_tok_quick">切到跟随策划</button>';
+              } else if (est.warnKind === 'planner_empty') {
+                tokMainHtml = `⚠️ 约 ${tokLabel} tok（未选书）`;
+                tokQuickHtml = '<button type="button" class="mkw-uc-tok-qbtn" id="mkw_uc_tok_quick">切回自动</button>';
+              } else {
+                tokMainHtml = `🟢 约 ${tokLabel} tok`;
+              }
+            }
+            const skipParts = [];
+            if (est) {
+              if (est.skippedVarRulesCount > 0) skipParts.push(`变量规则×${est.skippedVarRulesCount}`);
+              if (est.skippedEjsBaseCount > 0) skipParts.push(`EJS底座×${est.skippedEjsBaseCount}`);
+              if (est.skippedUiNoiseCount > 0) skipParts.push(`界面模板×${est.skippedUiNoiseCount}`);
+              if (est.skippedBooksCount > 0) skipParts.push(`噪音书×${est.skippedBooksCount}`);
+            }
+            const detailHtml = est ? `
+              <div class="mkw-uc-tok-grid">
+                <div>• 世界书正文：${formatUcTokens(est.storyTokens)}（${est.storyEntries}条）</div>
+                <div>• 数据库/总结：${formatUcTokens(est.dbTokens)}（${est.dbSummaryCount}条）</div>
+                <div>• 角色卡${est.hasLiveVars ? '+实时变量' : ''}：${formatUcTokens(est.cardAndVarsTokens)}</div>
+                <div>• 聊天前情：${formatUcTokens(est.chatTokens)}（${est.chatFloorsCount}楼）</div>
+              </div>
+              <div class="mkw-uc-tok-foot">${isAuto
+                ? (skipParts.length > 0 ? `已自动排除：${skipParts.join('、')}` : '当前未命中需排除的变量规则或零输出底座。')
+                : (est.keptEntries > 0 ? `按策划页已选 ${est.bookCount} 本（共 ${est.keptEntries} 条）送审。` : '策划页当前未勾选世界书，仅含角色卡与聊天。')}</div>
+            ` : '<div class="mkw-uc-tok-foot">正在统计上下文构成…</div>';
+            return `
+          <div class="mkw-uc-subcard">
+            <div class="mkw-uc-subhead">
+              <div class="mkw-uc-subhead-l"><span>📚 暗流资料来源</span>${helpBtnHtml('contextsource')}</div>
+            </div>
+            <div class="mkw-uc-src-seg" role="group" aria-label="暗流资料来源">
+              <button type="button" class="mkw-uc-src-btn ${isAuto ? 'is-on' : ''}" id="mkw_uc_src_auto">✨ 自动全盘挑选</button>
+              <button type="button" class="mkw-uc-src-btn ${!isAuto ? 'is-on' : ''}" id="mkw_uc_src_planner">📌 跟随策划勾选</button>
+            </div>
+            <div class="mkw-uc-tok-bar ${isWarn ? 'is-warn' : ''}" id="mkw_uc_tok_bar">
+              <div class="mkw-uc-tok-top" id="mkw_uc_tok_toggle" role="button" tabindex="0" title="点击展开或收起 Token 构成明细">
+                <span class="mkw-uc-tok-val">${tokMainHtml}</span>
+                <div class="mkw-uc-tok-right">
+                  ${tokQuickHtml}
+                  <span class="mkw-uc-tok-chev">${tokenBreakdownOpen ? '▴' : '▾'}</span>
+                </div>
+              </div>
+              <div class="mkw-uc-tok-detail ${tokenBreakdownOpen ? 'is-open' : ''}" id="mkw_uc_tok_detail">${detailHtml}</div>
+            </div>
+          </div>`;
+          })()}
+
+          <div class="mkw-uc-subcard">
+            <div class="mkw-uc-subhead">
+              <div class="mkw-uc-subhead-l"><span>🎬 编排与节奏</span></div>
+            </div>
+            <div class="mkw-uc-sw-grid">
+              <div class="mkw-uc-sw-item">
+                <div class="mkw-uc-sw-l"><span class="mkw-uc-sw-lbl">静默直跑</span>${helpBtnHtml('silent')}</div>
+                <label class="mkw-uc-switch"><input id="mkw_uc_silent" type="checkbox" ${c.silentAutoRun ? 'checked' : ''} /><span class="mkw-uc-switch-track"></span></label>
+              </div>
+              <div class="mkw-uc-sw-item">
+                <div class="mkw-uc-sw-l"><span class="mkw-uc-sw-lbl">智能顺延</span>${helpBtnHtml('defer')}</div>
+                <label class="mkw-uc-switch"><input id="mkw_uc_defer" type="checkbox" ${c.smartDefer ? 'checked' : ''} /><span class="mkw-uc-switch-track"></span></label>
+              </div>
+              <div class="mkw-uc-sw-item">
+                <div class="mkw-uc-sw-l"><span class="mkw-uc-sw-lbl">肉戏顺延</span>${helpBtnHtml('deferintimate')}</div>
+                <label class="mkw-uc-switch"><input id="mkw_uc_defer_intimate" type="checkbox" ${c.deferOnIntimate ? 'checked' : ''} /><span class="mkw-uc-switch-track"></span></label>
+              </div>
+              <div class="mkw-uc-sw-item">
+                <div class="mkw-uc-sw-l"><span class="mkw-uc-sw-lbl">大跳时蒙太奇</span>${helpBtnHtml('montage')}</div>
+                <label class="mkw-uc-switch"><input id="mkw_uc_montage" type="checkbox" ${c.montageOnTimeSkip ? 'checked' : ''} /><span class="mkw-uc-switch-track"></span></label>
+              </div>
+              <div class="mkw-uc-sw-item">
+                <div class="mkw-uc-sw-l"><span class="mkw-uc-sw-lbl">1.5N省流巡检</span>${helpBtnHtml('powersave')}</div>
+                <label class="mkw-uc-switch"><input id="mkw_uc_powersave" type="checkbox" ${c.powerSaveCadence ? 'checked' : ''} /><span class="mkw-uc-switch-track"></span></label>
+              </div>
+              <div class="mkw-uc-sw-item">
+                <div class="mkw-uc-sw-l"><span class="mkw-uc-sw-lbl">卷间留白</span>${helpBtnHtml('cooldown')}</div>
+                <div class="mkw-uc-stepper">
+                  <button type="button" class="mkw-uc-step-btn" id="mkw_uc_cooldown_minus" aria-label="减少留白轮数">−</button>
+                  <input id="mkw_uc_cooldown" class="mkw-uc-step-in" type="number" min="0" max="10" step="1" value="${Number.isFinite(Number(c.arcCooldownRounds)) ? c.arcCooldownRounds : 2}" title="本卷演完后留白几轮（1轮=玩家+AI各1条）再规划新卷，推荐2轮，0为立刻续写" />
+                  <button type="button" class="mkw-uc-step-btn" id="mkw_uc_cooldown_plus" aria-label="增加留白轮数">+</button>
+                </div>
+              </div>
+            </div>
           </div>
+
+          ${(() => {
+            const advActive = [];
+            if (c.physicalStrip) advActive.push('物理剥离');
+            if (c.softSummaryBlock) advActive.push('软拦截');
+            if (c.ledgerFactSheet !== false) advActive.push('底表常驻');
+            if (c.presetCompatMode) advActive.push('强预设');
+            const pillsHtml = advActive.length > 0
+              ? `<span class="mkw-uc-adv-pill">已开 ${advActive.length}/4</span>${advActive.slice(0, 3).map((x) => `<span class="mkw-uc-adv-pill">${x}</span>`).join('')}`
+              : '<span class="mkw-uc-adv-pill">已全关 0/4</span>';
+            return `
+          <div class="mkw-uc-adv-card ${advPanelOpen ? 'is-open' : ''}" id="mkw_uc_adv_card">
+            <button type="button" class="mkw-uc-adv-head" id="mkw_uc_adv_toggle" aria-expanded="${advPanelOpen ? 'true' : 'false'}">
+              <div class="mkw-uc-adv-head-l">
+                <span class="mkw-uc-adv-title">⚙️ 底层与兼容</span>
+                <span class="mkw-uc-adv-pills">${pillsHtml}</span>
+              </div>
+              <span class="mkw-uc-adv-chev">${advPanelOpen ? '▴' : '▾'}</span>
+            </button>
+            <div class="mkw-uc-adv-body">
+              <div class="mkw-uc-sw-grid">
+                <div class="mkw-uc-sw-item">
+                  <div class="mkw-uc-sw-l"><span class="mkw-uc-sw-lbl">历史物理剥离</span>${helpBtnHtml('strip')}</div>
+                  <label class="mkw-uc-switch"><input id="mkw_uc_strip" type="checkbox" ${c.physicalStrip ? 'checked' : ''} /><span class="mkw-uc-switch-track"></span></label>
+                </div>
+                <div class="mkw-uc-sw-item">
+                  <div class="mkw-uc-sw-l"><span class="mkw-uc-sw-lbl">总结软拦截</span>${helpBtnHtml('softblock')}</div>
+                  <label class="mkw-uc-switch"><input id="mkw_uc_softblock" type="checkbox" ${c.softSummaryBlock ? 'checked' : ''} /><span class="mkw-uc-switch-track"></span></label>
+                </div>
+                <div class="mkw-uc-sw-item">
+                  <div class="mkw-uc-sw-l"><span class="mkw-uc-sw-lbl">账本底表常驻</span>${helpBtnHtml('factsheet')}</div>
+                  <label class="mkw-uc-switch"><input id="mkw_uc_factsheet" type="checkbox" ${c.ledgerFactSheet !== false ? 'checked' : ''} /><span class="mkw-uc-switch-track"></span></label>
+                </div>
+                <div class="mkw-uc-sw-item">
+                  <div class="mkw-uc-sw-l"><span class="mkw-uc-sw-lbl">强预设兼容</span>${helpBtnHtml('presetcompat')}</div>
+                  <label class="mkw-uc-switch"><input id="mkw_uc_presetcompat" type="checkbox" ${c.presetCompatMode ? 'checked' : ''} /><span class="mkw-uc-switch-track"></span></label>
+                </div>
+              </div>
+            </div>
+          </div>`;
+          })()}
 
           ${(() => {
             const curWbBook = getExternalWorldbookName();
@@ -7200,11 +7491,47 @@ const MKW_Undercurrent = (() => {
     host.querySelector('#mkw_uc_wordcount')?.addEventListener('change', (e) => {
       updateConfig((d) => { d.wordCountRange = e.target.value; return d; });
     });
-    const bindBool = (id, key) => {
+    const bindBool = (id, key, rerenderAfter = false) => {
       host.querySelector(id)?.addEventListener('change', (e) => {
         updateConfig((d) => { d[key] = Boolean(e.target.checked); return d; });
+        if (rerenderAfter) renderPanel(modal);
       });
     };
+    const setContextSourceMode = (nextMode) => {
+      const normalized = nextMode === 'planner' ? 'planner' : 'auto';
+      if (getConfig().contextSource === normalized) return;
+      updateConfig((d) => { d.contextSource = normalized; return d; });
+      ucCtxEstimateCache = null;
+      notifyToast(normalized === 'auto' ? '✨ 暗流资料已切为「自动全盘挑选」' : '📌 暗流资料已切为「跟随策划勾选」');
+      renderPanel(modal);
+    };
+    host.querySelector('#mkw_uc_src_auto')?.addEventListener('click', () => setContextSourceMode('auto'));
+    host.querySelector('#mkw_uc_src_planner')?.addEventListener('click', () => setContextSourceMode('planner'));
+    host.querySelector('#mkw_uc_tok_toggle')?.addEventListener('click', (e) => {
+      if (e.target && e.target.id === 'mkw_uc_tok_quick') return;
+      tokenBreakdownOpen = !tokenBreakdownOpen;
+      renderPanel(modal);
+    });
+    host.querySelector('#mkw_uc_tok_quick')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const cur = getConfig().contextSource === 'planner' ? 'planner' : 'auto';
+      setContextSourceMode(cur === 'auto' ? 'planner' : 'auto');
+    });
+    host.querySelector('#mkw_uc_adv_toggle')?.addEventListener('click', () => {
+      advPanelOpen = !advPanelOpen;
+      renderPanel(modal);
+    });
+    const stepCooldown = (delta) => {
+      const inp = host.querySelector('#mkw_uc_cooldown');
+      if (!inp) return;
+      const curV = Number.isFinite(Number(inp.value)) ? Math.round(Number(inp.value)) : 2;
+      const nextV = Math.max(0, Math.min(10, curV + delta));
+      if (nextV === curV) return;
+      inp.value = String(nextV);
+      inp.dispatchEvent(new Event('change'));
+    };
+    host.querySelector('#mkw_uc_cooldown_minus')?.addEventListener('click', () => stepCooldown(-1));
+    host.querySelector('#mkw_uc_cooldown_plus')?.addEventListener('click', () => stepCooldown(1));
     bindBool('#mkw_uc_silent', 'silentAutoRun');
     bindBool('#mkw_uc_defer', 'smartDefer');
     bindBool('#mkw_uc_montage', 'montageOnTimeSkip');
@@ -7245,10 +7572,11 @@ const MKW_Undercurrent = (() => {
         scheduleBeautifyDom(true, 100);
         notifyToast(restored > 0 ? `🔓 已关闭物理剥离，已将 ${restored} 楼历史暗流原位还原回正文（模型与插件可读）` : '🔓 已关闭历史物理剥离（模型与插件可读）');
       }
+      renderPanel(modal);
     });
-    bindBool('#mkw_uc_softblock', 'softSummaryBlock');
-    bindBool('#mkw_uc_factsheet', 'ledgerFactSheet');
-    bindBool('#mkw_uc_presetcompat', 'presetCompatMode');
+    bindBool('#mkw_uc_softblock', 'softSummaryBlock', true);
+    bindBool('#mkw_uc_factsheet', 'ledgerFactSheet', true);
+    bindBool('#mkw_uc_presetcompat', 'presetCompatMode', true);
     bindBool('#mkw_uc_defer_intimate', 'deferOnIntimate');
     host.querySelector('#mkw_uc_wb_smart_btn')?.addEventListener('click', async () => {
       const curBook = getExternalWorldbookName();
@@ -7859,6 +8187,8 @@ const MKW_Undercurrent = (() => {
     _getDeleteRollbackTimer: () => deleteRollbackTimer,
     _setDeleteRollbackTimer: (t) => { deleteRollbackTimer = t; },
     _collectWorldAndChatContextForDirector: collectWorldAndChatContextForDirector,
+    _estimateUndercurrentContext: estimateUndercurrentContext,
+    _normalizeUcCfg: normalizeUcCfg,
     _closeHelpPopoverProbe: null,
   };
 })();

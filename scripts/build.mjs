@@ -9,10 +9,11 @@ import { assembleBundle, JS_MODULE_ORDER } from '../src/assembler.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
-const VERSION = '2.8.0';
+const VERSION = '2.8.1';
 const REPO_OWNER = 'xhy1007';
 const REPO_NAME = 'moka-workshop';
 const CHANGELOG = [
+  '2.8.1：由 2.8.02 打包升级。质检增强：新增世界书读取模式（智能筛选+手选追加 / 仅手选条目）、普通世界书 EJS 预渲染与空脚本跳过、历史前情楼层去噪（本楼原文保留）、正则关键词与 selectiveLogic 关键词匹配、真变量规则白名单精准判定、本楼变量更新块探针、变量修改器锁定字段保护、变量审计输出上限保底；暗流增强：新增资料来源（自动全盘挑选 / 跟随策划勾选）、上下文 Token 估算与构成明细、自动排除变量规则/零输出 EJS 底座/画图噪音书、保留数据库与剧情总结条目、全卡实时变量快照、来源切换与卷间留白步进器、底层与兼容折叠面板。',
   '2.8.0：由 2.7.11 打包升级。暗流新增「强预设兼容」开关（presetCompatMode，默认关闭），替代原「标签白名单修补」：识别上下文搬运/工具箱边界并安全注入、发包末位智能避让预填与思考区等受保护块、非交汇待发轮放行 <undercurrent> 白名单、新增 CHAT_COMPLETION_SETTINGS_READY 兜底注入并清理被误吞进 tools 描述的暗流副本；旧 tagWhitelistPatchEnabled 字段自动删除，新开关默认关闭需手动开启。',
   '2.7.10：暗流专属角色卡接口（工坊侧）：新增 MKW_WorkshopBridge 与专属卡检测；暗流面板显示「检测到专属角色卡」并让玩家勾选是否接管；不勾选时提醒关闭工坊暗流或改为手动生成；接管时读取 [MKW_UC_SPEC] 与 stat_data、主辅分工提示词、角色卡自带群像静默；关闭/取消接管时写入 world.uc_archive 交接档案并暂停未消费导播单；切档/切卡按聊天隔离并重新同步。',
   '2.7.9：质检规则审计与自动应用优化：非结算条目（思维链/输出格式等）保留只读参考但不入必审清单；移除规则审计覆盖率对自动应用的硬熔断，自动诊断成功且自动应用开关开启即自动应用；规则审计缺项仅中性提示；自动诊断区分上游波动/截断/空回复/JSON解析失败，按「失败后自动重跑1次」开关最多请求2次，第二次仍失败不自动应用且红色胶囊提示「诊断失败」；LLM returnFull 补充 finish_reason 供截断判定。',

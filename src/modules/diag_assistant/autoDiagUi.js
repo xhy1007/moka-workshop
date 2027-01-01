@@ -16,6 +16,9 @@ const MKW_AutoDiagUi = (function () {
     writeBackToMsg: '应用变量更新时同步写回本楼正文；规则操作用 <UpdateVariable><JSONPatch> 表达删除/覆盖/重置，撤回变量时会一并还原正文。',
     contextFloors: '发给诊断 AI 参考的最近聊天轮次（1 轮 = 玩家 + AI 共 2 楼）。默认 2 轮（4 楼），且已锁定不重复结算前情变量。',
     retryOnFail: '默认关闭（严格只发 1 次请求）。开启后仅在空回复、超时、截断或 JSON 解析失败等上游异常时自动重跑 1 次；第二次仍失败不再重试，也不自动应用。',
+    wbMode: '「智能筛选 + 手选追加」会自动拉取真变量规则（无视酒馆禁用）、蓝灯常驻与本轮命中绿灯，并叠加下方手选条目；「仅手选条目」只喂下方勾选的条目（同样无视酒馆开关）。',
+    renderEjsInDiag: '默认开启：对含 <% ... %> 的普通蓝灯/绿灯设定条目先走酒馆提示词模板（EjsTemplate）渲染再注入，渲染为空的纯脚本底座或未生效剧情自动跳过；真变量规则白名单始终保留原文不渲染。未装模板插件或单条报错时自动回退原文。',
+    cleanHistoryFloors: '默认开启：对历史前情楼层剥离旧思考块、旧变量更新块与纯 CSS/SVG 美化壳，防止误把前情变量重复结算；本轮待诊断楼层一字不动完整保留。',
     pinNote: '按当前角色卡独立保存在本地（0 API 请求），每次诊断都会自动附带，适合写「不要改某某角色」「好感上限100」等长期规则。'
   };
 
@@ -37,6 +40,8 @@ const MKW_AutoDiagUi = (function () {
     `;
   }
   let autoWbOpen = false;
+  let autoTokDetailOpen = false;
+  let lastDiagCtxStats = null;
   let autoWbFilter = '';
   let autoWbOnlySelected = false;
   let clearConfirmArmed = false;
@@ -599,7 +604,7 @@ const MKW_AutoDiagUi = (function () {
             const cardFast = typeof getCurrentCharacterKeyFast === 'function' ? getCurrentCharacterKeyFast() : '';
             const pinFast = MKW_AutoDiag.getCardPinNote ? MKW_AutoDiag.getCardPinNote() : '';
             const wbCntFast = MKW_AutoDiag.countSelectedWbEntries ? MKW_AutoDiag.countSelectedWbEntries() : 0;
-            const collapsedSig = `${profFast.isVariableCard ? 1 : 0}|${clearConfirmArmed ? 1 : 0}|${cardFast}|${sFast.contextFloors || 3}|${wbCntFast}|${pinFast.length}|${swHtmlFast}`;
+            const collapsedSig = `${profFast.isVariableCard ? 1 : 0}|${clearConfirmArmed ? 1 : 0}|${cardFast}|${sFast.contextFloors || 3}|${sFast.wbMode || 'smart'}|${sFast.renderEjsInDiag !== false ? 1 : 0}|${sFast.cleanHistoryFloors !== false ? 1 : 0}|${autoTokDetailOpen ? 1 : 0}|${wbCntFast}|${pinFast.length}|${swHtmlFast}`;
             if (cfgCard._lastCollapsedCfgSig === collapsedSig) {
               refreshDiagMemStat();
               return;
@@ -714,11 +719,12 @@ const MKW_AutoDiagUi = (function () {
               <span class="mkw-muted-xs" style="flex-shrink:0;font-weight:600;">${profile.isVariableCard ? '变量卡' : '纯文字卡'}</span>
               ${typeof MKW_Personas !== 'undefined' ? MKW_Personas.renderSwitcherSelectHtml('diag', '', 'mkw_ad_persona_sel') : ''}
               <div style="display:flex;flex-direction:column;justify-content:center;gap:1px;min-width:0;line-height:1.2;">
-                <span id="mkw_ad_ctx_tok" class="mkw-muted-xs" style="font-size:10px;white-space:nowrap;opacity:0.9;" title="质检可读上下文总计（含楼层、自带正则、变量、世界书与设定；闲聊不注入但照常显示可读量）">📊 计算中</span>
+                <span id="mkw_ad_ctx_tok" class="mkw-muted-xs" role="button" tabindex="0" style="font-size:10px;white-space:nowrap;opacity:0.92;cursor:pointer;text-decoration:underline dotted;text-underline-offset:2px;" title="点击查看质检上下文各部分 Token 构成明细">📊 计算中</span>
                 <span id="mkw_ad_mem_stat" class="mkw-muted-xs" style="font-size:9.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0.78;"></span>
               </div>
               <button type="button" class="mkw-btn ${clearConfirmArmed ? 'mkw-btn-primary' : ''}" id="mkw_ad_clear_hist" style="padding:2px 8px;font-size:11px;flex-shrink:0;margin-left:auto;">${clearConfirmArmed ? '确认清空?' : '清空'}</button>
             </div>
+            <div id="mkw_ad_ctx_tok_detail" class="mkw-muted-xs" style="display:${autoTokDetailOpen ? 'block' : 'none'};padding:6px 10px;font-size:10.5px;line-height:1.5;border-top:1px dashed var(--tr-border,rgba(128,128,128,0.22));background:var(--tr-surface-2,rgba(128,128,128,0.06));"></div>
             ${autoCfgOpen ? `
             <div class="mkw-ad-cfg-body">
               <div class="mkw-ad-master-box ${s.masterEnabled ? 'is-on' : ''}">
@@ -731,7 +737,22 @@ const MKW_AutoDiagUi = (function () {
               ${renderSwRow('enableVarFix', '自动变量诊断（非变量卡自动跳过）', s.enableVarFix, !s.masterEnabled)}
               ${renderSwRow('autoApply', '诊断后自动应用（仅自动诊断生效）', s.autoApply, !s.masterEnabled)}
               ${renderSwRow('writeBackToMsg', '变量修正写回本楼正文', s.writeBackToMsg, false)}
+              ${renderSwRow('renderEjsInDiag', '普通世界书 EJS 预渲染（规则保留原文）', s.renderEjsInDiag !== false, false)}
+              ${renderSwRow('cleanHistoryFloors', '前情楼层去噪（保留本楼原文）', s.cleanHistoryFloors !== false, false)}
               ${renderSwRow('retryOnFail', '失败后自动重跑 1 次（默认关闭）', s.retryOnFail, !s.masterEnabled)}
+              <div class="mkw-ad-row-wrap">
+                <div class="mkw-ad-row">
+                  <div class="mkw-ad-row-lbl">
+                    <span>世界书读取模式</span>
+                    <button type="button" class="mkw-ad-help-btn ${openHelpKey === 'wbMode' ? 'is-open' : ''}" data-help="wbMode" title="查看说明">?</button>
+                  </div>
+                  <select id="mkw_ad_wb_mode" class="mkw-select" style="width:auto;padding:2px 6px;font-size:11.5px;">
+                    <option value="smart" ${s.wbMode !== 'manual_only' ? 'selected' : ''}>智能筛选 + 手选追加</option>
+                    <option value="manual_only" ${s.wbMode === 'manual_only' ? 'selected' : ''}>仅手选条目</option>
+                  </select>
+                </div>
+                <div class="mkw-ad-help-tip" data-help-tip="wbMode" style="display:${openHelpKey === 'wbMode' ? 'block' : 'none'};">${HELP_TIPS.wbMode}</div>
+              </div>
               <div class="mkw-ad-row-wrap">
                 <div class="mkw-ad-row">
                   <div class="mkw-ad-row-lbl">
@@ -826,7 +847,9 @@ const MKW_AutoDiagUi = (function () {
                 ? Number(MKW_Personas.PERSONA_MEMORY_INJECTION_WARN_TOKENS)
                 : 300000;
               const memoryOver = memoryTokens > memoryWarnLimit;
+              lastDiagCtxStats = { st, memoryTokens, memoryOver };
               el.textContent = '📊 ~' + f(st.total) + (memoryOver ? ' · ⚠️记忆' + f(memoryTokens) : '');
+              el.style.color = st.total > 250000 ? 'var(--tr-warn,#d97706)' : '';
               const segs = [];
               if (st.floors > 0) segs.push(`楼层~${f(st.floors)}`);
               if (st.regex > 0) segs.push(`正则~${f(st.regex)}`);
@@ -834,7 +857,22 @@ const MKW_AutoDiagUi = (function () {
               if (st.wb > 0) segs.push(`世界书~${f(st.wb)}`);
               if (st.card > 0) segs.push(`设定~${f(st.card)}`);
               if (st.note > 0) segs.push(`备注~${f(st.note)}`);
-              el.title = '质检当前可读约 ' + f(st.total) + ' tok（' + (segs.join(' · ') || '空') + '）；闲聊模式不注入，但仍显示诊断可读总量' + (memoryTokens > 0 ? '；跨卡记忆约 ' + f(memoryTokens) + ' tok' + (memoryOver ? '（超过30万，仍可发送，可自行减少勾选条目/文件）' : '') : '');
+              const wbB = st.wbBreakdown || null;
+              const wbDetailParts = [];
+              if (wbB) {
+                wbDetailParts.push(wbB.mode === 'manual_only' ? '模式:仅手选' : '模式:智能筛选');
+                if (wbB.whitelist > 0) wbDetailParts.push(`规则白名单${wbB.whitelist}条`);
+                if (wbB.constant > 0) wbDetailParts.push(`蓝灯${wbB.constant}条`);
+                if (wbB.keyword > 0) wbDetailParts.push(`命中绿灯${wbB.keyword}条`);
+                if (wbB.manual > 0) wbDetailParts.push(`手选${wbB.manual}条`);
+                if (wbB.ejsRendered > 0) wbDetailParts.push(`EJS渲染${wbB.ejsRendered}条`);
+                if (wbB.ejsSkipped > 0) wbDetailParts.push(`EJS空跳过${wbB.ejsSkipped}条`);
+              }
+              el.title = '点击展开明细｜质检可读约 ' + f(st.total) + ' tok（' + (segs.join(' · ') || '空') + '）' + (wbDetailParts.length ? '；世界书[' + wbDetailParts.join(' / ') + ']' : '') + (memoryTokens > 0 ? '；跨卡记忆约 ' + f(memoryTokens) + ' tok' + (memoryOver ? '（超过30万，仍可发送，可自行减少勾选条目/文件）' : '') : '');
+              const detailEl = cfgCard.querySelector('#mkw_ad_ctx_tok_detail');
+              if (detailEl) {
+                detailEl.innerHTML = `<div><b>上下文构成</b>：${esc(segs.join(' · ') || '空')}</div>` + (wbDetailParts.length ? `<div><b>世界书明细</b>：${esc(wbDetailParts.join(' · '))}</div>` : '') + (memoryTokens > 0 ? `<div><b>跨卡记忆</b>：~${esc(f(memoryTokens))} tok${memoryOver ? '（偏高，仍可发送）' : ''}</div>` : '');
+              }
             }).catch(() => {});
           }
           hydrateSelectedWbTokensInBg(() => {
@@ -861,7 +899,7 @@ const MKW_AutoDiagUi = (function () {
               MKW_AutoDiag.updateSetting(k, next);
               btn.classList.toggle('is-on', next);
               btn.setAttribute('aria-checked', next ? 'true' : 'false');
-              if (k === 'enableMsgFix' || k === 'enableVarFix' || k === 'autoTrigger' || k === 'masterEnabled') refreshDiagCtxTokenBadge();
+              if (k === 'enableMsgFix' || k === 'enableVarFix' || k === 'autoTrigger' || k === 'masterEnabled' || k === 'renderEjsInDiag' || k === 'cleanHistoryFloors') refreshDiagCtxTokenBadge();
               if (k === 'masterEnabled') {
                 if (next) notify('已启用接管：请记得关闭酒馆内置变量更新及其他处理变量的脚本');
                 renderCfgCard();
@@ -882,6 +920,22 @@ const MKW_AutoDiagUi = (function () {
           cfgCard.querySelector('#mkw_ad_ctx_floors')?.addEventListener('change', (e) => {
             MKW_AutoDiag.updateSetting('contextFloors', Number(e.target.value));
             refreshDiagCtxTokenBadge();
+          });
+          cfgCard.querySelector('#mkw_ad_wb_mode')?.addEventListener('change', (e) => {
+            MKW_AutoDiag.updateSetting('wbMode', e.target.value === 'manual_only' ? 'manual_only' : 'smart');
+            refreshDiagCtxTokenBadge();
+          });
+          const tokBadgeEl = cfgCard.querySelector('#mkw_ad_ctx_tok');
+          const toggleTokDetail = (ev) => {
+            if (ev) ev.stopPropagation();
+            autoTokDetailOpen = !autoTokDetailOpen;
+            const dEl = cfgCard.querySelector('#mkw_ad_ctx_tok_detail');
+            if (dEl) dEl.style.display = autoTokDetailOpen ? 'block' : 'none';
+            if (autoTokDetailOpen && !lastDiagCtxStats) refreshDiagCtxTokenBadge();
+          };
+          tokBadgeEl?.addEventListener('click', toggleTokDetail);
+          tokBadgeEl?.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleTokDetail(e); }
           });
           cfgCard.querySelector('#mkw_ad_pin_note')?.addEventListener('input', (e) => {
             MKW_AutoDiag.setCardPinNote?.(e.target.value);

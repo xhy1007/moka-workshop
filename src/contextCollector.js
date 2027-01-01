@@ -224,6 +224,55 @@ function isPluginDataLoreEntry(entry) {
   return false;
 }
 
+const UC_NOISE_BOOK_RE = /(?:同人图鉴_动态绿灯|套皮角色库|通用套皮|角色套皮|生图词库|画图词库|立绘词库|绘图提示词)/i;
+const UC_VAR_RULE_TITLE_RE = /(?:变量更新|更新规则|数值规则|变量规则|状态栏规则|面板规则|变量初始化|初始化变量|变量结构|变量定义|变量表规则|InitVar|InitialVariables|UpdateVariable)/i;
+const UC_VAR_WRITE_CONTENT_RE = /(?:<UpdateVariable\b|<\/UpdateVariable>|(?:^|\n)\s*(?:@@initial_variables|\[InitialVariables\])|\b_\.(?:set|assign|add|insert|unset)\s*\(|\{\{\s*(?:setvar|setglobalvar|addvar|incvar|decvar)\s*::)/i;
+const UC_UI_NOISE_TITLE_RE = /(?:状态栏|前端美化|UI美化|美化脚本|HTML模板|CSS样式|渲染模板|破限|思维链模板|CoT模板)/i;
+
+function classifyUndercurrentAutoEntry(entry) {
+  if (!entry || typeof entry !== 'object') return { keep: false, reason: 'invalid' };
+  const title = String(entry.comment || entry.name || '').trim();
+  const content = String(entry.content || '').trim();
+  if (!content) return { keep: false, reason: 'empty' };
+
+  // 1) 变量更新规则 / 变量初始化模板（写指令），暗流只读最终变量快照，不需要写规则
+  if (UC_VAR_RULE_TITLE_RE.test(title) || UC_VAR_WRITE_CONTENT_RE.test(content)) {
+    return { keep: false, reason: 'var_rule' };
+  }
+
+  // 2) 零输出 EJS / 脚本运行底座（剥离 <%...%> / <style> / <script> / 注释后几乎无正文）
+  if (content.indexOf('<%') !== -1 && content.indexOf('%>') !== -1) {
+    const visible = content
+      .replace(/<%[\s\S]*?%>/g, ' ')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/\s+/g, '');
+    if (visible.length < 24) {
+      return { keep: false, reason: 'ejs_base' };
+    }
+  }
+
+  // 3) 纯前端状态栏/美化模板（标题命中且正文以 HTML/CSS/JS 标签为主）
+  if (UC_UI_NOISE_TITLE_RE.test(title) && /<(?:style|script|div|table|iframe)\b/i.test(content)) {
+    const plain = content
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, '');
+    if (plain.length < content.length * 0.35) {
+      return { keep: false, reason: 'ui_noise' };
+    }
+  }
+
+  // 4) 数据库 / 剧情总结条目（TavernDB / ACU / AutoSummary / MemoryBook / 剧情总结 等）：暗流必须保留！
+  if (isPluginDataLoreEntry(entry) || /(?:剧情总结|记忆总结|楼层总结|阶段总结|自动总结|自动记忆|剧情归档|对话摘要|前情总结|摘要表|事件表|纪事表|数据库)/i.test(title)) {
+    return { keep: true, kind: 'db_summary' };
+  }
+
+  return { keep: true, kind: 'story' };
+}
+
 async function collectFullContext(cfg, opts = {}) {
   const ctxCfg = cfg.context || {};
   const charInfo = getCurrentCharInfo();
@@ -236,6 +285,7 @@ async function collectFullContext(cfg, opts = {}) {
   sections.push(`原角色卡绑定世界书：${charInfo.boundBook || '（无）'}`);
   sections.push(`目标资料库名：${targetBook || '（请在界面指定或打开角色卡）'}（${targetExists ? '已存在' : '尚未创建，应用改动时将自动新建'}）`);
 
+  let cardSectionChars = 0;
   // 1. 角色卡基础设定（含本体 6 大字段，供策划工作台直改与局部 patch）
   if (ctxCfg.includeCharCard !== false && charInfo.char) {
     const ch = charInfo.char;
@@ -258,14 +308,17 @@ async function collectFullContext(cfg, opts = {}) {
       cardParts.push(`[field:alternate_greetings] 备选开场白（共 ${altGreetings.length} 条）：\n${agLines.join('\n')}`);
     }
     if (cardParts.length > 0) {
-      sections.push(`<当前角色卡设定>\n${cardParts.join('\n\n')}\n</当前角色卡设定>`);
+      const cardBlock = `<当前角色卡设定>\n${cardParts.join('\n\n')}\n</当前角色卡设定>`;
+      cardSectionChars = cardBlock.length;
+      sections.push(cardBlock);
     }
   }
 
-  // 2. 目标资料库现状（便于去重、查重及检测已有手动撞脸）
+  // 2. 目标资料库现状（便于去重、查重及检测已有手动撞脸；暗流等纯剧情模式可跳过）
   let existingTargetCtags = [];
   const existingTargetNames = [];
-  if (targetExists) {
+  const skipTargetLibrary = Boolean(opts && opts.skipTargetLibrary);
+  if (!skipTargetLibrary && targetExists) {
     const tData = await loadWorldbookData(targetBook);
     const scopedEntries = filterEntriesForTaopiTarget(tData.entries, targetBook, charInfo.name);
     const ctagMap = extractExistingCtagsMap(scopedEntries);
@@ -290,21 +343,39 @@ async function collectFullContext(cfg, opts = {}) {
       ? `\n⚠️ 检测到已有资料库中存在玩家手动设置的撞脸条目：${dupWarnings.join('；')}（请勿擅自修改，在回复中温和提醒玩家并询问是否需要更换，决定权交给玩家）`
       : '';
     sections.push(`<目标资料库现状 name="${targetBook}">\n已有有效条目：${activeEntries.length} 条\n已占用 ctag（AI 严禁重复使用）：${existingTargetCtags.join(', ') || '无'}${dupHint}\n${summaryLines.join('\n')}\n</目标资料库现状>`);
-  } else if (targetBook) {
+  } else if (!skipTargetLibrary && targetBook) {
     sections.push(`<目标资料库现状 name="${targetBook}">\n该世界书尚未创建（空库）。直接以该书名输出 create 操作，插件会在应用时自动新建。\n</目标资料库现状>`);
   }
 
-  // 3. 用户勾选的世界书与条目（严格按勾选结果发给 AI）
+  // 3. 用户勾选的世界书与条目（暗流自动模式则全盘挑选并保留数据库总结，仅排除变量规则/零输出底座/画图噪音书）
   const loadedSourceBooks = [];
   const sourceEntryNames = [];
   const sourceEntries = [];
-  const filterPluginData = Boolean(cfg.workMode === 'taopi' || ctxCfg.filterPluginDataEntries);
+  const undercurrentAutoMode = Boolean(opts && opts.undercurrentAutoMode);
+  const filterPluginData = undercurrentAutoMode ? false : Boolean(cfg.workMode === 'taopi' || ctxCfg.filterPluginDataEntries);
   let totalEnabledEntries = 0;
   let scannedSourceEntriesCount = 0;
   let pluginDataSkippedCount = 0;
   const pluginDataSkippedNames = [];
-  if (ctxCfg.includeSourceBooks !== false) {
-    const manualSel = ctxCfg.worldbookSelections;
+  const ucBreakdown = {
+    mode: undercurrentAutoMode ? 'auto' : 'planner',
+    bookCount: 0,
+    keptEntries: 0,
+    storyEntries: 0,
+    storyChars: 0,
+    dbSummaryCount: 0,
+    dbSummaryChars: 0,
+    cardChars: cardSectionChars,
+    chatChars: 0,
+    chatFloorsCount: 0,
+    skippedVarRulesCount: 0,
+    skippedEjsBaseCount: 0,
+    skippedUiNoiseCount: 0,
+    skippedBooksCount: 0,
+    skippedTitles: [],
+  };
+  if (undercurrentAutoMode || ctxCfg.includeSourceBooks !== false) {
+    const manualSel = undercurrentAutoMode ? null : ctxCfg.worldbookSelections;
     const booksToLoad = [];
 
     if (manualSel && typeof manualSel === 'object') {
@@ -315,12 +386,21 @@ async function collectFullContext(cfg, opts = {}) {
         }
       }
     } else {
-      // 未手动配置过时，自动附带原角色卡绑定书 + 全局已启用书（跳过目标书与同人图鉴中转书）
+      // 未手动配置过或暗流自动模式：自动附带原角色卡绑定书 + 全局已启用书（跳过目标书与同人图鉴/套皮/画图噪音书）
       const autoSet = new Set();
       if (charInfo.boundBook && allBooks.includes(charInfo.boundBook)) autoSet.add(charInfo.boundBook);
       const globalSel = await getActiveSelectedWorldbooks();
       globalSel.forEach((b) => {
-        if (b && b !== targetBook && !b.includes('同人图鉴_动态绿灯') && allBooks.includes(b)) autoSet.add(b);
+        if (!b || !allBooks.includes(b)) return;
+        if (b === targetBook || b.includes('同人图鉴_动态绿灯')) {
+          if (undercurrentAutoMode && b !== charInfo.boundBook) ucBreakdown.skippedBooksCount++;
+          return;
+        }
+        if (undercurrentAutoMode && b !== charInfo.boundBook && UC_NOISE_BOOK_RE.test(b)) {
+          ucBreakdown.skippedBooksCount++;
+          return;
+        }
+        autoSet.add(b);
       });
       autoSet.forEach((name) => booksToLoad.push({ name, all: true, uids: [] }));
     }
@@ -350,7 +430,30 @@ async function collectFullContext(cfg, opts = {}) {
         });
       }
       totalEnabledEntries += pickedEntries.length;
-      if (filterPluginData) {
+      if (undercurrentAutoMode) {
+        const kept = [];
+        for (const e of pickedEntries) {
+          const cls = classifyUndercurrentAutoEntry(e);
+          if (!cls.keep) {
+            if (cls.reason === 'var_rule') ucBreakdown.skippedVarRulesCount++;
+            else if (cls.reason === 'ejs_base') ucBreakdown.skippedEjsBaseCount++;
+            else if (cls.reason === 'ui_noise') ucBreakdown.skippedUiNoiseCount++;
+            const stitle = String(e.comment || e.name || `uid:${e.uid}`).trim();
+            if (stitle && ucBreakdown.skippedTitles.length < 20) ucBreakdown.skippedTitles.push(stitle);
+          } else {
+            kept.push(e);
+            const eLen = String(e.comment || '').length + String(e.content || '').length;
+            if (cls.kind === 'db_summary') {
+              ucBreakdown.dbSummaryCount++;
+              ucBreakdown.dbSummaryChars += eLen;
+            } else {
+              ucBreakdown.storyEntries++;
+              ucBreakdown.storyChars += eLen;
+            }
+          }
+        }
+        pickedEntries = kept;
+      } else if (filterPluginData) {
         const kept = [];
         for (const e of pickedEntries) {
           if (isPluginDataLoreEntry(e)) {
@@ -362,8 +465,21 @@ async function collectFullContext(cfg, opts = {}) {
           }
         }
         pickedEntries = kept;
+      } else {
+        for (const e of pickedEntries) {
+          const eLen = String(e.comment || '').length + String(e.content || '').length;
+          if (isPluginDataLoreEntry(e)) {
+            ucBreakdown.dbSummaryCount++;
+            ucBreakdown.dbSummaryChars += eLen;
+          } else {
+            ucBreakdown.storyEntries++;
+            ucBreakdown.storyChars += eLen;
+          }
+        }
       }
       if (pickedEntries.length === 0) continue;
+      ucBreakdown.bookCount++;
+      ucBreakdown.keptEntries += pickedEntries.length;
       scannedSourceEntriesCount += pickedEntries.length;
       loadedSourceBooks.push({ name: item.name, count: pickedEntries.length });
       const entryBlocks = pickedEntries.map((e) => {
@@ -397,7 +513,7 @@ async function collectFullContext(cfg, opts = {}) {
   }
 
   // 3.5 目标世界书结构索引（只列位置/标题，不含正文，供新增条目选择合理锚点，避免落到数据库条目之后）
-  if (targetBook && ctxCfg.includeSourceBooks !== false) {
+  if (!skipTargetLibrary && targetBook && ctxCfg.includeSourceBooks !== false) {
     try {
       const tData = await loadWorldbookData(targetBook);
       const tEntries = Object.values(tData?.entries || {}).filter(Boolean);
@@ -421,6 +537,8 @@ async function collectFullContext(cfg, opts = {}) {
 
   // 4. 聊天上下文楼层
   const floorData = extractChatFloors(ctxCfg);
+  ucBreakdown.chatFloorsCount = floorData.count;
+  ucBreakdown.chatChars = floorData.charCount;
   if (floorData.count > 0) {
     sections.push(`<当前聊天上下文楼层 楼层="${floorData.floors.join(',')}" 共="${floorData.count}层" 优先级="动态实况高于静态世界书">\n${floorData.text}\n</当前聊天上下文楼层>`);
   }
@@ -441,6 +559,7 @@ async function collectFullContext(cfg, opts = {}) {
     sourceEntryNames: Array.from(new Set(sourceEntryNames)),
     sourceEntries,
     floorData,
+    ucBreakdown,
     totalChars: fullText.length,
   };
   // 提示词正文可能非常长（上千条世界书可达数十万字符）；作为非枚举属性挂载，

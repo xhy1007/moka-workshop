@@ -64,7 +64,10 @@ const MKW_AutoDiag = (function () {
     writeBackToMsg: false,
     retryOnFail: false,
     contextFloors: 3,
-    useCustomWb: false
+    useCustomWb: false,
+    wbMode: 'smart',
+    renderEjsInDiag: true,
+    cleanHistoryFloors: true
   };
 
   let settings = loadSettings();
@@ -176,6 +179,9 @@ const MKW_AutoDiag = (function () {
       if (parsed && parsed.masterEnabled === undefined && parsed.autoTrigger) {
         merged.masterEnabled = true;
       }
+      if (merged.wbMode !== 'smart' && merged.wbMode !== 'manual_only') {
+        merged.wbMode = parsed && parsed.useCustomWb ? 'manual_only' : 'smart';
+      }
       return merged;
     } catch {
       return { ...DEFAULT_SETTINGS };
@@ -232,8 +238,13 @@ const MKW_AutoDiag = (function () {
         const val = remoteCfg[k];
         if (k === 'contextFloors') {
           const n = Number(val);
-          if (Number.isFinite(n) && [1, 3, 5, 8].includes(n) && settings.contextFloors !== n) {
+          if (Number.isFinite(n) && [1, 2, 3, 4, 5, 6, 8].includes(n) && settings.contextFloors !== n) {
             settings.contextFloors = n;
+            cfgChanged = true;
+          }
+        } else if (k === 'wbMode') {
+          if ((val === 'smart' || val === 'manual_only') && settings.wbMode !== val) {
+            settings.wbMode = val;
             cfgChanged = true;
           }
         } else if (typeof DEFAULT_SETTINGS[k] === 'boolean' && typeof val === 'boolean') {
@@ -309,7 +320,9 @@ const MKW_AutoDiag = (function () {
     if (!(k in DEFAULT_SETTINGS)) return;
     if (k === 'contextFloors') {
       const n = Number(v);
-      settings.contextFloors = [1, 3, 5, 8].includes(n) ? n : 3;
+      settings.contextFloors = [1, 2, 3, 4, 5, 6, 8].includes(n) ? n : 4;
+    } else if (k === 'wbMode') {
+      settings.wbMode = v === 'manual_only' ? 'manual_only' : 'smart';
     } else {
       settings[k] = Boolean(v);
     }
@@ -606,6 +619,8 @@ const MKW_AutoDiag = (function () {
       constant: Boolean(e?.constant),
       key: Array.isArray(e?.key) ? e.key.map(String).filter(Boolean) : [],
       keysecondary: Array.isArray(e?.keysecondary) ? e.keysecondary.map(String).filter(Boolean) : [],
+      selective: e?.selective !== false,
+      selectiveLogic: Number.isFinite(Number(e?.selectiveLogic)) ? Number(e.selectiveLogic) : 0,
       content: String(e?.content || '')
     }));
   }
@@ -1176,12 +1191,24 @@ const MKW_AutoDiag = (function () {
       .toLowerCase();
   }
 
-  // 2.7.9：非结算类条目（思维链/输出格式/说明等）保留只读参考，但不纳入强制 ruleAudit 清单。
+  // 2.8.01：检测纯零输出 EJS 运行底座/脚本条目（剥离非输出型 <% ... %> 脚本块后无任何正文）
+  function isPureEjsCodeEntry(content) {
+    const s = String(content || '');
+    if (!s || s.indexOf('<%') === -1) return false;
+    if (/<%[=-]/.test(s)) return false;
+    const stripped = s.replace(/<%[\s\S]*?%>/g, '').trim();
+    return stripped.length === 0;
+  }
+
+  // 2.7.9 / 2.8.01：非结算类条目（思维链/输出格式/初始化结构/纯脚本底座等）保留只读参考，但不纳入强制 ruleAudit 清单。
   // 泛词「说明/指南」仅在标题不含变量规则关键词时才排除，避免误伤「变量更新说明」等真规则条目。
-  function isNonSettlementAuditEntry(name) {
+  function isNonSettlementAuditEntry(name, content = '') {
     const t = String(name || '').trim();
+    if (content && isPureEjsCodeEntry(content)) return true;
     if (!t) return false;
     if (/\[initvar\]|\[InitialVariables\]|@@initial_variables|变量初始化/i.test(t)) return true;
+    if (/(?:运行底座|函数库|零输出|纯脚本|\[EJS[·\s_-]?运行)/i.test(t)) return true;
+    if (/^(?:变量列表|变量结构|变量清单|字段列表|字段结构)$/i.test(t)) return true;
     if (/(?:思维链|思考过程|思考链|推演|输出格式|输出规范|提示词|破限|越狱|文风)/i.test(t)) return true;
     if (/\bcot\b/i.test(t)) return true;
     if (/(?:说明书?|指南)/i.test(t) && !/(?:变量|规则|数值|结算|更新|状态栏)/i.test(t)) return true;
@@ -1570,6 +1597,146 @@ const MKW_AutoDiag = (function () {
     return /套皮资料库|danbooru|画师串|生图词/i.test(String(bookName || '')) || /danbooru_character_tag/i.test(String(comment || ''));
   }
 
+  function matchWbKeywordAgainstText(rawKw, rawScan, lowerScan) {
+    const kw = String(rawKw || '').trim();
+    if (!kw) return false;
+    if (kw.length >= 2 && kw.startsWith('/')) {
+      const lastSlash = kw.lastIndexOf('/');
+      if (lastSlash > 0) {
+        const pattern = kw.slice(1, lastSlash);
+        const flagsRaw = kw.slice(lastSlash + 1);
+        if (pattern && /^[gimsuy]*$/.test(flagsRaw)) {
+          try {
+            const safeFlags = flagsRaw.replace(/g/g, '') || 'i';
+            return new RegExp(pattern, safeFlags).test(rawScan);
+          } catch {}
+        }
+      }
+    }
+    return lowerScan.includes(kw.toLowerCase());
+  }
+
+  function matchWbEntryKeywords(entry, rawScan, lowerScan) {
+    if (!rawScan || !entry || !Array.isArray(entry.key) || entry.key.length === 0) return false;
+    const hitPrimary = entry.key.some((kw) => matchWbKeywordAgainstText(kw, rawScan, lowerScan));
+    if (!hitPrimary) return false;
+    const secKeys = Array.isArray(entry.keysecondary) ? entry.keysecondary.filter((k) => String(k || '').trim().length > 0) : [];
+    if (secKeys.length === 0 || entry.selective === false) return true;
+    const logic = Number.isFinite(Number(entry.selectiveLogic)) ? Number(entry.selectiveLogic) : 0;
+    // 0: AND_ANY, 1: NOT_ALL, 2: NOT_ANY, 3: AND_ALL
+    if (logic === 1) return !secKeys.every((kw) => matchWbKeywordAgainstText(kw, rawScan, lowerScan));
+    if (logic === 2) return !secKeys.some((kw) => matchWbKeywordAgainstText(kw, rawScan, lowerScan));
+    if (logic === 3) return secKeys.every((kw) => matchWbKeywordAgainstText(kw, rawScan, lowerScan));
+    return secKeys.some((kw) => matchWbKeywordAgainstText(kw, rawScan, lowerScan));
+  }
+
+  // 2.8.01：真变量规则白名单精准判定——区分「写变量/定义变量规则」与「仅读取 stat_data/getvar 控制显隐的 EJS 剧情或档案条目」
+  const VAR_RULE_TITLE_RE = /\[mvu_update\]|\[initvar\]|\[InitialVariables\]|@@initial_variables|变量更新|变量规则|数值规则|结算规则|属性规则|变量列表|变量结构|变量说明/i;
+  const VAR_RULE_CONTENT_RE = /<UpdateVariable>|\[mvu_update\]|\[initvar\]|\[InitialVariables\]|@@initial_variables|<JSONPatch>|_\.(?:set|add|assign|unset)\s*\(|变量更新规则|变量输出格式|结算规则/i;
+
+  function isTrueVariableRuleEntry(entry) {
+    if (!entry) return false;
+    const title = String(entry.comment || '');
+    const content = String(entry.content || '');
+    if (VAR_RULE_TITLE_RE.test(title)) return true;
+    if (isPureEjsCodeEntry(content)) return false;
+    return VAR_RULE_CONTENT_RE.test(content);
+  }
+
+  async function tryRenderDiagWbEntryEjs(content) {
+    const raw = String(content || '');
+    if (!raw || raw.indexOf('<%') === -1) return { text: raw, rendered: false, skippedEmpty: false };
+    try {
+      const topWin = typeof getTopWin === 'function' ? getTopWin() : window;
+      const ejsApi = topWin?.EjsTemplate || (typeof EjsTemplate !== 'undefined' ? EjsTemplate : null);
+      if (ejsApi && typeof ejsApi.evalTemplate === 'function') {
+        const out = await ejsApi.evalTemplate(raw);
+        if (typeof out === 'string') {
+          const trimmed = out.trim();
+          return { text: trimmed, rendered: true, skippedEmpty: trimmed.length === 0 };
+        }
+      }
+    } catch {}
+    if (isPureEjsCodeEntry(raw)) {
+      return { text: '', rendered: false, skippedEmpty: true };
+    }
+    return { text: raw, rendered: false, skippedEmpty: false };
+  }
+
+  function cleanHistoryFloorForDiag(raw) {
+    const s = String(raw || '');
+    if (!s) return '';
+    let out = s
+      .replace(/<(?:think|thinking|thought|antthinking|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought|antthinking|reasoning)>/gi, '')
+      .replace(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>/gi, '')
+      .replace(/<JSONPatch\b[^>]*>[\s\S]*?<\/JSONPatch>/gi, '');
+    out = stripUiBoilerplateForDiag(out);
+    return out.replace(/\n{3,}/g, '\n\n').trim() || s.trim();
+  }
+
+  function probeFloorVariableUpdateBlock(mesText) {
+    const s = String(mesText || '');
+    const hasUpdateVar = /<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>/i.test(s);
+    const hasCustomUpdate = !hasUpdateVar && /<(?:update|variable_update)\b[^>]*>[\s\S]*?<\/(?:update|variable_update)>/i.test(s);
+    const hasJsonPatch = /<JSONPatch\b[^>]*>[\s\S]*?<\/JSONPatch>/i.test(s);
+    const hasOpenOnlyUpdate = !hasUpdateVar && /<UpdateVariable\b/i.test(s);
+    return {
+      hasAny: hasUpdateVar || hasCustomUpdate || hasJsonPatch || hasOpenOnlyUpdate,
+      hasUpdateVar,
+      hasCustomUpdate,
+      hasJsonPatch,
+      hasOpenOnlyUpdate,
+    };
+  }
+
+  function getVarEditorLockedPaths() {
+    try {
+      const ck = typeof getSnapshotCardKey === 'function'
+        ? String(getSnapshotCardKey() || '').trim()
+        : (typeof getCurrentCharacterKeyFast === 'function' ? String(getCurrentCharacterKeyFast() || '').trim() : '');
+      const storageKey = 'mkw_ve_locks_v1::' + (ck || '__global__');
+      const raw = safeStorageGet(storageKey);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function isPathLockedByVarEditor(pathStr, lockedList) {
+    if (!Array.isArray(lockedList) || lockedList.length === 0) return false;
+    const segs = Array.isArray(pathStr) ? pathStr : splitVariablePath(pathStr);
+    if (!segs || segs.length === 0) return false;
+    const norm = segs.join('.');
+    for (const lp of lockedList) {
+      const lSegs = splitVariablePath(lp);
+      if (lSegs.length === 0) continue;
+      const lNorm = lSegs.join('.');
+      if (norm === lNorm || norm.startsWith(lNorm + '.')) return true;
+    }
+    return false;
+  }
+
+  function filterLockedKeysFromPatchObj(obj, lockedList, prefixSegs = [], skippedOut = []) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return obj;
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+      const curSegs = [...prefixSegs, k];
+      if (isPathLockedByVarEditor(curSegs, lockedList)) {
+        skippedOut.push(curSegs.join('.'));
+        continue;
+      }
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const sub = filterLockedKeysFromPatchObj(v, lockedList, curSegs, skippedOut);
+        if (sub && Object.keys(sub).length > 0) out[k] = sub;
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+
   async function autoPickWorldbookEntries(scanText) {
     const books = await listDiagWorldbooks();
     const targetBooks = books.filter((b) => b.isBound && !isNoiseDrawingBook(b.name));
@@ -1590,8 +1757,8 @@ const MKW_AutoDiag = (function () {
       }
     } catch {}
 
-    const VAR_RULE_RE = /\[mvu_update\]|\[initvar\]|\[InitialVariables\]|@@initial_variables|@@if|@@preload|UpdateVariable|\bstat_data\b|\b(?:getvar|setvar)\s*\(|变量更新|变量规则|数值规则|结算规则|属性规则/i;
-    const lowerScan = String(scanText || '').toLowerCase();
+    const rawScan = String(scanText || '');
+    const lowerScan = rawScan.toLowerCase();
     const picked = [];
     const seenKey = new Set();
 
@@ -1603,9 +1770,8 @@ const MKW_AutoDiag = (function () {
         const uniq = `${b.name}::${e.uid}`;
         if (seenKey.has(uniq)) continue;
 
-        // 第一层：变量规则白名单（无视启用/禁用状态，适配默认关闭的 MVU 变量条目）
-        const isVarRule = VAR_RULE_RE.test(e.comment) || VAR_RULE_RE.test(e.content);
-        if (isVarRule) {
+        // 第一层：真·变量规则白名单（无视启用/禁用状态，适配默认关闭的 MVU/ERA 变量规则条目；不误吸只读 EJS 剧情/档案）
+        if (isTrueVariableRuleEntry(e)) {
           seenKey.add(uniq);
           picked.push({ book: b.name, layer: '规则白名单', entry: e });
           continue;
@@ -1619,14 +1785,10 @@ const MKW_AutoDiag = (function () {
           continue;
         }
 
-        // 第三层：已启用的本轮剧情命中绿灯条目
-        if (lowerScan && e.key.length > 0) {
-          const hitPrimary = e.key.some((kw) => kw.trim().length > 0 && lowerScan.includes(kw.trim().toLowerCase()));
-          const hitSec = e.keysecondary.length === 0 || e.keysecondary.some((kw) => kw.trim().length > 0 && lowerScan.includes(kw.trim().toLowerCase()));
-          if (hitPrimary && hitSec) {
-            seenKey.add(uniq);
-            picked.push({ book: b.name, layer: '本轮命中绿灯', entry: e });
-          }
+        // 第三层：已启用的本轮剧情命中绿灯条目（兼容正则关键词与 selectiveLogic）
+        if (matchWbEntryKeywords(e, rawScan, lowerScan)) {
+          seenKey.add(uniq);
+          picked.push({ book: b.name, layer: '本轮命中绿灯', entry: e });
         }
       }
     }
@@ -2030,24 +2192,35 @@ const MKW_AutoDiag = (function () {
     const parts = [
       `本次诊断模式：${isAuto ? '自动诊断（严格按开关执行）' : '手动诊本楼（无视开关全轨兜底，暗流零改动）'}；开启轨道：正文/美化诊断=${runMsg ? '开启' : '关闭'}；变量诊断=${runVar ? '开启' : '关闭'}。`
     ];
-    const tokenStats = { total: 0, floors: 0, card: 0, regex: 0, vars: 0, wb: 0, note: 0 };
+    const wbBreakdown = {
+      mode: settings.wbMode === 'manual_only' ? 'manual_only' : 'smart',
+      whitelist: 0,
+      constant: 0,
+      keyword: 0,
+      manual: 0,
+      ejsSkipped: 0,
+      ejsRendered: 0,
+    };
+    const tokenStats = { total: 0, floors: 0, card: 0, regex: 0, vars: 0, wb: 0, note: 0, wbBreakdown };
     let ruleAuditTargets = [];
     const pushPart = (cat, text) => {
       parts.push(text);
       const t = estimateTokens(text);
-      if (cat && cat in tokenStats) tokenStats[cat] += t;
+      if (cat && cat in tokenStats && typeof tokenStats[cat] === 'number') tokenStats[cat] += t;
     };
 
-    // 收集最近 ctxFloorCount 层聊天上下文（区分前情与本轮待诊楼层）
+    // 收集最近 ctxFloorCount 层聊天上下文（区分前情与本轮待诊楼层；前情可选去噪，本楼一字不动原样保真）
     const startFloor = Math.max(0, floorIdx - (ctxFloorCount - 1));
     const historyFloors = [];
     const scanTexts = [];
+    const shouldCleanHist = settings.cleanHistoryFloors !== false;
     for (let i = startFloor; i < floorIdx; i++) {
       if (!chat[i]) continue;
       const roleLbl = chat[i].is_user ? '玩家' : 'AI';
-      const mes = String(chat[i].mes || '');
-      scanTexts.push(mes);
-      historyFloors.push(`[第 ${i} 楼 · ${roleLbl}]\n${mes}`);
+      const rawMes = String(chat[i].mes || '');
+      scanTexts.push(rawMes);
+      const mesForCtx = shouldCleanHist ? cleanHistoryFloorForDiag(rawMes) : rawMes;
+      historyFloors.push(`[第 ${i} 楼 · ${roleLbl}]\n${mesForCtx}`);
     }
     if (historyFloors.length > 0) {
       pushPart('floors', `=== 历史前情（仅作背景与排版参考，严禁重复结算其中的变量） ===\n${historyFloors.join('\n\n')}`);
@@ -2192,6 +2365,28 @@ const MKW_AutoDiag = (function () {
         pushPart('vars', `=== 剧情发生前的完整变量快照（基准态，stat_data） ===\n${JSON.stringify(fallbackStat || {})}`);
       }
 
+      // 2.8.01：本楼变量更新块本地探针（兼容 <UpdateVariable>、自定义 <update> 与裸 <JSONPatch>）
+      try {
+        const upProbe = probeFloorVariableUpdateBlock(aiMsg?.mes || '');
+        const hasDiff = Boolean(prevFloorStat && curFloorStat && computeStatDataDiffLines(prevFloorStat, curFloorStat, 5).lines.length > 0);
+        const probeDesc = upProbe.hasOpenOnlyUpdate
+          ? '本楼正文出现未闭合 <UpdateVariable> 标签（疑似输出截断或标签损坏），请结合完整正文补全变量更新。'
+          : (upProbe.hasAny
+              ? (hasDiff
+                  ? `本楼正文含变量更新块（${[upProbe.hasUpdateVar && '<UpdateVariable>', upProbe.hasCustomUpdate && '自定义更新标签', upProbe.hasJsonPatch && '<JSONPatch>'].filter(Boolean).join(' / ')}）且 stat_data 已有变动，请对照基准态与正文核查有无漏改或错改。`
+                  : `本楼正文含变量更新块（${[upProbe.hasUpdateVar && '<UpdateVariable>', upProbe.hasCustomUpdate && '自定义更新标签', upProbe.hasJsonPatch && '<JSONPatch>'].filter(Boolean).join(' / ')}），但 stat_data 相对上楼无变动（疑似引擎未触发或语法未生效），请按规则完整结算。`)
+              : (hasDiff
+                  ? '本楼正文未见显式更新块，但 stat_data 相对上楼已有变动（可能由脚本更新），请核查是否有遗漏规则。'
+                  : '本楼正文未包含变量更新块，且 stat_data 尚未变动，请由质检按规则完整结算本轮变化。'));
+        pushPart('vars', `=== 本楼变量更新块状态探针 ===\n${probeDesc}`);
+      } catch {}
+
+      // 2.8.01：联动变量修改器锁定字段，防止自动诊断覆盖玩家手动锁定的数值
+      const lockedVarPaths = getVarEditorLockedPaths();
+      if (lockedVarPaths.length > 0) {
+        pushPart('note', `=== 变量修改器已锁定字段（禁止修改） ===\n${lockedVarPaths.join('、')}\n以上字段（及其子字段）已被玩家在「变量修改」中手动锁定，严禁为其生成任何 variableOps 或补丁。`);
+      }
+
       if (skipKeys.length > 0) {
         parts.push(`=== 卡内脚本刚改过的字段（请跳过不要覆盖） ===\n${skipKeys.join(', ')}`);
       }
@@ -2212,10 +2407,13 @@ const MKW_AutoDiag = (function () {
       } catch {}
     }
 
-    // 世界书：自动漏斗始终生效（变量规则白名单/蓝灯/本轮命中），玩家手动勾选作为追加项，不替换自动规则
+    // 世界书：支持「smart（智能三层漏斗 + 手选追加）」与「manual_only（仅手选条目，无视酒馆禁用）」双模式，并对普通条目可选 EJS 预渲染
+    const wbMode = settings.wbMode === 'manual_only' ? 'manual_only' : 'smart';
+    const shouldRenderEjs = settings.renderEjsInDiag !== false;
     const wbMap = getSelectedWbMap();
     const manualBooks = Object.keys(wbMap).filter((k) => Array.isArray(wbMap[k]) && wbMap[k].length > 0);
     const manualKeySet = new Set();
+    const manualRuleCandidates = [];
     const pickedTexts = [];
     if (manualBooks.length > 0) {
       for (const bName of manualBooks) {
@@ -2225,7 +2423,17 @@ const MKW_AutoDiag = (function () {
           for (const e of entries) {
             if (uids.has(String(e.uid))) {
               manualKeySet.add(`${bName}::${String(e.uid)}`);
-              pickedTexts.push(`[${bName} · ${e.comment}${e.disable ? ' · 已禁用/未生效' : ''}]\n${String(e.content || '')}`);
+              const isManualRule = isTrueVariableRuleEntry(e);
+              if (isManualRule) manualRuleCandidates.push(e);
+              let textOut = String(e.content || '');
+              if (shouldRenderEjs && !isManualRule && textOut.indexOf('<%') !== -1) {
+                const ejsRes = await tryRenderDiagWbEntryEjs(textOut);
+                if (ejsRes.skippedEmpty) { wbBreakdown.ejsSkipped++; continue; }
+                if (ejsRes.rendered) wbBreakdown.ejsRendered++;
+                textOut = ejsRes.text;
+              }
+              wbBreakdown.manual++;
+              pickedTexts.push(`[${bName} · ${e.comment}${e.disable ? ' · 已禁用/未生效' : ''}]\n${textOut}`);
             }
           }
         } catch {}
@@ -2235,21 +2443,39 @@ const MKW_AutoDiag = (function () {
       }
     }
     if (runVar || runMsg) {
-      const autoPicked = await autoPickWorldbookEntries(scanTexts.join('\n'));
+      const autoPicked = wbMode === 'manual_only' ? [] : await autoPickWorldbookEntries(scanTexts.join('\n'));
       const autoFiltered = autoPicked.filter((x) => !manualKeySet.has(`${x.book}::${String(x.entry.uid)}`));
-      if (autoFiltered.length > 0) {
-        pushPart('wb', `=== 自动精准筛选的世界书规则与本轮命中设定（共 ${autoFiltered.length} 条） ===\n${autoFiltered.map((x) => {
-          const layerLabel = (x.layer === '规则白名单' && x.entry && x.entry.comment && isNonSettlementAuditEntry(x.entry.comment))
-            ? '规则白名单·只读参考（不入必审）'
-            : x.layer;
-          return `[${layerLabel} · ${x.book} · ${x.entry.comment}${x.entry.disable ? ' · 已禁用/未生效' : ''}]\n${x.entry.content}`;
-        }).join('\n\n')}`);
+      const autoBlocks = [];
+      for (const x of autoFiltered) {
+        let textOut = String(x.entry?.content || '');
+        if (shouldRenderEjs && x.layer !== '规则白名单' && textOut.indexOf('<%') !== -1) {
+          const ejsRes = await tryRenderDiagWbEntryEjs(textOut);
+          if (ejsRes.skippedEmpty) { wbBreakdown.ejsSkipped++; continue; }
+          if (ejsRes.rendered) wbBreakdown.ejsRendered++;
+          textOut = ejsRes.text;
+        }
+        if (x.layer === '规则白名单') wbBreakdown.whitelist++;
+        else if (x.layer === '核心蓝灯') wbBreakdown.constant++;
+        else wbBreakdown.keyword++;
+        const layerLabel = (x.layer === '规则白名单' && x.entry && x.entry.comment && isNonSettlementAuditEntry(x.entry.comment, x.entry.content))
+          ? '规则白名单·只读参考（不入必审）'
+          : x.layer;
+        autoBlocks.push(`[${layerLabel} · ${x.book} · ${x.entry.comment}${x.entry.disable ? ' · 已禁用/未生效' : ''}]\n${textOut}`);
+      }
+      if (autoBlocks.length > 0) {
+        pushPart('wb', `=== 自动精准筛选的世界书规则与本轮命中设定（共 ${autoBlocks.length} 条） ===\n${autoBlocks.join('\n\n')}`);
       }
       if (runVar) {
-        ruleAuditTargets = Array.from(new Set(autoPicked
-          .filter((x) => x && x.layer === '规则白名单' && x.entry && x.entry.comment)
-          .map((x) => String(x.entry.comment).trim())
-          .filter((name) => name && !isNonSettlementAuditEntry(name))));
+        const auditSourceEntries = wbMode === 'manual_only'
+          ? manualRuleCandidates
+          : [
+              ...autoPicked.filter((x) => x && x.layer === '规则白名单' && x.entry).map((x) => x.entry),
+              ...manualRuleCandidates,
+            ];
+        ruleAuditTargets = Array.from(new Set(auditSourceEntries
+          .filter((e) => e && e.comment && !isNonSettlementAuditEntry(e.comment, e.content))
+          .map((e) => String(e.comment).trim())
+          .filter(Boolean)));
         if (ruleAuditTargets.length > 0) {
           pushPart('wb', `=== 规则审计必含条目（ruleAudit 的 rule 必须逐个包含以下条目名，可附带字段/子规则名） ===\n${ruleAuditTargets.map((n) => '- ' + n).join('\n')}\n（仅以上条目为必审；其他世界书/思维链参考条目可按需引用，不强制写入 ruleAudit）`);
         }
@@ -2687,9 +2913,22 @@ const MKW_AutoDiag = (function () {
     if (Array.isArray(vf.opErrors) && vf.opErrors.length > 0) {
       return { ok: false, reason: '变量操作存在非法项，已中止：' + String(vf.opErrors[0] || '') };
     }
+    const lockedPathsNow = getVarEditorLockedPaths();
+    const skippedLockedPaths = [];
     const rawOps = Array.isArray(vf.ops) ? vf.ops : [];
     const opNorm = normalizeVariableOpList(rawOps);
-    const ops = opNorm.ops;
+    const ops = lockedPathsNow.length > 0
+      ? opNorm.ops.filter((opItem) => {
+          if (opItem && opItem.path && isPathLockedByVarEditor(opItem.path, lockedPathsNow)) {
+            skippedLockedPaths.push(String(opItem.path));
+            return false;
+          }
+          return true;
+        })
+      : opNorm.ops;
+    if (opNorm.ops.length > 0 && ops.length === 0 && skippedLockedPaths.length > 0) {
+      return { ok: false, reason: `待改字段均已被变量修改器锁定，已保护跳过：${skippedLockedPaths.slice(0, 6).join('、')}` };
+    }
     const opsMode = ops.length > 0;
     const baseDisplay = (raw?.messageVars?.display_data && typeof raw.messageVars.display_data === 'object' && !Array.isArray(raw.messageVars.display_data))
       ? raw.messageVars.display_data
@@ -2717,7 +2956,13 @@ const MKW_AutoDiag = (function () {
       if (!baseStat && typeof MKW_VariableBridge.resolveInitialStatData === 'function') {
         baseStat = MKW_VariableBridge.resolveInitialStatData(targetFloor);
       }
-      const normalizedPatch = sanitizePatchValue(normalizeVariablePatchInput(vf.patch));
+      let normalizedPatch = sanitizePatchValue(normalizeVariablePatchInput(vf.patch));
+      if (normalizedPatch && lockedPathsNow.length > 0) {
+        normalizedPatch = filterLockedKeysFromPatchObj(normalizedPatch, lockedPathsNow, [], skippedLockedPaths);
+        if (!normalizedPatch || Object.keys(normalizedPatch).length === 0) {
+          return { ok: false, reason: `待改字段均已被变量修改器锁定，已保护跳过：${skippedLockedPaths.slice(0, 6).join('、')}` };
+        }
+      }
       if (!normalizedPatch || Object.keys(normalizedPatch).length === 0) {
         return { ok: false, reason: '变量补丁为空或仅包含非法保留键' };
       }
@@ -3241,6 +3486,13 @@ const MKW_AutoDiag = (function () {
             source: `${baseDiagSrc}${diagRouteReason}`,
             signal: abortCtrl?.signal
           };
+          // 2.8.01：为变量审计/自动诊断设置输出上限保底（>=4096），防预设默认值过低导致 JSON 截断（不压低更高的用户设置）
+          if (!useDiagCasualRoute && (isAuto || willRunVar)) {
+            const routeMaxTok = Number(diagRoute?.maxTokens || 0);
+            if (Number.isFinite(routeMaxTok) && routeMaxTok > 0 && routeMaxTok < 4096) {
+              sendOpts.maxTokens = 4096;
+            }
+          }
           if (useDiagToolSink) {
             sendOpts.tools = [getDisplayStreamTool()];
           }
@@ -4180,6 +4432,13 @@ const MKW_AutoDiag = (function () {
     isAutoApplicableDiagFix,
     canAutoApplyVariableFix,
     getDiagMaxTries,
+    isPureEjsCodeEntry,
+    isTrueVariableRuleEntry,
+    matchWbEntryKeywords,
+    probeFloorVariableUpdateBlock,
+    cleanHistoryFloorForDiag,
+    getVarEditorLockedPaths,
+    isPathLockedByVarEditor,
     isNonSettlementAuditEntry,
     isDiagTruncatedFinishReason,
     isCasualDiagPrompt,

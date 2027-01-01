@@ -1,4 +1,4 @@
-// 2.8.0 强预设兼容（presetCompatMode）回归测试
+// 2.8.1 强预设兼容（presetCompatMode）回归测试
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -56,6 +56,12 @@ const cfg = UC.getConfig();
 assert.equal(cfg.presetCompatMode, false, 'presetCompatMode 默认关闭');
 assert.equal(Object.prototype.hasOwnProperty.call(cfg, 'tagWhitelistPatchEnabled'), false, '旧键应被清理');
 
+// 1.5) 2.8.1 暗流资料来源：合法值保留，非法值回退 auto
+const ucNormPlanner = UC._normalizeUcCfg({ contextSource: 'planner' });
+assert.equal(ucNormPlanner.contextSource, 'planner', 'contextSource=planner 应保留');
+const ucNormAuto = UC._normalizeUcCfg({ contextSource: 'bogus' });
+assert.equal(ucNormAuto.contextSource, 'auto', '非法 contextSource 应回退 auto');
+
 // 2) 强预设兼容：识别搬运边界，清理边界前的旧暗流块，并把新注入放到边界之后
 cfg.enabled = true;
 cfg.presetCompatMode = true;
@@ -90,4 +96,4 @@ const plainLast = plain[plain.length - 1];
 assert.equal(plainLast.role, 'system');
 assert.ok(plainLast.content.includes('【暗流双视角导播'), '默认模式仍追加导播单到末尾');
 
-console.log('PASS 2.8.0 preset compat mode: boundary escape + safe insert + legacy behavior');
+console.log('PASS 2.8.1 preset compat mode: boundary escape + safe insert + legacy behavior');
